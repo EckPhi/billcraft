@@ -15,7 +15,7 @@ function harness(answer) {
     replaceChildren(...nodes) { this.children = nodes.flat(Infinity); },
     get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
   });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h, currentOrg: 'org', S: { vendors: [{ id: 'v1', name: 'Acme' }] }, queueMicrotask, setTimeout: () => 0, clearTimeout() {}, reload: async () => {},
     erpFailure: (error) => error.message, fmtTime: (value) => `time ${value}`, printIban: (value) => value.replace(/(.{4})(?=.)/g, '$1 '),
     confirmBox: (title, text, label, action) => confirms.push({ title, text, action }),

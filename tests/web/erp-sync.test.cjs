@@ -15,7 +15,7 @@ function harness(answer = () => null) {
     replaceChildren(...nodes) { this.children = nodes.flat(Infinity); }, addEventListener() {}, querySelectorAll: () => [],
     get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
   });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h, S: { ui: {} }, sel: (value, options, attrs) => h('select', { value, ...attrs }), currentOrg: 'org', location: {}, document: { querySelectorAll: () => [] }, TYPE_LABELS: {}, fmtDate: (value) => value,
     inp: (value, attrs) => h('input', { value, ...attrs }), field: (label, input) => h('div', {}, label, input),
     queueMicrotask, toast() {}, history: { replaceState: (_state, _title, hash) => { context.location.hash = hash; } }, setTimeout: () => 0, clearTimeout() {}, fail(error) { throw error; }, goToInvoices: (filters) => opened.push(copy(filters)),

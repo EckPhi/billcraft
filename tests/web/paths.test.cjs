@@ -9,7 +9,7 @@ for (const [page, prefix] of [
   ['https://example.com/apps/billcraft/#/settings', '/apps/billcraft'],
 ]) {
   test(`instance paths on ${page}`, () => {
-    const context = vm.createContext({ location: { href: page }, URL });
+    const context = vm.createContext({ ...require('./language.cjs'), location: { href: page }, URL });
     vm.runInContext(fs.readFileSync('web/paths.js', 'utf8'), context);
     for (const [input, expected] of [
       ['/api/auth', `${prefix}/api/auth`],

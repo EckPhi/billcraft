@@ -16,7 +16,7 @@ function harness() {
     if (tag === 'input') inputs.push(el);
     return el;
   };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     currentOrg: 'org1',
     S: { orgs: [{ id: 'org1', name: 'Example', vat_number: 'AT123', skip_before: '' }], settings: {} },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => ({}),

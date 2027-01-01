@@ -10,7 +10,7 @@ function harness() {
   const dialogs = [], calls = [], errors = [];
   let sources = [official, custom];
   const h = (tag, attrs = {}, ...children) => ({ tag, attrs, value: attrs.value ?? '', children: children.flat(Infinity) });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { pluginSources: [official], ui: { pluginTab: custom.id } }, pluginCatalogs: new Map([[custom.id, {}]]),
     h, inp: (value) => h('input', { value }), sel: (value, options) => h('select', { value, options }),
     field: (label, input) => h('label', {}, label, input), rowItem: (name, location, control) => h('div', {}, name, location, control),

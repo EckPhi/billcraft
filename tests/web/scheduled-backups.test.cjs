@@ -14,7 +14,7 @@ function harness(answer) {
   const calls = [], timers = [];
   const h = (tag, attrs = {}, ...children) => ({ tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity), isConnected: true,
     listeners: {}, addEventListener(type, handler) { this.listeners[type] = handler; }, replaceChildren(...nodes) { this.children = nodes.flat(Infinity); } });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h, currentOrg: 'org', S: { orgs: [{ id: 'org', timezone: 'Europe/Vienna' }] }, Intl,
     checkbox: (label, checked, hint) => Object.assign(h('label', {}, label, hint), { input: { checked } }),
     inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }),

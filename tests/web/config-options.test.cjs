@@ -6,7 +6,7 @@ const vm = require('node:vm');
 function harness() {
   const dialogs = [], calls = [];
   let openPrompt = null;
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { ui: {} },
     $: (selector) => (selector === '.modal-back[data-prompt]' ? openPrompt : null),
     document: { querySelectorAll: () => [{ dataset: {}, isConnected: true }], body: {} },

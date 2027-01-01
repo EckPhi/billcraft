@@ -68,7 +68,7 @@ async function api(method, path, body, org = currentOrg) {
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
   const r = await fetch(instancePath(path), opts);
-  if (r.status === 401) { showLogin(); refreshLogin(); throw new Error("Please sign in"); }
+  if (r.status === 401) { showLogin(); refreshLogin(); throw Object.assign(new Error(tr("Please sign in")), { status: 401 }); }
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -76,12 +76,12 @@ async function api(method, path, body, org = currentOrg) {
     // The selected organization was deleted elsewhere: switch to the default and refresh.
     currentOrg = ""; localStorage.removeItem("billcraft-org");
     reload().then(() => { applyHash(); render(); }).catch(fail);
-    throw new Error("This organization no longer exists. Switched to another organization; please try again.");
+    throw new Error(tr("This organization no longer exists. Switched to another organization; please try again."));
   }
   // Someone with the server password may only become an administrator, and then sets up a second step.
   if (r.status === 403 && data?.needsAdministrator) showNewAdministrator();
   if (r.status === 403 && data?.needsSecondStep) showSecondStep();
-  if (!r.ok) throw Object.assign(new Error((data && data.error) || `Request failed (${r.status})`), { data, status: r.status });
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || tr`Request failed (${r.status})`), { data, status: r.status });
   return data;
 }
 
@@ -90,11 +90,13 @@ function toast(msg, isError) {
   $("#toasts").append(t);
   setTimeout(() => t.remove(), isError ? 7000 : 3500);
 }
-const uploadSummary = (r) => `${r.added} ${r.added === 1 ? "document" : "documents"} added` + (r.skipped ? `, ${r.skipped} skipped` : "")
-  + (r.duplicates || []).slice(0, 3).map((d) => `. ${d.file} is already saved as ${d.name || d.id}${d.deleted ? ", in the trash" : ""}`).join("")
-  + (r.failed?.length ? `. Could not save ${r.failed.join(", ")}. Upload again.` : "")
-  + (r.unreadable || []).map((f) => `. Could not read the e-invoice ${f.file}: ${f.error}`).join("")
-  + (r.incomplete ? ". The upload broke off, so check that no file is missing." : "");
+const uploadSummary = (r) => [
+  trn(r.added, "{0} document added", "{0} documents added", r.added) + (r.skipped ? `, ${tr`${r.skipped} skipped`}` : ""),
+  ...(r.duplicates || []).slice(0, 3).map((d) => d.deleted ? tr`${d.file} is already saved as ${d.name || d.id}, in the trash` : tr`${d.file} is already saved as ${d.name || d.id}`),
+  r.failed?.length ? tr`Could not save ${r.failed.join(", ")}. Upload again.` : "",
+  ...(r.unreadable || []).map((f) => tr`Could not read the e-invoice ${f.file}: ${f.error}`),
+  r.incomplete ? tr("The upload broke off, so check that no file is missing.") : "",
+].filter(Boolean).join(". ").replaceAll(".. ", ". ");
 const fail = (e) => toast(e.message || String(e), true);
 
 function modal(title, body, actions, wide, dismiss, { nativeDialog = false, returnFocus } = {}) {
@@ -123,7 +125,7 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
       const state = a.gate?.state();
       button.disabled = pending || (!!a.confirm && !a.confirm.checked);
       if (a.gate) {
-        button.textContent = state === "ready" ? a.label : `${a.label} untested`;
+        button.textContent = state === "ready" ? a.label : tr`${a.label} untested`;
         button.className = `btn ${state === "ready" ? a.class || "" : ""}`;
       }
     };
@@ -156,7 +158,7 @@ function modal(title, body, actions, wide, dismiss, { nativeDialog = false, retu
     update();
     return button;
   }));
-  const cancel = h("button", { class: "btn ghost", onclick: dismissModal }, dismiss || (actions && actions.length ? "Cancel" : "Close"));
+  const cancel = h("button", { class: "btn ghost", onclick: dismissModal }, dismiss || (actions && actions.length ? tr("Cancel") : tr("Close")));
   footer.prepend(cancel);
   if (gate) for (const event of ["input", "change", "click"]) back.addEventListener(event, refresh);
   refresh();
@@ -245,12 +247,12 @@ function testGate(connection, run, kept = {}, values = () => null) {
   const state = () => (read() === "null" ? "ready" : !latest() ? "untested" : latest().error ? "failed" : "ready");
   return {
     state,
-    note: () => latest()?.text ?? (state() === "untested" ? "Not tested yet" : ""),
+    note: () => latest()?.text ?? (state() === "untested" ? tr("Not tested yet") : ""),
     failed: () => !!latest()?.error,
     // The entered values can change during the test, and the result does not apply to those.
     async test() {
       const key = current(), needed = read() !== "null";
-      try { tested = { key, text: (await run()) || "The test passed." }; }
+      try { tested = { key, text: (await run()) || tr("The test passed.") }; }
       catch (error) { tested = { key, text: error.message || String(error), error: true }; }
       kept.result = needed ? null : tested;
     },
@@ -259,7 +261,8 @@ function testGate(connection, run, kept = {}, values = () => null) {
 
 // The Save button of a form in the title bar. Saving is possible as soon as something changed. A
 // changed connection that did not pass a test is saved with another, plain button. The page puts `testRow` below the fields that the test uses.
-function saveBar(content, { changed, save, connection, test, testLabel = "Test connection", testable = () => true, hint = "Unsaved changes", kept, tested, onState }) {
+function saveBar(content, { changed, save, connection, test, testLabel = tr("Test connection"), testable = () => true, hint = tr("Unsaved changes"), kept, tested, onState }) {
+  const testing = tr("Testing…");
   const gate = testGate(connection || (() => null), test, kept, tested);
   const bar = h("div", { class: "save-bar" });
   let busy = "", problem = "";
@@ -270,32 +273,32 @@ function saveBar(content, { changed, save, connection, test, testLabel = "Test c
     update();
     try { await work(); } catch (error) { problem = error.message || String(error); } finally { busy = ""; update(); }
   };
-  const testButton = test ? h("button", { class: "btn", onclick: run("Testing…", () => gate.test()) }, testLabel) : null;
+  const testButton = test ? h("button", { class: "btn", onclick: run(testing, () => gate.test()) }, testLabel) : null;
   const testRow = test ? h("div", { class: "test-row" }, testNote, testButton) : null;
   // Some forms are only saved together with another step, such as turning a plugin on.
-  const saveButton = !save ? null : h("button", { class: "btn", onclick: run("Saving…", async () => {
+  const saveButton = !save ? null : h("button", { class: "btn", onclick: run(tr("Saving…"), async () => {
     // What a person enters while saving would be lost afterwards.
     content.inert = true;
     // Another page can have changed a hidden secret, so earlier results do not count after saving.
     testResults.clear();
     try { await save(); } finally { content.inert = false; }
-  }) }, "Save");
+  }) }, tr("Save"));
   const update = () => {
     const unsaved = changed(), state = gate.state();
     bar.className = `save-bar${unsaved ? " unsaved" : ""}`;
     if (saveButton) {
       saveButton.className = `btn${unsaved && state === "ready" ? " primary" : ""}`;
-      saveButton.textContent = unsaved && state !== "ready" ? "Save untested" : "Save";
+      saveButton.textContent = unsaved && state !== "ready" ? tr("Save untested") : tr("Save");
       saveButton.disabled = !!busy || !unsaved;
     }
     onState?.(gate.failed() ? "failed" : state);
     if (testButton) testButton.disabled = !!busy || !testable();
     if (testButton) testButton.className = `btn${unsaved && state === "untested" ? " primary" : ""}`;
     note.className = `save-note${problem ? " problem" : ""}`;
-    note.textContent = (busy !== "Testing…" && busy) || problem || (!unsaved ? "" : state === "untested" ? "Not tested yet" : hint);
+    note.textContent = (busy !== testing && busy) || problem || (!unsaved ? "" : state === "untested" ? tr("Not tested yet") : hint);
     testNote.className = `save-note${gate.failed() ? " problem" : ""}`;
-    testNote.textContent = busy === "Testing…" ? busy : state === "untested" ? "" : gate.note();
-    if (testRow) testRow.className = `test-row${busy === "Testing…" ? " testing" : testNote.textContent ? " tested" : ""}`;
+    testNote.textContent = busy === testing ? busy : state === "untested" ? "" : gate.note();
+    if (testRow) testRow.className = `test-row${busy === testing ? " testing" : testNote.textContent ? " tested" : ""}`;
   };
   bar.append(note, ...[saveButton].filter(Boolean));
   // A page can draw its form again in the same element, which then only listens for the latest one.
@@ -314,12 +317,12 @@ function tracked(values) { const start = JSON.stringify(values()); return () => 
 const MASK = "********";
 // A secret stays visible on request until it is saved. A saved one never comes back.
 function secretField(input) {
-  const button = h("button", { class: "btn sm ghost", type: "button", "aria-label": `Show ${input.getAttribute("aria-label") || "the entered text"}`, "aria-pressed": "false", onclick: () => {
+  const button = h("button", { class: "btn sm ghost", type: "button", "aria-label": tr`Show ${input.getAttribute("aria-label") || tr("the entered text")}`, "aria-pressed": "false", onclick: () => {
     const show = input.type === "password";
     input.type = show ? "text" : "password";
-    button.textContent = show ? "Hide" : "Show";
+    button.textContent = show ? tr("Hide") : tr("Show");
     button.setAttribute("aria-pressed", String(show));
-  } }, "Show");
+  } }, tr("Show"));
   const update = () => { button.hidden = !input.value || input.value === MASK; };
   input.addEventListener("input", update);
   update();
@@ -329,15 +332,14 @@ function secretField(input) {
 // A file input that looks like the other buttons.
 function filePicker(input) {
   const name = h("span", { class: "muted small file-name" });
-  const update = () => { name.textContent = input.files?.[0]?.name || "No file chosen"; };
+  const update = () => { name.textContent = input.files?.[0]?.name || tr("No file chosen"); };
   input.addEventListener("change", update);
   update();
-  return Object.assign(h("span", { class: "file-picker" }, h("label", { class: "btn" }, input, icon("folder"), "Choose file"), name), { update });
+  return Object.assign(h("span", { class: "file-picker" }, h("label", { class: "btn" }, input, icon("folder"), tr("Choose file")), name), { update });
 }
 
 function mailServerNotice() {
-  const notice = h("p", { class: "notice" }, "No outgoing mail server is set up, so BillCraft cannot send these emails yet. ",
-    h("a", { href: "#/settings/server", onclick: () => $(".modal-back")?.remove() }, "Set it up under Settings → Server"), ".");
+  const notice = h("p", { class: "notice" }, trParts`No outgoing mail server is set up, so BillCraft cannot send these emails yet. ${h("a", { href: "#/settings/server", onclick: () => $(".modal-back")?.remove() }, tr("Set it up under Settings → Server"))}.`);
   const show = (settings) => { notice.hidden = !!settings?.smtp?.host; };
   show(S.settings);
   // It may have been set up in another tab.
@@ -347,26 +349,26 @@ function mailServerNotice() {
 
 // Loaded when shown: counting reads every invoice, so it is not part of the polled state.
 function pdfTextSummary() {
-  const tools = S.state.pdfTools ? "Poppler and Tesseract found" : "Install Poppler and Tesseract, or set BC_PDF_TOOLS_DIR (the Docker image includes them)";
+  const tools = S.state.pdfTools ? tr("Poppler and Tesseract found") : tr("Install Poppler and Tesseract, or set BC_PDF_TOOLS_DIR (the Docker image includes them)");
   const line = h("span", {}, tools);
   api("GET", "/api/pdf-text").then(({ counts = {} }) => {
-    const parts = [["extracted", "read"], ["partial", "partly read"], ["empty", "without text"], ["pending", "waiting"], ["failed", "failed"], ["unavailable", "need the PDF tools"]]
-      .filter(([k]) => counts[k]).map(([k, label]) => `${counts[k]} ${label}`);
-    if (parts.length) line.textContent = `${tools}. Invoices: ${parts.join(", ")}`;
+    const parts = Object.entries({ extracted: (n) => tr`${n} read`, partial: (n) => tr`${n} partly read`, empty: (n) => tr`${n} without text`, pending: (n) => tr`${n} waiting`, failed: (n) => tr`${n} failed`, unavailable: (n) => tr`${n} need the PDF tools` })
+      .filter(([k]) => counts[k]).map(([k, label]) => label(counts[k]));
+    if (parts.length) line.textContent = tr`${tools}. Invoices: ${parts.join(", ")}`;
   }).catch(() => {});
   return line;
 }
 
 function rowItem(title, desc, control) { return h("div", { class: "rowi" }, h("div", { class: "t" }, h("div", {}, title), desc ? h("div", { class: "d" }, desc) : null), control); }
 
-const TYPE_LABELS = { invoice: "Invoice", receipt: "Receipt", refund: "Credit Note", outgoing_invoice: "Outgoing Invoice", outgoing_credit_note: "Outgoing Credit Note", other: "Other" };
+const TYPE_LABELS = { invoice: tr("Invoice"), receipt: tr("Receipt"), refund: tr("Credit Note"), outgoing_invoice: tr("Outgoing Invoice"), outgoing_credit_note: tr("Outgoing Credit Note"), other: tr("Other") };
 function money(d) {
   if (d.amount == null) return "";
-  try { return new Intl.NumberFormat(undefined, { style: d.currency ? "currency" : "decimal", currency: d.currency || undefined, minimumFractionDigits: 2 }).format(d.amount); }
+  try { return new Intl.NumberFormat(locale, { style: d.currency ? "currency" : "decimal", currency: d.currency || undefined, minimumFractionDigits: 2 }).format(d.amount); }
   catch { return d.amount.toFixed(2) + " " + (d.currency || ""); }
 }
-const fmtDate = (s) => { if (!s) return "–"; const d = new Date(s.length === 10 ? s + "T00:00:00" : s); return isNaN(d) ? s : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }); };
-const fmtTime = (s) => s ? new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never";
+const fmtDate = (s) => { if (!s) return "–"; const d = new Date(s.length === 10 ? s + "T00:00:00" : s); return isNaN(d) ? s : d.toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }); };
+const fmtTime = (s) => s ? new Date(s).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }) : tr("Never");
 function ago(s) {
   if (!s) return "never";
   const m = Math.round((Date.now() - new Date(s)) / 60000);
@@ -413,7 +415,7 @@ function invoiceAvatar(doc) {
 // ---------- who is signed in ----------
 // The server checks every request. This only hides what it would refuse.
 const ROLES = ["reader", "editor", "admin"];
-const ROLE_LABELS = { admin: "Administrator", editor: "Editor", reader: "Read only" };
+const ROLE_LABELS = { admin: tr("Administrator"), editor: tr("Editor"), reader: tr("Read only") };
 let account = { role: "admin", people: false, person: null };
 const can = (role) => ROLES.indexOf(S.state?.role || account.role) >= ROLES.indexOf(role);
 const only = (role, element) => can(role) ? element : null;
@@ -708,7 +710,7 @@ function render() {
     else view = invoicesView();
   } catch (e) {
     console.error(e);
-    view = h("div", { class: "boot" }, "Something went wrong: " + e.message);
+    view = h("div", { class: "boot" }, tr`Something went wrong: ${e.message}`);
   }
   $("#root").replaceChildren(view);
   drawInvoiceWindow(!a || a === "invoices");
@@ -744,17 +746,17 @@ function destinationNav() {
   const exporters = exporterDefinitions();
   const entry = (d) => {
     const installed = exporters.has(d.exporter_id);
-    const [state, color] = !installed ? ["Exporter not installed", "var(--amber)"]
+    const [state, color] = !installed ? [tr("Exporter not installed"), "var(--amber)"]
       : d.exporter_error ? [d.exporter_error, "var(--amber)"]
-      : d.failed_exports ? [`${d.failed_exports} failed ${d.failed_exports === 1 ? "export" : "exports"}`, "var(--red)"]
-        : d.enabled ? ["On", "var(--green)"] : ["Off", "var(--muted-fg)"];
+      : d.failed_exports ? [trn(d.failed_exports, "{0} failed export", "{0} failed exports", d.failed_exports), "var(--red)"]
+        : d.enabled ? [tr("On"), "var(--green)"] : [tr("Off"), "var(--muted-fg)"];
     const name = d.name || exporters.get(d.exporter_id)?.name || d.exporter_id;
     // Without its exporter a destination has no settings, so the link leads to the Export page.
     return h("a", { href: "#/settings/export", title: `${name}: ${state}`, onclick: (event) => { if (installed) { event.preventDefault(); editDestination(S.destinations.find((x) => x.id === d.id) || d); } } },
       icon("upload"), h("span", { class: "label" }, name), h("span", { class: "status-dot", role: "img", "aria-label": state, style: `background:${color}` }));
   };
   return h("div", { class: "side-destinations" },
-    h("div", { class: "side-head" }, h("span", {}, `Your Destinations (${S.destinations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Destination", "aria-label": "Add Destination", onclick: (e) => addDestinationMenu(e.currentTarget) }, icon("plus"))),
+    h("div", { class: "side-head" }, h("span", {}, tr`Your Destinations (${S.destinations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Destination"), "aria-label": tr("Add Destination"), onclick: (e) => addDestinationMenu(e.currentTarget) }, icon("plus"))),
     S.destinations.map(entry));
 }
 function newDestination(definition) {
@@ -764,7 +766,7 @@ function addDestinationMenu(anchor) {
   const close = popup(anchor, [
     [...exporterDefinitions().values()].map((definition) => h("button", { class: "mi", onclick: () => { close(); newDestination(definition); } }, avatar(definition.name), definition.name)),
     h("hr"),
-    h("button", { class: "mi muted", onclick: () => { close(); location.hash = "#/settings/plugins/exporter"; } }, icon("box"), "Find more exporters"),
+    h("button", { class: "mi muted", onclick: () => { close(); location.hash = "#/settings/plugins/exporter"; } }, icon("box"), tr("Find more exporters")),
   ]);
 }
 // Exports run in the background, so their results are read again while the sidebar is visible.
@@ -786,10 +788,10 @@ function missingGroupLinks(a) {
   if (!groups.length) return null;
   const missing = parseFilterQuery(location.hash).missing;
   return [
-    h("div", { class: "side-head" }, h("span", {}, "Missing tags")),
-    groups.map((g) => sideNavLink("#/invoices?missing=" + encodeURIComponent(g.id), icon("tag"), `Missing ${g.name}`,
+    h("div", { class: "side-head" }, h("span", {}, tr("Missing tags"))),
+    groups.map((g) => sideNavLink("#/invoices?missing=" + encodeURIComponent(g.id), icon("tag"), tr`Missing ${g.name}`,
       missing === g.id && (!a || a === "invoices"),
-      h("span", { class: "badge" + (g.missing ? " amber" : ""), title: `${g.missing} ${g.missing === 1 ? "invoice is" : "invoices are"} missing a ${g.name} tag` }, g.missing),
+      h("span", { class: "badge" + (g.missing ? " amber" : ""), title: trn(g.missing, "{0} invoice is missing a {1} tag", "{0} invoices are missing a {1} tag", g.missing, g.name) }, g.missing),
       (e) => {
         if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
         // This shortcut covers the whole organization, even after an export check.
@@ -809,7 +811,7 @@ function invoiceSourceFilters() {
     const checked = selected(key).includes(item.id);
     return h("div", { class: "source-filter-row" + (checked ? " active" : "") },
       h("label", { class: "item" },
-        h("input", { type: "checkbox", checked, "aria-label": `Filter by ${key} ${item.name}`,
+        h("input", { type: "checkbox", checked, "aria-label": key === "vendor" ? tr`Filter by vendor ${item.name}` : tr`Filter by integration ${item.name}`,
           onchange: (e) => toggle(key, item.id, e.target.checked) }),
         image, h("span", { class: "label", title: item.name }, item.name)),
       settings);
@@ -817,69 +819,69 @@ function invoiceSourceFilters() {
   return h("div", { class: "source-filters" },
     S.integrations.map((i) => row("integration", i,
       integrationAvatar(i),
-      can("admin") ? h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: `Settings for ${i.name}`, "aria-label": `Settings for ${i.name}` }, integrationDot(i), icon("gear")) : integrationDot(i))),
-    S.settings?.show_vendor_filters !== false && S.vendors.length ? h("div", { class: "side-head" }, "Vendors") : null,
+      can("admin") ? h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: tr`Settings for ${i.name}`, "aria-label": tr`Settings for ${i.name}` }, integrationDot(i), icon("gear")) : integrationDot(i))),
+    S.settings?.show_vendor_filters !== false && S.vendors.length ? h("div", { class: "side-head" }, tr("Vendors")) : null,
     S.settings?.show_vendor_filters !== false ? S.vendors.map((v) => row("vendor", v, null, null)) : null,
-    S.ui.integration || S.ui.vendor ? h("button", { class: "btn sm ghost", style: "margin:6px 10px", onclick: () => setFilters({ integration: "", vendor: "" }) }, "Clear source filters") : null);
+    S.ui.integration || S.ui.vendor ? h("button", { class: "btn sm ghost", style: "margin:6px 10px", onclick: () => setFilters({ integration: "", vendor: "" }) }, tr("Clear source filters")) : null);
 }
 function mainSidebar() {
   const c = S.state?.counts || {};
   const [a] = parts();
-  const addBtn = h("button", { class: "icon-btn", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus", "ico"));
+  const addBtn = h("button", { class: "icon-btn", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus", "ico"));
   const orgBtn = h("button", { class: "org-switch", onclick: (e) => orgMenu(e.currentTarget) }, h("span", { class: "label" }, S.state?.organization || ""), icon("updown"));
   return h("aside", { class: "side" },
-    can("admin") ? h("div", { class: "side-top" }, addBtn, h("button", { class: "icon-btn", title: "Settings", onclick: () => (location.hash = "#/settings/general") }, icon("gear", "ico"))) : null,
+    can("admin") ? h("div", { class: "side-top" }, addBtn, h("button", { class: "icon-btn", title: tr("Settings"), onclick: () => (location.hash = "#/settings/general") }, icon("gear", "ico"))) : null,
     orgBtn,
     h("nav", { class: "side-nav" },
-      sideNavLink("#/invoices", icon("stack"), "All Invoices", (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
-      sideNavLink("#/inbox", icon("inbox"), "Inbox", a === "inbox", c.inbox ? h("span", { class: "badge amber" }, c.inbox) : null),
-      sideNavLink("#/attention", icon("alert"), "Open Issues", a === "attention"),
-      sideNavLink("#/vendors", icon("users"), "Vendors", a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
-      sideNavLink("#/collect", icon("radar"), "Collect", a === "collect", S.state?.running ? h("span", { class: "badge green" }, "Running") : null),
+      sideNavLink("#/invoices", icon("stack"), tr("All Invoices"), (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
+      sideNavLink("#/inbox", icon("inbox"), tr("Inbox"), a === "inbox", c.inbox ? h("span", { class: "badge amber" }, c.inbox) : null),
+      sideNavLink("#/attention", icon("alert"), tr("Open Issues"), a === "attention"),
+      sideNavLink("#/vendors", icon("users"), tr("Vendors"), a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
+      sideNavLink("#/collect", icon("radar"), tr("Collect"), a === "collect", S.state?.running ? h("span", { class: "badge green" }, tr("Running")) : null),
       missingGroupLinks(a),
-      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
+      h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
       invoiceSourceFilters(),
-      S.integrations.length || !can("admin") ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, "Start syncing your email account, or add a web portal."),
+      S.integrations.length || !can("admin") ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, tr("Start syncing your email account, or add a web portal.")),
     ),
-    h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), "Recently Deleted", a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
+    h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), tr("Recently Deleted"), a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
-      ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? "Some saved credentials cannot be read" : "Credentials cannot be saved") : null,
+      ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? tr("Some saved credentials cannot be read") : tr("Credentials cannot be saved")) : null,
     h("div", { class: "side-release" }, newerReleaseNotice(S.state?.newerRelease)),
-    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), S.state?.person ? h("a", { href: "#/account", style: "flex:1;min-width:0;text-decoration:none;color:inherit", title: "Your account" }, h("b", {}, S.state.person.name), h("div", { class: "muted small" }, ROLE_LABELS[S.state.role]))
-        : h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? `Collects every ${S.state.schedule.every_hours} h` : "Automatic collecting off")),
-      S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: signOut }, "Sign out") : null));
+    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), S.state?.person ? h("a", { href: "#/account", style: "flex:1;min-width:0;text-decoration:none;color:inherit", title: tr("Your account") }, h("b", {}, S.state.person.name), h("div", { class: "muted small" }, ROLE_LABELS[S.state.role]))
+        : h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? tr`Collects every ${S.state.schedule.every_hours} h` : tr("Automatic collecting off"))),
+      S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: signOut }, tr("Sign out")) : null));
 }
 function mainShell(content, className = "") { return h("div", { class: `shell ${className}`.trim() }, mainSidebar(), content); }
 
 function orgMenu(anchor) {
   popup(anchor, [
-    h("div", { class: "mh" }, "Your organizations"),
+    h("div", { class: "mh" }, tr("Your organizations")),
     S.orgs.map((o) => h("div", { class: "mi" + (o.id === currentOrg ? " on" : ""), onclick: () => switchOrg(o.id) }, avatar(o.name), h("span", { style: "flex:1" }, o.name), h("span", { class: "muted small" }, o.invoices))),
     can("admin") ? [h("hr"),
-      h("div", { class: "mi", onclick: () => { location.hash = "#/orgs"; } }, icon("grid"), "Manage organizations"),
-      h("div", { class: "mi", onclick: () => newOrgDialog() }, icon("plus"), "Create New Organization")] : null,
+      h("div", { class: "mi", onclick: () => { location.hash = "#/orgs"; } }, icon("grid"), tr("Manage organizations")),
+      h("div", { class: "mi", onclick: () => newOrgDialog() }, icon("plus"), tr("Create New Organization"))] : null,
   ]);
 }
 
 function addIntegrationMenu(anchor) {
-  const search = inp("", { placeholder: "Search plugins..." });
+  const search = inp("", { placeholder: tr("Search plugins...") });
   const list = h("div");
   let close;
   const draw = () => {
     const q = search.value.toLowerCase();
     const plugins = S.plugins.filter((p) => isInvoiceCollector(p) && (p.name + p.id).toLowerCase().includes(q));
-    const rows = [h("div", { class: "mh" }, "Popular")];
+    const rows = [h("div", { class: "mh" }, tr("Popular"))];
     if ("email".includes(q)) {
-      rows.push(h("div", { class: "mi", onclick: () => { close(); newEmailIntegration(); } }, h("span", { class: "mini-avatar" }, icon("mail")), "Email"));
+      rows.push(h("div", { class: "mi", onclick: () => { close(); newEmailIntegration(); } }, h("span", { class: "mini-avatar" }, icon("mail")), tr("Email")));
     }
     if ("test invoices".includes(q)) {
-      rows.push(h("div", { class: "mi", onclick: () => { close(); newTestIntegration(); } }, h("span", { class: "mini-avatar" }, icon("flask")), "Test invoices"));
+      rows.push(h("div", { class: "mi", onclick: () => { close(); newTestIntegration(); } }, h("span", { class: "mini-avatar" }, icon("flask")), tr("Test invoices")));
     }
     list.replaceChildren(
       ...rows,
       ...plugins.map((p) => h("div", { class: "mi", onclick: () => { close(); newPluginIntegration(p); } }, avatar(p.name, undefined, p.homepage), h("div", {}, p.name, h("div", { class: "muted small" }, p.file_path)))),
       h("hr"),
-      h("div", { class: "mi muted", onclick: () => { close(); S.ui.pluginTab = "official"; location.hash = "#/settings/plugins/collector"; } }, icon("box"), "Find more plugins"),
+      h("div", { class: "mi muted", onclick: () => { close(); S.ui.pluginTab = "official"; location.hash = "#/settings/plugins/collector"; } }, icon("box"), tr("Find more plugins")),
     );
   };
   search.addEventListener("input", draw);
@@ -889,7 +891,7 @@ function addIntegrationMenu(anchor) {
 
 // ---------- invoices (three columns) ----------
 function periodKey(d) { return (d.date || "").slice(0, 7); }
-function periodLabel(k) { const [y, m] = k.split("-"); return new Date(+y, +m - 1, 1).toLocaleDateString(undefined, { month: "long", year: "numeric" }); }
+function periodLabel(k) { const [y, m] = k.split("-"); return new Date(+y, +m - 1, 1).toLocaleDateString(locale, { month: "long", year: "numeric" }); }
 
 let invoiceResults = null;
 // The invoice shown before the list changed, and the page it was on, so classifying an invoice
@@ -1067,7 +1069,7 @@ function invoicesView() {
     const group = groupKey(d);
     if (group !== lastGroup) {
       lastGroup = group;
-      const label = session ? "Added on " + new Date(group).toLocaleDateString(undefined, {
+      const label = session ? "Added on " + new Date(group).toLocaleDateString(locale, {
         weekday: "short", year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC",
       }) : periodLabel(group);
       const ids = groups.get(group);
@@ -5385,8 +5387,8 @@ function erpLinkContent(link, act) {
   return [
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
       link.url ? h("a", { href: link.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : h("span", { class: "muted" }, `ERP record ${link.record}`),
-      h("span", { class: "muted" }, link.checked_at ? `Checked ${new Date(link.checked_at * 1000).toLocaleString()}` : "Not checked yet")),
-    link.linked ? h("div", { class: "muted" }, `Linked in the ERP${link.linked.person ? ` by ${link.linked.person}` : ""} on ${new Date(link.linked.at * 1000).toLocaleString()}`) : null,
+      h("span", { class: "muted" }, link.checked_at ? `Checked ${new Date(link.checked_at * 1000).toLocaleString(locale)}` : "Not checked yet")),
+    link.linked ? h("div", { class: "muted" }, `Linked in the ERP${link.linked.person ? ` by ${link.linked.person}` : ""} on ${new Date(link.linked.at * 1000).toLocaleString(locale)}`) : null,
     link.orphan ? h("div", {}, `${ERP_ORPHAN[link.orphan]} The ERP record stays unchanged. Decide in the ERP what happens to it.`) : null,
     link.status === "edited" ? (link.edits.length ? erpDifferences(link.edits_from_sent ? "ERP version compared with what BillCraft sent" : "Changed in the ERP", link.edits)
       : h("div", {}, "The draft changed in the ERP, but not in a value that BillCraft can compare.")) : null,
@@ -5804,7 +5806,7 @@ function erpPaymentContent(view) {
   if (view.kind === "credit_note") return [
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
       view.paid ? h("span", {}, `${erpMoney(view.paid)} of ${erpMoney(view.total)} refunded according to the bank`) : null,
-      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString()}`) : null),
+      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString(locale)}`) : null),
     view.doubt ? h("div", {}, ERP_REFUND_DOUBT[view.doubt] || ERP_PAYMENT_DOUBT[view.doubt]) : null,
     view.credited && Number(view.credited.amount) ? h("div", {}, `Assigned to invoices: ${erpMoney(view.credited)}`) : null,
     ["open", "partly_refunded"].includes(view.status) && view.remaining ? h("div", {}, `Still to come: ${erpMoney(view.remaining)}`) : null,
@@ -5816,7 +5818,7 @@ function erpPaymentContent(view) {
   return [
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
       view.paid ? h("span", {}, `${erpMoney(view.paid)} of ${erpMoney(view.total)} confirmed by the bank`) : null,
-      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString()}`) : null),
+      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString(locale)}`) : null),
     view.doubt ? h("div", {}, ERP_PAYMENT_DOUBT[view.doubt]) : null,
     view.credited && Number(view.credited.amount) ? h("div", {}, `Credited: ${erpMoney(view.credited)}`) : null,
     view.pending ? h("div", {}, `The ERP counts ${erpMoney(view.pending)} as settled, but no booking confirms a payment. It can be on its way, or a discount.`) : null,
@@ -5966,12 +5968,12 @@ function erpBank() {
       account.stale ? h("span", { class: "badge red" }, "Not up to date") : account.pending ? h("span", { class: "badge amber" }, `${account.pending} months left to read`) : h("span", { class: "badge green" }, "Up to date"),
       h("button", { class: "btn sm", onclick: () => confirmPeriod(account) }, "Confirm period"),
       h("button", { class: "btn sm", onclick: () => confirmBox("Remove bank account", `Remove ${account.label} and its bookings and confirmations from BillCraft? Nothing changes in the ERP.`, "Remove", () => change("PUT", "/accounts", { account: account.id, start: null }, "Removed")) }, "Remove")),
-    h("div", { class: "small muted" }, `From ${fmtDate(account.start)} · ${account.refreshed_at ? `All months read since ${new Date(account.refreshed_at * 1000).toLocaleString()}` : "Not read yet"}${account.stale && account.observed_at ? ` · Bank data from ${new Date(account.observed_at * 1000).toLocaleString()}` : ""} · ${account.covered_through ? `Complete through ${fmtDate(account.covered_through)}` : "Completeness not proven"}`),
+    h("div", { class: "small muted" }, `From ${fmtDate(account.start)} · ${account.refreshed_at ? `All months read since ${new Date(account.refreshed_at * 1000).toLocaleString(locale)}` : "Not read yet"}${account.stale && account.observed_at ? ` · Bank data from ${new Date(account.observed_at * 1000).toLocaleString(locale)}` : ""} · ${account.covered_through ? `Complete through ${fmtDate(account.covered_through)}` : "Completeness not proven"}`),
     account.problem ? h("div", { class: "small" }, `The last attempt failed: ${account.problem}`) : null,
-    account.confirmations.map((entry) => h("div", { class: "row small" }, h("span", {}, `Confirmed by a person on ${new Date(entry.confirmed_at).toLocaleDateString()}: ${fmtDate(entry.period.from)} – ${fmtDate(entry.period.through)} · ${entry.note}`),
+    account.confirmations.map((entry) => h("div", { class: "row small" }, h("span", {}, `Confirmed by a person on ${new Date(entry.confirmed_at).toLocaleDateString(locale)}: ${fmtDate(entry.period.from)} – ${fmtDate(entry.period.through)} · ${entry.note}`),
       h("button", { class: "btn sm", onclick: act("DELETE", "/confirmations", { confirmation: entry.id }, "Confirmation withdrawn") }, "Withdraw"))),
     h("details", { class: "small" }, h("summary", {}, "What the ERP reports for each month"), h("ul", {}, account.months.map((entry) => h("li", {},
-      `${entry.month.slice(0, 7)}: ${entry.coverage ? ERP_COVERAGE[entry.coverage.state] : "not read yet"}${entry.coverage?.intervals.length ? ` (${entry.coverage.intervals.map((part) => `${fmtDate(part.from)} – ${fmtDate(part.through)}`).join(", ")})` : ""}${entry.coverage?.source ? ` · ${entry.coverage.source}` : ""}${entry.refreshed_at ? ` · read ${new Date(entry.refreshed_at * 1000).toLocaleString()}` : ""}`)))));
+      `${entry.month.slice(0, 7)}: ${entry.coverage ? ERP_COVERAGE[entry.coverage.state] : "not read yet"}${entry.coverage?.intervals.length ? ` (${entry.coverage.intervals.map((part) => `${fmtDate(part.from)} – ${fmtDate(part.through)}`).join(", ")})` : ""}${entry.coverage?.source ? ` · ${entry.coverage.source}` : ""}${entry.refreshed_at ? ` · read ${new Date(entry.refreshed_at * 1000).toLocaleString(locale)}` : ""}`)))));
   const show = (overview) => {
     last = overview;
     const state = JSON.stringify(overview);
@@ -6023,7 +6025,7 @@ const ERP_UPDATE_PHASES = { draft: ["Updating ERP draft", "amber"], complete: ["
 
 function erpTransferContent(transfer, act) {
   const [label, color] = transfer.paused ? ["ERP connection paused", "amber"] : transfer.update && ERP_UPDATE_PHASES[transfer.phase] || ERP_TRANSFER_PHASES[transfer.phase];
-  const retry = transfer.retry_at ? new Date(transfer.retry_at * 1000).toLocaleString() : null;
+  const retry = transfer.retry_at ? new Date(transfer.retry_at * 1000).toLocaleString(locale) : null;
   return [
     transfer.other_erp != null ? h("div", { class: "muted" }, `This transfer belongs to ${transfer.other_erp || "an earlier ERP connection"}, not to the ERP that is in use now.`) : null,
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
@@ -6282,7 +6284,7 @@ const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Satur
 function fileSize(bytes) {
   const units = ["bytes", "KB", "MB", "GB", "TB"];
   const power = bytes < 1000 ? 0 : Math.min(units.length - 1, Math.floor(Math.log10(bytes) / 3));
-  return `${(bytes / 1000 ** power).toLocaleString(undefined, { maximumFractionDigits: power ? 1 : 0 })} ${units[power]}`;
+  return `${(bytes / 1000 ** power).toLocaleString(locale, { maximumFractionDigits: power ? 1 : 0 })} ${units[power]}`;
 }
 
 /** What happened last and what happens next. */
@@ -6717,82 +6719,82 @@ function apiCredentialsSettings() {
 }
 
 function noAccessPage() {
-  return h("main", { class: "main" }, pageHead("Settings"), h("div", { class: "page-body" }, h("div", { class: "card empty" }, h("h3", {}, "Only for administrators"), h("div", {}, "Ask an administrator if something here needs a change."))));
+  return h("main", { class: "main" }, pageHead(tr("Settings")), h("div", { class: "page-body" }, h("div", { class: "card empty" }, h("h3", {}, tr("Only for administrators")), h("div", {}, tr("Ask an administrator if something here needs a change.")))));
 }
 
 /** What the person can change about their own access. */
 function accountPage() {
   const person = S.state.person;
   const body = h("div", { class: "page-body" });
-  const main = h("main", { class: "main" }, pageHead("Your account", null), body);
+  const main = h("main", { class: "main" }, pageHead(tr("Your account"), null), body);
   if (!person) {
-    body.append(h("p", { class: "muted" }, "You use BillCraft without a sign-in. Administrators can give each person their own access under ", h("a", { href: "#/settings/people" }, "Settings → People"), "."));
+    body.append(h("p", { class: "muted" }, trParts`You use BillCraft without a sign-in. Administrators can give each person their own access under ${h("a", { href: "#/settings/people" }, tr("Settings → People"))}.`));
     return main;
   }
   const secret = (label, autocomplete) => inp("", { type: "password", "aria-label": label, autocomplete, maxlength: 1000 });
-  const current = secret("Current password", "current-password"), next = secret("New password", "new-password"), again = secret("Repeat the new password", "new-password");
+  const current = secret(tr("Current password"), "current-password"), next = secret(tr("New password"), "new-password"), again = secret(tr("Repeat the new password"), "new-password");
   const change = h("button", { class: "btn primary", onclick: async () => {
-    if (next.value !== again.value) { toast("The new passwords are different", true); return; }
+    if (next.value !== again.value) { toast(tr("The new passwords are different"), true); return; }
     change.disabled = true;
     try {
       await api("PUT", "/api/account/password", { current: current.value, new: next.value });
       for (const input of [current, next, again]) input.value = "";
-      toast("Password changed. Your other devices have to sign in again.");
+      toast(tr("Password changed. Your other devices have to sign in again."));
     } catch (error) { fail(error); } finally { change.disabled = false; }
-  } }, "Change password");
-  body.append(h("div", { class: "rows" }, rowItem("Name", "An administrator can change it.", h("span", {}, person.name)), rowItem("Role", ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role]))),
-    h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), "Password"),
-      h("div", { class: "rows" }, rowItem("Current password", null, current), rowItem("New password", "At least 10 characters.", secretField(next)), rowItem("Repeat the new password", null, again)),
+  } }, tr("Change password"));
+  body.append(h("div", { class: "rows" }, rowItem(tr("Name"), tr("An administrator can change it."), h("span", {}, person.name)), rowItem(tr("Role"), ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role]))),
+    h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), tr("Password")),
+      h("div", { class: "rows" }, rowItem(tr("Current password"), null, current), rowItem(tr("New password"), tr("At least 10 characters."), secretField(next)), rowItem(tr("Repeat the new password"), null, again)),
       h("div", { class: "row", style: "margin-top:14px" }, change)), ...signInWays());
   return main;
 }
 
 const ROLE_HINTS = {
-  admin: "Can do everything in all organizations, including all settings. Needs a passkey or codes from an app.",
-  editor: "Can add, review, edit, delete and export invoices, edit vendors and start collecting. No settings.",
-  reader: "Can see and download invoices. Cannot change anything.",
+  admin: tr("Can do everything in all organizations, including all settings. Needs a passkey or codes from an app."),
+  editor: tr("Can add, review, edit, delete and export invoices, edit vendors and start collecting. No settings."),
+  reader: tr("Can see and download invoices. Cannot change anything."),
 };
 
 /** Requests that decide who has access carry a header that other websites cannot send. */
 async function adminRequest(method, path, body) {
   const response = await fetch(instancePath(path), { method, headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: body && JSON.stringify(body) });
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.error || `Request failed (${response.status})`);
+  if (!response.ok) throw new Error(data?.error || tr`Request failed (${response.status})`);
   return data;
 }
 
 function peopleSettings() {
   const section = h("div", { class: "page-body" });
   if (!S.state.passwordProtected) {
-    section.append(h("p", { class: "muted" }, "Everyone who can open this BillCraft can do everything. To give people their own access, set BC_PASSWORD on the server, restart it and enter that password. You then create your own sign-in first."));
+    section.append(h("p", { class: "muted" }, tr("Everyone who can open this BillCraft can do everything. To give people their own access, set BC_PASSWORD on the server, restart it and enter that password. You then create your own sign-in first.")));
     return section;
   }
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
     const { people, server_password: serverPassword, server_password_works: serverPasswordWorks } = await api("GET", "/api/people");
-    const orgNames = (person) => person.all_organizations ? "All organizations"
-      : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || "No organization";
-    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? person.passkeys === 1 ? "1 passkey" : `${person.passkeys} passkeys` : null, person.codes ? "Codes" : null, person.role === "admin" && !person.passkeys && !person.codes ? "Sets up a second step at the next sign-in" : null].filter(Boolean).join(" · "),
-      h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": `${person.name} lost their device`, onclick: () => confirmBox("Lost device", `This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.${person.role === "admin" ? " They then set up a new second step." : ""}`, "Remove passkeys and codes", async () => {
+    const orgNames = (person) => person.all_organizations ? tr("All organizations")
+      : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || tr("No organization");
+    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, tr("You")) : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? trn(person.passkeys, "1 passkey", "{0} passkeys", person.passkeys) : null, person.codes ? tr("Codes") : null, person.role === "admin" && !person.passkeys && !person.codes ? tr("Sets up a second step at the next sign-in") : null].filter(Boolean).join(" · "),
+      h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": tr`${person.name} lost their device`, onclick: () => confirmBox(tr("Lost device"), person.role === "admin" ? tr`This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it. They then set up a new second step.` : tr`This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.`, tr("Remove passkeys and codes"), async () => {
         await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}/devices`);
         if (person.id === S.state.person?.id) return location.reload();
         await refresh();
-      }) }, "Lost device") : null, h("button", { class: "btn sm", "aria-label": `Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, "Edit"),
-        h("button", { class: "btn sm danger", "aria-label": `Remove ${person.name}`, onclick: () => confirmBox("Remove person", `${person.name} is signed out at once and cannot sign in again.`, "Remove", async () => {
+      }) }, tr("Lost device")) : null, h("button", { class: "btn sm", "aria-label": tr`Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, tr("Edit")),
+        h("button", { class: "btn sm danger", "aria-label": tr`Remove ${person.name}`, onclick: () => confirmBox(tr("Remove person"), tr`${person.name} is signed out at once and cannot sign in again.`, tr("Remove"), async () => {
           await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}`);
           if (person.id === S.state.person?.id) return location.reload();
           await refresh();
-        }) }, "Remove")))));
+        }) }, tr("Remove"))))));
     note.textContent = !serverPassword
-      ? "The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server and restart BillCraft."
-      : !serverPasswordWorks ? "The server password no longer works, because there is an administrator. If no administrator can sign in any more, set BC_PASSWORD_RESCUE=1 on the server and restart BillCraft."
-        : "Whoever knows the server password can add an administrator, because BC_PASSWORD_RESCUE is set. Remove that setting and restart BillCraft.";
+      ? tr("The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server and restart BillCraft.")
+      : !serverPasswordWorks ? tr("The server password no longer works, because there is an administrator. If no administrator can sign in any more, set BC_PASSWORD_RESCUE=1 on the server and restart BillCraft.")
+        : tr("Whoever knows the server password can add an administrator, because BC_PASSWORD_RESCUE is set. Remove that setting and restart BillCraft.");
   };
   const note = h("p", { class: "muted small" });
-  section.append(h("p", { class: "muted" }, "Each person signs in with their own name and password. Backups do not contain people."),
+  section.append(h("p", { class: "muted" }, tr("Each person signs in with their own name and password. Backups do not contain people.")),
     h("div", { class: "rows" }, Object.entries(ROLE_LABELS).map(([role, label]) => rowItem(label, ROLE_HINTS[role], null))),
-    h("div", { class: "section-title", style: "margin-top:26px" }, "Who has access"), list, note);
-  section.headActions = h("button", { class: "btn primary", onclick: () => personDialog(null, refresh) }, icon("plus"), "Add person");
+    h("div", { class: "section-title", style: "margin-top:26px" }, tr("Who has access")), list, note);
+  section.headActions = h("button", { class: "btn primary", onclick: () => personDialog(null, refresh) }, icon("plus"), tr("Add person"));
   refresh().catch((error) => { list.textContent = error.message; });
   return section;
 }
@@ -6806,9 +6808,9 @@ const toText = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).
 async function askDevice(method, publicKey) {
   try { return await navigator.credentials[method]({ publicKey }); }
   catch (error) {
-    if (error.name === "InvalidStateError") throw new Error("This device already has a passkey for you");
-    if (error.name === "NotAllowedError") throw new Error("The device did not confirm. Try again");
-    throw new Error("This browser cannot use a passkey here");
+    if (error.name === "InvalidStateError") throw new Error(tr("This device already has a passkey for you"));
+    if (error.name === "NotAllowedError") throw new Error(tr("The device did not confirm. Try again"));
+    throw new Error(tr("This browser cannot use a passkey here"));
   }
 }
 async function newPasskey(options) {
@@ -6820,7 +6822,7 @@ async function signInWithPasskey() {
   const send = async (path, body) => {
     const reply = await fetch(instancePath(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await reply.json().catch(() => null);
-    if (!reply.ok) throw new Error(data?.error || "Login Failed");
+    if (!reply.ok) throw new Error(data?.error || tr("Login Failed"));
     return data;
   };
   const { id, options } = await send("/api/login/passkey/start", {});
@@ -6830,45 +6832,45 @@ async function signInWithPasskey() {
     signature: toText(signature), userHandle: userHandle ? toText(userHandle) : null } });
 }
 
-const passwordInput = () => inp("", { type: "password", "aria-label": "Your password", autocomplete: "current-password", maxlength: 1000 });
+const passwordInput = () => inp("", { type: "password", "aria-label": tr("Your password"), autocomplete: "current-password", maxlength: 1000 });
 /** A change of the ways to sign in, which needs the password again. */
 function confirmWithPassword(title, text, label, change) {
   const password = passwordInput();
-  modal(title, [h("p", {}, text), field("Your password", password)], [{ label, class: "primary", onclick: () => change(password.value) }]);
+  modal(title, [h("p", {}, text), field(tr("Your password"), password)], [{ label, class: "primary", onclick: () => change(password.value) }]);
   password.focus();
 }
 
 function passkeyDialog(saved) {
-  const name = inp("", { maxlength: 100, "aria-label": "Name of the passkey", placeholder: "For example: Laptop" }), password = passwordInput();
-  modal("Add a passkey", [h("p", {}, "Your device asks for your fingerprint, face or PIN. The passkey then signs you in without a password on this address."),
-    field("Name", name, "Helps you to recognize it later."), field("Your password", password)], [{ label: "Continue", class: "primary", onclick: async () => {
-    if (!name.value.trim()) throw new Error("Enter a name");
+  const name = inp("", { maxlength: 100, "aria-label": tr("Name of the passkey"), placeholder: tr("For example: Laptop") }), password = passwordInput();
+  modal(tr("Add a passkey"), [h("p", {}, tr("Your device asks for your fingerprint, face or PIN. The passkey then signs you in without a password on this address.")),
+    field(tr("Name"), name, tr("Helps you to recognize it later.")), field(tr("Your password"), password)], [{ label: tr("Continue"), class: "primary", onclick: async () => {
+    if (!name.value.trim()) throw new Error(tr("Enter a name"));
     const { id, options } = await api("POST", "/api/account/passkeys/start", { password: password.value });
     const { response, transports } = await newPasskey(options);
     await api("POST", "/api/account/passkeys", { id, name: name.value, answer: { id: "", transports,
       attestationObject: toText(response.attestationObject), clientDataJSON: toText(response.clientDataJSON) } });
     await saved();
-    toast("Passkey added");
+    toast(tr("Passkey added"));
   } }]);
   name.focus();
 }
 
 function showRecoveryCodes(codes) {
   const text = codes.join("\n");
-  const file = URL.createObjectURL(new Blob([`Recovery codes for BillCraft (${location.host})\n\n${text}\n`], { type: "text/plain" }));
-  const kept = checkbox("I saved these codes");
-  modal("Your recovery codes", [h("p", {}, "Each code signs you in once if you lose your phone: enter it instead of the code from the app. BillCraft does not show them again, and earlier ones no longer work."),
-    h("pre", { class: "recovery-codes" }, text), h("p", {}, h("a", { class: "btn sm", href: file, download: "billcraft-recovery-codes.txt" }, icon("download"), "Download")), kept],
-  [{ label: "Done", class: "primary", confirm: kept.input, onclick: () => URL.revokeObjectURL(file) }], false, "Close");
+  const file = URL.createObjectURL(new Blob([tr`Recovery codes for BillCraft (${location.host})\n\n${text}\n`], { type: "text/plain" }));
+  const kept = checkbox(tr("I saved these codes"));
+  modal(tr("Your recovery codes"), [h("p", {}, tr("Each code signs you in once if you lose your phone: enter it instead of the code from the app. BillCraft does not show them again, and earlier ones no longer work.")),
+    h("pre", { class: "recovery-codes" }, text), h("p", {}, h("a", { class: "btn sm", href: file, download: "billcraft-recovery-codes.txt" }, icon("download"), tr("Download"))), kept],
+  [{ label: tr("Done"), class: "primary", confirm: kept.input, onclick: () => URL.revokeObjectURL(file) }], false, tr("Close"));
 }
 
 async function codesDialog(saved) {
   const { secret, image } = await api("POST", "/api/account/codes/start");
-  const code = inp("", { "aria-label": "Code from the app", inputmode: "numeric", autocomplete: "one-time-code", maxlength: 10, placeholder: "123456" }), password = passwordInput();
-  modal("Use codes from an app", [h("p", {}, "Scan this with an authenticator app, such as the one of your phone or your password manager. BillCraft then asks for its code after your password."),
-    h("img", { class: "code-qr", src: image, alt: "QR code for the authenticator app" }),
-    h("details", {}, h("summary", {}, "Enter the key by hand"), h("p", { class: "mono", style: "overflow-wrap:anywhere" }, secret.match(/.{1,4}/g).join(" "))),
-    field("Code from the app", code), field("Your password", password)], [{ label: "Turn on", class: "primary", onclick: async () => {
+  const code = inp("", { "aria-label": tr("Code from the app"), inputmode: "numeric", autocomplete: "one-time-code", maxlength: 10, placeholder: "123456" }), password = passwordInput();
+  modal(tr("Use codes from an app"), [h("p", {}, tr("Scan this with an authenticator app, such as the one of your phone or your password manager. BillCraft then asks for its code after your password.")),
+    h("img", { class: "code-qr", src: image, alt: tr("QR code for the authenticator app") }),
+    h("details", {}, h("summary", {}, tr("Enter the key by hand")), h("p", { class: "mono", style: "overflow-wrap:anywhere" }, secret.match(/.{1,4}/g).join(" "))),
+    field(tr("Code from the app"), code), field(tr("Your password"), password)], [{ label: tr("Turn on"), class: "primary", onclick: async () => {
     const reply = await api("POST", "/api/account/codes", { password: password.value, secret, code: code.value });
     // First, because nothing shows them again.
     showRecoveryCodes(reply.recovery_codes);
@@ -6883,32 +6885,32 @@ function signInWays() {
     const found = await api("GET", "/api/account/devices");
     const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch((error) => { if (!error.data?.needsSecondStep) fail(error); }); return reply; };
     // What is left after one of them is gone. Administrators never get by with the password alone.
-    const admin = can("admin"), setUpAgain = "Administrators need a passkey or codes, so you then set one up again.";
-    passkeys.replaceChildren(...found.passkeys.map((key) => rowItem(key.name, `${new URL(key.origin).host} · Added ${fmtTime(key.created_at)} · ${key.used_at ? `Last used ${fmtTime(key.used_at)}` : "Never used"}`,
-      h("button", { class: "btn sm danger", "aria-label": `Remove ${key.name}`, onclick: () => confirmWithPassword("Remove passkey", `“${key.name}” no longer signs you in. Your other devices have to sign in again.${admin && !found.codes && found.passkeys.length === 1 ? ` ${setUpAgain}` : ""}`, "Remove",
-        (password) => post(`/api/account/passkeys/${encodeURIComponent(key.id)}/remove`, password)) }, "Remove"))),
-    rowItem("Add a passkey", passkeysWork() ? "Sign in with your fingerprint, face or PIN instead of a password." : "This needs an address with HTTPS and a browser with passkeys.",
-      h("button", { class: "btn sm", disabled: !passkeysWork(), onclick: () => passkeyDialog(load) }, "Add passkey")));
+    const admin = can("admin"), setUpAgain = tr("Administrators need a passkey or codes, so you then set one up again.");
+    passkeys.replaceChildren(...found.passkeys.map((key) => rowItem(key.name, tr`${new URL(key.origin).host} · Added ${fmtTime(key.created_at)} · ${key.used_at ? tr`Last used ${fmtTime(key.used_at)}` : tr("Never used")}`,
+      h("button", { class: "btn sm danger", "aria-label": tr`Remove ${key.name}`, onclick: () => confirmWithPassword(tr("Remove passkey"), tr`“${key.name}” no longer signs you in. Your other devices have to sign in again.${admin && !found.codes && found.passkeys.length === 1 ? ` ${setUpAgain}` : ""}`, tr("Remove"),
+        (password) => post(`/api/account/passkeys/${encodeURIComponent(key.id)}/remove`, password)) }, tr("Remove")))),
+    rowItem(tr("Add a passkey"), passkeysWork() ? tr("Sign in with your fingerprint, face or PIN instead of a password.") : tr("This needs an address with HTTPS and a browser with passkeys."),
+      h("button", { class: "btn sm", disabled: !passkeysWork(), onclick: () => passkeyDialog(load) }, tr("Add passkey"))));
     codes.replaceChildren(...found.codes ? [
-      rowItem("Codes from an authenticator app", "BillCraft asks for a code after your password. Passkeys need none.", h("button", { class: "btn sm danger", onclick: () => confirmWithPassword("Turn off codes", !admin ? "Your password alone signs you in again." : found.passkeys.length ? "Then only your passkeys sign you in." : setUpAgain, "Turn off",
-        (password) => post("/api/account/codes/remove", password)) }, "Turn off")),
-      rowItem("Recovery codes", `${found.recovery_codes} left. Each works once if you lose your phone.`, h("button", { class: "btn sm", onclick: () => confirmWithPassword("New recovery codes", "The earlier ones stop working.", "Create",
-        async (password) => showRecoveryCodes((await post("/api/account/recovery-codes", password)).recovery_codes)) }, "New codes")),
-    ] : [rowItem("Codes from an authenticator app", !admin ? "Off. Your password alone signs you in." : "Off. Only your passkeys sign you in. Turn codes on too, so that you can still sign in if you lose them.", h("button", { class: "btn sm", onclick: () => codesDialog(load).catch(fail) }, "Set up"))]);
+      rowItem(tr("Codes from an authenticator app"), tr("BillCraft asks for a code after your password. Passkeys need none."), h("button", { class: "btn sm danger", onclick: () => confirmWithPassword(tr("Turn off codes"), !admin ? tr("Your password alone signs you in again.") : found.passkeys.length ? tr("Then only your passkeys sign you in.") : setUpAgain, tr("Turn off"),
+        (password) => post("/api/account/codes/remove", password)) }, tr("Turn off"))),
+      rowItem(tr("Recovery codes"), tr`${found.recovery_codes} left. Each works once if you lose your phone.`, h("button", { class: "btn sm", onclick: () => confirmWithPassword(tr("New recovery codes"), tr("The earlier ones stop working."), tr("Create"),
+        async (password) => showRecoveryCodes((await post("/api/account/recovery-codes", password)).recovery_codes)) }, tr("New codes"))),
+    ] : [rowItem(tr("Codes from an authenticator app"), !admin ? tr("Off. Your password alone signs you in.") : tr("Off. Only your passkeys sign you in. Turn codes on too, so that you can still sign in if you lose them."), h("button", { class: "btn sm", onclick: () => codesDialog(load).catch(fail) }, tr("Set up")))]);
   };
   queueMicrotask(() => load().catch(fail));
-  return [h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), "Passkeys"), passkeys),
-    h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), "Second step after the password"), codes)];
+  return [h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Passkeys")), passkeys),
+    h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Second step after the password")), codes)];
 }
 
 function personDialog(person, saved) {
-  const name = inp(person?.name, { maxlength: 100, "aria-label": "Name", autocomplete: "off" });
-  const password = inp("", { type: "password", "aria-label": "Password", autocomplete: "new-password", maxlength: 1000 });
-  const all = checkbox("All organizations, including new ones", person ? person.all_organizations : S.orgs.length === 1);
+  const name = inp(person?.name, { maxlength: 100, "aria-label": tr("Name"), autocomplete: "off" });
+  const password = inp("", { type: "password", "aria-label": tr("Password"), autocomplete: "new-password", maxlength: 1000 });
+  const all = checkbox(tr("All organizations, including new ones"), person ? person.all_organizations : S.orgs.length === 1);
   const orgs = S.orgs.map((org) => [org.id, checkbox(org.name, person?.organizations.includes(org.id))]);
   const hint = h("div", { class: "hint" });
-  const role = sel(person?.role || "editor", Object.entries(ROLE_LABELS), { "aria-label": "Role", onchange: () => update() });
-  const access = field("Organizations", h("div", { style: "display:grid;gap:6px" }, all, orgs.map(([, option]) => option)));
+  const role = sel(person?.role || "editor", Object.entries(ROLE_LABELS), { "aria-label": tr("Role"), onchange: () => update() });
+  const access = field(tr("Organizations"), h("div", { style: "display:grid;gap:6px" }, all, orgs.map(([, option]) => option)));
   const update = () => {
     hint.textContent = ROLE_HINTS[role.value];
     access.hidden = role.value === "admin";
@@ -6916,18 +6918,18 @@ function personDialog(person, saved) {
   };
   all.input.addEventListener("change", update);
   update();
-  modal(person ? `Edit ${person.name}` : "Add person", [field("Name", name, "They sign in with it."), field("Role", h("div", {}, role, hint)), access,
-    field(person ? "New password" : "Password", secretField(password), person ? "Leave it empty to keep the current one. A new one signs the person out everywhere." : "At least 10 characters. They can change it under their account.")],
-  [{ label: person ? "Save" : "Add", class: "primary", onclick: async () => {
+  modal(person ? tr`Edit ${person.name}` : tr("Add person"), [field(tr("Name"), name, tr("They sign in with it.")), field(tr("Role"), h("div", {}, role, hint)), access,
+    field(person ? tr("New password") : tr("Password"), secretField(password), person ? tr("Leave it empty to keep the current one. A new one signs the person out everywhere.") : tr("At least 10 characters. They can change it under their account."))],
+  [{ label: person ? tr("Save") : tr("Add"), class: "primary", onclick: async () => {
     const organizations = orgs.filter(([, option]) => option.input.checked).map(([id]) => id);
-    if (role.value !== "admin" && !all.input.checked && !organizations.length) throw new Error("Choose at least one organization");
-    if (!person && !password.value) throw new Error("Enter a password");
+    if (role.value !== "admin" && !all.input.checked && !organizations.length) throw new Error(tr("Choose at least one organization"));
+    if (!person && !password.value) throw new Error(tr("Enter a password"));
     const input = { name: name.value, role: role.value, all_organizations: all.input.checked, organizations: all.input.checked ? [] : organizations, password: password.value || null };
     await adminRequest(person ? "PATCH" : "POST", person ? `/api/people/${encodeURIComponent(person.id)}` : "/api/people", input);
     account.people = true;
     if (person && person.id === S.state.person?.id) { await reload(); render(); }
     else await saved();
-    toast(person ? "Saved" : `${name.value.trim()} can sign in now`);
+    toast(person ? tr("Saved") : tr`${name.value.trim()} can sign in now`);
   } }]);
 }
 
@@ -7590,7 +7592,7 @@ function pluginsSettings(type = "", focus = "") {
         continue;
       }
       if (catalog.warning) available.append(h("p", { class: "notice", role: "status" },
-        "Showing the last verified catalog", catalog.verified_at ? ` from ${new Date(catalog.verified_at).toLocaleString()}.` : ".", " ", catalog.warning));
+        "Showing the last verified catalog", catalog.verified_at ? ` from ${new Date(catalog.verified_at).toLocaleString(locale)}.` : ".", " ", catalog.warning));
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
       const plugins = catalog.plugins.filter((p) => inView(p, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.name, p.file, p.location));
       available.append(plugins.length ? h("div", { class: "plugin-grid" }, plugins.map((p) => h("div", { class: "rowi plugin-card" }, avatar(p.name || p.file, "avatar"),
@@ -9524,8 +9526,8 @@ function showLogin() {
   clearTimeout(pollTimer);
   if (loginVisible === "login") return;
   loginVisible = "login";
-  const name = account.people ? h("input", { type: "text", placeholder: "Name", "aria-label": "Name", autocomplete: "username", style: "width:100%;margin:12px 0 0" }) : null;
-  const pw = h("input", { type: "password", placeholder: "Password", "aria-label": "Password", autocomplete: "current-password", style: "width:100%;margin:12px 0" });
+  const name = account.people ? h("input", { type: "text", placeholder: tr("Name"), "aria-label": tr("Name"), autocomplete: "username", style: "width:100%;margin:12px 0 0" }) : null;
+  const pw = h("input", { type: "password", placeholder: tr("Password"), "aria-label": tr("Password"), autocomplete: "current-password", style: "width:100%;margin:12px 0" });
   // Someone else can sign in here than before.
   const signedIn = () => { S.state = null; start(); };
   let code = null, sending = false;
@@ -9536,11 +9538,11 @@ function showLogin() {
       const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value, code: code?.value }) });
       if (r.ok) return signedIn();
       const reply = await r.json();
-      if (!reply.needsCode || code) throw new Error(reply.error || "Login Failed");
-      code = h("input", { type: "text", "aria-label": "Code", placeholder: "Code", autocomplete: "one-time-code", maxlength: 40, style: "width:100%;margin:12px 0" });
+      if (!reply.needsCode || code) throw new Error(reply.error || tr("Login Failed"));
+      code = h("input", { type: "text", "aria-label": tr("Code"), placeholder: tr("Code"), autocomplete: "one-time-code", maxlength: 40, style: "width:100%;margin:12px 0" });
       code.addEventListener("keydown", enter);
       for (const part of [name, pw, passkey]) if (part) part.hidden = true;
-      hint.textContent = "Enter the code from your authenticator app, or one of your recovery codes.";
+      hint.textContent = tr("Enter the code from your authenticator app, or one of your recovery codes.");
       pw.after(code);
       code.focus();
     } catch (e) { fail(e); refreshLogin(); } finally { sending = false; }
@@ -9548,12 +9550,12 @@ function showLogin() {
   const passkey = account.passkeys && passkeysWork() ? h("button", { class: "btn", style: "width:100%;justify-content:center;margin-top:8px", onclick: async () => {
     passkey.disabled = true;
     try { await signInWithPasskey(); signedIn(); } catch (e) { fail(e); } finally { passkey.disabled = false; }
-  } }, icon("key"), "Sign in with a passkey") : null;
+  } }, icon("key"), tr("Sign in with a passkey")) : null;
   const enter = (e) => { if (e.key === "Enter") go(); };
   name?.addEventListener("keydown", enter);
   pw.addEventListener("keydown", enter);
-  const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server." : "Enter your name and password.");
-  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"), passkey)));
+  const hint = h("div", { class: "muted small" }, !name ? tr("Enter the password of this server.") : account.serverPassword ? tr("Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server.") : tr("Enter your name and password."));
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("Welcome to BillCraft")), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, tr("Sign in")), passkey)));
   (name || pw).focus();
 }
 
@@ -9563,8 +9565,8 @@ async function refreshLogin() {
   const now = auth && { people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword };
   if (!now || loginVisible !== "login" || Object.keys(now).every((key) => now[key] === !!account[key])) return;
   const field = (label) => $(`.login input[aria-label="${label}"]`);
-  if (field("Code")) return;
-  const typed = ["Name", "Password"].map((label) => [label, field(label)?.value]);
+  if (field(tr("Code"))) return;
+  const typed = [tr("Name"), tr("Password")].map((label) => [label, field(label)?.value]);
   account = { ...account, ...now };
   loginVisible = false;
   showLogin();
@@ -9577,24 +9579,24 @@ function showNewAdministrator() {
   if (loginVisible === "administrator") return;
   loginVisible = "administrator";
   const input = (label, attrs) => h("input", { type: "password", placeholder: label, "aria-label": label, maxlength: 1000, autocomplete: "new-password", style: "width:100%;margin-top:8px", ...attrs });
-  const name = input("Your name", { type: "text", maxlength: 100, autocomplete: "username" }), password = input("New password"), again = input("Repeat the password");
+  const name = input(tr("Your name"), { type: "text", maxlength: 100, autocomplete: "username" }), password = input(tr("New password")), again = input(tr("Repeat the password"));
   const go = async () => {
     if (button.disabled) return;
     button.disabled = true;
     try {
-      if (!name.value.trim()) throw new Error("Enter a name");
-      if (password.value !== again.value) throw new Error("The passwords are different");
+      if (!name.value.trim()) throw new Error(tr("Enter a name"));
+      if (password.value !== again.value) throw new Error(tr("The passwords are different"));
       await api("POST", "/api/administrator", { name: name.value, password: password.value });
       await start();
     } catch (error) { fail(error); } finally { button.disabled = false; }
   };
-  const button = h("button", { class: "btn primary", style: "width:100%;justify-content:center;margin:12px 0 8px", onclick: go }, "Continue");
+  const button = h("button", { class: "btn primary", style: "width:100%;justify-content:center;margin:12px 0 8px", onclick: go }, tr("Continue"));
   for (const field of [name, password, again]) field.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
-  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Create your sign-in"),
-    h("p", { class: "muted small" }, account.people ? "The password of this server only adds an administrator. If you already have your own sign-in, sign out and enter your name."
-      : "The password of this server is only for the setup. From now on, you sign in as an administrator with your own name and a second step."),
-    name, password, again, h("p", { class: "muted small" }, "The password needs at least 10 characters."), button,
-    h("button", { class: "btn ghost", onclick: signOut }, "Sign out"))));
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("Create your sign-in")),
+    h("p", { class: "muted small" }, account.people ? tr("The password of this server only adds an administrator. If you already have your own sign-in, sign out and enter your name.")
+      : tr("The password of this server is only for the setup. From now on, you sign in as an administrator with your own name and a second step.")),
+    name, password, again, h("p", { class: "muted small" }, tr("The password needs at least 10 characters.")), button,
+    h("button", { class: "btn ghost", onclick: signOut }, tr("Sign out")))));
   name.focus();
 }
 
@@ -9605,18 +9607,18 @@ function showSecondStep() {
   loginVisible = "setup";
   const saved = async () => { S.state = null; await start(); };
   const wide = "width:100%;justify-content:center;margin-top:8px", works = passkeysWork();
-  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Set up a second step"),
-    h("p", { class: "muted small" }, "Administrators can change everything, so a password alone is not enough for them. Choose one now. You can add the other one later under your account."),
-    h("button", { class: `btn${works ? " primary" : ""}`, style: wide, disabled: !works, onclick: () => passkeyDialog(saved) }, icon("key"), "Add a passkey"),
-    h("button", { class: `btn${works ? "" : " primary"}`, style: wide, onclick: () => codesDialog(saved).catch(fail) }, "Use codes from an app"),
-    h("p", { class: "muted small" }, works ? "A passkey uses your fingerprint, face or PIN on this address." : "Passkeys need an address with HTTPS and a browser with passkeys."),
-    h("button", { class: "btn ghost", onclick: signOut }, "Sign out"))));
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("Set up a second step")),
+    h("p", { class: "muted small" }, tr("Administrators can change everything, so a password alone is not enough for them. Choose one now. You can add the other one later under your account.")),
+    h("button", { class: `btn${works ? " primary" : ""}`, style: wide, disabled: !works, onclick: () => passkeyDialog(saved) }, icon("key"), tr("Add a passkey")),
+    h("button", { class: `btn${works ? "" : " primary"}`, style: wide, onclick: () => codesDialog(saved).catch(fail) }, tr("Use codes from an app")),
+    h("p", { class: "muted small" }, works ? tr("A passkey uses your fingerprint, face or PIN on this address.") : tr("Passkeys need an address with HTTPS and a browser with passkeys.")),
+    h("button", { class: "btn ghost", onclick: signOut }, tr("Sign out")))));
 }
 
 /** Someone signed in, but sees no organization yet. */
 function showNoOrganization(message) {
-  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "No access yet"), h("p", { class: "muted small" }, message),
-    h("button", { class: "btn", onclick: () => start() }, "Try again"), " ", h("button", { class: "btn", onclick: signOut }, "Sign out"))));
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("No access yet")), h("p", { class: "muted small" }, message),
+    h("button", { class: "btn", onclick: () => start() }, tr("Try again")), " ", h("button", { class: "btn", onclick: signOut }, tr("Sign out")))));
 }
 async function signOut() { await fetch(instancePath("/api/logout"), { method: "POST" }); location.reload(); }
 
@@ -9693,7 +9695,7 @@ async function start() {
   } catch (e) {
     if (e.data?.needsAdministrator || e.data?.needsSecondStep) return;
     if (e.status === 403) { loginVisible = false; showNoOrganization(e.message); }
-    else if (e.message !== "Please sign in") showInsteadOfPage(h("div", { class: "boot" }, "Could not load: " + e.message));
+    else if (e.status !== 401) showInsteadOfPage(h("div", { class: "boot" }, tr`Could not load: ${e.message}`));
   }
 }
 start();

@@ -9,7 +9,7 @@ const download = 'https://github.com/EckPhi/billcraft/releases/download/v2.14.0/
 function harness() {
   const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat() });
   const dialogs = [];
-  const context = vm.createContext({ h, rowItem: (...args) => args, modal: (title, body) => dialogs.push({ title, body }) });
+  const context = vm.createContext({ ...require('./language.cjs'), h, rowItem: (...args) => args, modal: (title, body) => dialogs.push({ title, body }) });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function newerReleaseNotice('), source.indexOf('function credentialStorageRow(')), context);
   return { context, dialogs, links: () => dialogs.at(-1).body.at(-1).children.filter(Boolean).map((link) => link.attrs.href) };
@@ -56,7 +56,7 @@ function windowBar() {
   for (const [, tag, id] of page.matchAll(/<(\w+) [^>]*?\bid="([\w-]+)"/g)) elements[id] = Object.assign(element(), { tag });
   for (const id of ['manage', 'release', 'release-toggle']) elements[id].hidden = true;
   const window = { ipc: { postMessage: (text) => sent.push(JSON.parse(text)) } };
-  const context = vm.createContext({ window, document: { getElementById: (id) => elements[id], createElement: element } });
+  const context = vm.createContext({ ...require('./language.cjs'), window, document: { getElementById: (id) => elements[id], createElement: element } });
   vm.runInContext(page.slice(page.indexOf('<script>') + 8, page.indexOf('</script>')), context);
   const show = (newer_release) => window.updateState({ instances: [], active: null, default_instance: null, message: '', newer_release });
   return { elements, sent, show };

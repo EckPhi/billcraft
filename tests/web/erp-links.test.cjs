@@ -9,7 +9,7 @@ const source = fs.readFileSync('web/app.js', 'utf8');
 function harness(hash, docs = [], extra = {}) {
   const toasts = [], reloads = [];
   const location = { hash };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     location, history: { replaceState: (_state, _title, target) => { location.hash = target; } }, S: { state: {}, orgs: [{ id: 'one' }, { id: 'two' }], docs, ui: {} },
     currentOrg: 'one', inboxView: { selected: null }, notAnInvoice: (doc) => !!doc.other, toast: (text) => toasts.push(text), render() {}, applyHash() {}, refreshDestinations: async () => {},
     parts: () => location.hash.replace(/^#\/?/, '').split('?')[0].split('/'), decode: decodeURIComponent, reload: async (what) => { reloads.push(what); },

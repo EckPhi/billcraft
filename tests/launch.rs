@@ -80,13 +80,15 @@ async fn headless_and_serve_start_authenticated_web_interface_without_a_window()
             .await
             .unwrap();
         assert!(page.contains("app.js"));
-        assert!(client
-            .get(format!("{}/paths.js", server.url))
-            .send()
-            .await
-            .unwrap()
-            .status()
-            .is_success());
+        for script in ["paths.js", "language.js", "languages/de.js"] {
+            assert!(client
+                .get(format!("{}/{script}", server.url))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success());
+        }
         let cookie = server.sign_in(&client).await;
         assert!(client
             .get(format!("{}/api/state", server.url))

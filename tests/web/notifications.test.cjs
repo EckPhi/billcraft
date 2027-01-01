@@ -12,7 +12,7 @@ function harness() {
   const calls = [];
   const h = (tag, attrs = {}, ...children) => ({ tag, attrs: attrs || {}, value: attrs?.value ?? '', children: children.flat(Infinity), addEventListener() {} });
   const checkbox = (label, checked, hint) => Object.assign(h('label', {}, label, hint), { input: { checked } });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h, currentOrg: 'org', checkbox, inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }),
     field: (label, input) => h('div', {}, label, input), rowItem: (title, hint, control) => h('div', {}, title, hint, control),
     fmtDate: (value) => value, fmtTime: (value) => value, toast() {}, fail(error) { throw error; },
@@ -103,7 +103,7 @@ test('a saved service address is kept and never shown', async () => {
 });
 
 test('loading only the settings does not undo a switch to another organization', async () => {
-  const context = vm.createContext({ SOURCES: { settings: '/api/settings', state: '/api/state' }, S: { state: { orgId: 'a' } }, currentOrg: 'b',
+  const context = vm.createContext({ ...require('./language.cjs'), SOURCES: { settings: '/api/settings', state: '/api/state' }, S: { state: { orgId: 'a' } }, currentOrg: 'b',
     api: async (method, path) => path === '/api/state' ? { orgId: 'c' } : {}, applyTheme() {}, usesFullDocumentList: () => false, localStorage: { setItem() {} } });
   vm.runInContext(source.slice(source.indexOf('async function reload('), source.indexOf('async function switchOrg(')), context);
   await context.reload('settings');

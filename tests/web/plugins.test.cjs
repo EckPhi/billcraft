@@ -16,7 +16,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     replaceChildren(...nodes) { this.children = nodes.flat(Infinity); },
     addEventListener(type, handler) { this[type] = handler; },
   });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     currentOrg: 'org', parts: () => ['settings', 'plugins'], icon: () => null, newPluginIntegration() {}, editDestination() {},
     S: { ui: { pluginTab: tab }, integrations: [], destinations: [], state: { organization: 'My Company' }, pluginSources: sources, plugins: [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', file_path: '/official/shared.json' }] },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => h('select'),
@@ -541,7 +541,7 @@ test('the list shows whether providers and ERP plugins are set up', async () => 
 });
 
 test('links to the former plugin pages open the matching filter', () => {
-  const context = vm.createContext({});
+  const context = vm.createContext({ ...require('./language.cjs') });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function settingsRoute('), source.indexOf('const SETTINGS_TITLES =')), context);
   const route = (...args) => JSON.parse(JSON.stringify(context.settingsRoute(...args)));
@@ -620,7 +620,7 @@ test('updating a plugin keeps the scroll position and the shown catalog', async 
   const update = { installed: '1', version: '2', sha256: 'a' };
   const reply = { plugins: [], updates: { shop: update } };
   let page = { scrollTop: 640 }, action, shown, listed;
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     document: { querySelectorAll: (selector) => selector.startsWith('.main') ? [page] : [] }, h: () => ({}), toast() {}, fail(error) { throw error; }, reload: async () => {},
     modal: (title, body, actions) => { [action] = actions; },
     api: async (method, path) => path.includes('/preview') ? { diff: '', version: '2', token: 't' } : path.endsWith('/pending') ? { updates: [], steps: [], blocked: [] } : {},

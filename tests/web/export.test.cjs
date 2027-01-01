@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 function harness(report) {
   const calls = [], dialogs = [], toasts = [];
-  const context = vm.createContext({ ...require('./roles.cjs'),
+  const context = vm.createContext({ ...require('./language.cjs'), ...require('./roles.cjs'),
     S: { destinations: [{id:'folder',enabled:true}], ui:{} },
     api: async (method, url, body) => { calls.push({url,body}); return url.endsWith('export-validation') ? report : {...report, validation_required:false, queued:true}; },
     modal: (title, body, actions) => dialogs.push({title,body,actions}),
@@ -49,7 +49,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
     tag, attrs, children: children.flat(Infinity),
     append(...nodes) { this.children.push(...nodes.flat(Infinity)); },
   });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { plugins: [], destinations: [], docs: [] },
     h, icon: () => null, rowItem: (...children) => h('div', {}, ...children),
     isExporter: (plugin) => plugin.kind === 'exporter',
@@ -77,7 +77,7 @@ test('export settings offer a catalog link until an exporter is installed', () =
 test('the sidebar lists destinations with their state', () => {
   const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity) });
   const opened = [];
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { plugins: [{ kind: 'exporter', definition: { id: 'folder', name: 'Folder' } }], destinations: [
       { id: '1', exporter_id: 'folder', name: 'Archive', enabled: true, failed_exports: 0 },
       { id: '2', exporter_id: 'folder', name: 'Broken', enabled: true, failed_exports: 2 },
@@ -103,7 +103,7 @@ test('the sidebar shows an export that fails later without redrawing the page', 
   let failed = 0, replaced = 0, redrawn = 0;
   const section = () => ({ outerHTML: `failed ${failed}`, querySelectorAll: () => [], replaceWith(next) { replaced += 1; shown = next; } });
   let shown = section();
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { state: { running: false } }, loginVisible: false, pollTimer: null, clearTimeout: () => {}, setTimeout: () => {}, window: {},
     parts: () => ['settings', 'plugin'], reload: async () => {}, destinationNav: section, render: () => { redrawn += 1; },
     document: { querySelectorAll: () => [], activeElement: null }, $: (selector) => selector === '.side-destinations' ? shown : null,
@@ -174,7 +174,7 @@ test('failed exports offer the next step that fits the failure', () => {
 
 test('a booking month shows every exclusion and exports exactly the preview', async () => {
   const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity).filter((x) => x != null && x !== false) });
-  const context = vm.createContext({ h, fmtDate: (x) => x, fmtTime: (x) => x });
+  const context = vm.createContext({ ...require('./language.cjs'), h, fmtDate: (x) => x, fmtTime: (x) => x });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('const exactMoney'), source.indexOf('// Organization and custom folder patterns')), context);
   const money = (amount) => ({ amount, currency: 'EUR', scale: 2 });
@@ -204,7 +204,7 @@ test('a booking month shows every exclusion and exports exactly the preview', as
 
 test('the history of booking months says what needs a person', () => {
   const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity).filter((x) => x != null && x !== false) });
-  const context = vm.createContext({ h, fmtDate: (x) => x, fmtTime: (x) => x });
+  const context = vm.createContext({ ...require('./language.cjs'), h, fmtDate: (x) => x, fmtTime: (x) => x });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('const BOOKING_JOB'), source.indexOf('function bookingReport')), context);
   const run = { id: 'run-1', revision: 1, created_at: 'then', invoices: 1, complete: true, folder: 'then', incomplete: [] };
