@@ -30,6 +30,7 @@ MESSAGES.de = {
   "Choose what the key may do": "Wählen Sie, was der Schlüssel darf",
   "Unknown permission: {0}": "Unbekanntes Recht: {0}",
   "Only an administrator can change the names of exported files": "Nur ein Administrator kann die Namen exportierter Dateien ändern",
+  "Only an administrator can open another address in the browser of the server": "Nur ein Administrator kann im Browser des Servers eine andere Adresse öffnen",
   "Unknown right: {0}": "Unbekanntes Recht: {0}",
   "Your role does not permit this: {0}": "Ihre Rolle erlaubt das nicht: {0}",
   "A key that changes invoices or sends them to the ERP also needs to read them": "Ein Schlüssel, der Rechnungen ändert oder ans ERP sendet, muss sie auch lesen dürfen",

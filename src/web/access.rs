@@ -346,6 +346,37 @@ const RIGHTS: &[(&str, Routes)] = &[
         "organizations:change",
         &[("POST", &["/api/orgs"]), ("PATCH", &["/api/orgs/{}"])],
     ),
+    (
+        "integrations:read",
+        &[("GET", &["/api/integrations/{}/test-invoices"])],
+    ),
+    (
+        "integrations:change",
+        &[
+            // The browser of an integration while it runs. Its handlers check the organization,
+            // because pictures have no X-Org header.
+            ("GET", &["/api/live/{}/screen"]),
+            (
+                "POST",
+                &[
+                    "/api/live/{}/input",
+                    "/api/live/{}/signed-in",
+                    "/api/integrations",
+                    "/api/integrations/{}/test-sign-in",
+                    "/api/integrations/{}/read-again",
+                    "/api/integrations/{}/forget-session",
+                    "/api/integrations/{}/load-options",
+                    "/api/integrations/{}/choose",
+                    "/api/email/test",
+                ],
+            ),
+            ("PATCH", &["/api/integrations/{}"]),
+            (
+                "DELETE",
+                &["/api/integrations/{}", "/api/integrations/{}/test-invoices"],
+            ),
+        ],
+    ),
 ];
 
 fn matches(pattern: &str, path: &str) -> bool {
