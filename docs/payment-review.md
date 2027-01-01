@@ -198,7 +198,10 @@ Inbox shows the original file. Only the first 20 pages can be used.
   invoice. It never confirms bank details that you have not confirmed. If saving fails, the invoice stays
   in the Inbox.
 
-The preview under **Invoices** keeps its own layout, with a separate **Save payment details**.
+**All Invoices** shows an accepted invoice with its most important values, and its buttons stay at the top.
+**Edit** opens the same form as in the Inbox in a window beside the document. **Save** closes the window.
+If you close it without saving, BillCraft keeps your changes until you reload the page, and the invoice
+offers to continue or discard them.
 
 ## Invoice fields and payment details
 
@@ -250,7 +253,7 @@ their precision in review. The invoice total retains its existing numeric export
 representation.
 
 **Printed payment accounts** are saved with the invoice and can contain multiple accounts,
-each with its own bank name, method and reference. **Save payment details** saves the
+each with its own bank name, method and reference. **Payment** has the
 separate transfer review. The invoice total and outstanding balance remain visible
 independently of the transfer amount.
 
@@ -271,7 +274,7 @@ available. A link also opens the original PDF. Blank, absent, unreadable, unsupp
 values remain distinct. A value present only in QR does not count as printed evidence.
 
 Conflicting values are marked for review. Choose **Use printed** or **Use QR** per field, or
-enter your own values. These actions change a local draft; **Save payment details** explicitly
+enter your own values. These actions change a local draft; **Save** explicitly
 saves it. Clearing a field is a deliberate user decision and survives future analysis. Analysis
 never overwrites your draft or saved choices. If another tab saves first, your save is rejected
 and your draft is retained so you can compare it with the latest saved review.
@@ -279,7 +282,7 @@ and your draft is retained so you can compare it with the latest saved review.
 Payment values are separate from invoice vendor, invoice ID, total and currency. A blank
 payment amount is never filled from the invoice total. Saving payment details never initiates
 a payment, accepts an Inbox document, changes tags, queues an export, or changes export state.
-Only **Save** and **Accept** in the Inbox save the payment details together with the invoice.
+**Save** and **Accept** save the payment details together with the invoice.
 
 Source snapshots are retained with saved review choices and portable document backups.
 Machine analysis is a rebuildable cache and is not included in portable backups; after restore,
