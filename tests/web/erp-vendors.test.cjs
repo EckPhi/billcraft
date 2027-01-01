@@ -95,7 +95,7 @@ test('broken links, unfinished changes and the history are listed', async () => 
     history: [{ vendor: 'v1', field: 'name', source: 'erp', before: 'Acme', after: 'Acme AG', at: 7, person: 'Ada' }, { vendor: 'gone', field: 'website', source: 'billcraft', before: '', after: 'x', at: 8, person: null }],
   }));
   await settle();
-  assert.match(app.text(), /no longer exists in the ERP. BillCraft deletes nothing.*A person in the ERP has to confirm it there.*may not change vendors.*Acme → Acme AG.*Changed in the ERP \(Ada\), time 7000.*Removed vendor.*Changed in BillCraft, time 8000/);
+  assert.match(app.text(), /no longer exists in the ERP. BillCraft deletes nothing.*A person in the ERP has to confirm it there.*may not change vendors.*Acme → Acme AG.*Changed in the ERP by Ada, time 7000.*Removed vendor.*Changed in BillCraft, time 8000/);
 });
 
 test('vendors without a link are linked or created only by a person', async () => {

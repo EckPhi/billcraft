@@ -13,7 +13,7 @@ German covers the web interface. Messages from the server and names from plugins
 | With a number | `trn(n, "{0} day", "{0} days", n)`, key `{0} days` with one text per form |
 | With a link or another element inside | ``trParts`See ${link}.` `` as content for `h()`, key `See {0}.` |
 
-Then add the key to each file in `web/languages/`. `node --test tests/web/*.test.cjs` names every text that has no translation, and every translation that is no longer used.
+Then add the key to each file in `web/languages/`. `node --test tests/web/*.test.cjs` names every text that has no translation or misses its function, and every translation that is no longer used.
 
 - Write whole sentences. Don't build one from parts with `+` or from a word inside `${}`, because other languages have another word order. `listText(names)` joins names with commas and “and”, and `midSentence(label)` puts a label inside an English sentence in lower case.
 - Never compare a translated text or use it as a key. Use a state or an error code.

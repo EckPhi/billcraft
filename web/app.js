@@ -371,7 +371,7 @@ function money(d) {
 const fmtDate = (s) => { if (!s) return "–"; const d = new Date(s.length === 10 ? s + "T00:00:00" : s); return isNaN(d) ? s : d.toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" }); };
 const fmtTime = (s) => s ? new Date(s).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" }) : tr("Never");
 function ago(s) {
-  if (!s) return "never";
+  if (!s) return tr("never");
   const m = Math.round((Date.now() - new Date(s)) / 60000);
   if (m < 1) return tr("just now"); if (m < 60) return tr`${m} min ago`;
   const hrs = Math.round(m / 60); if (hrs < 48) return tr`${hrs} h ago`;
@@ -877,10 +877,10 @@ function addIntegrationMenu(anchor) {
     const q = search.value.toLowerCase();
     const plugins = S.plugins.filter((p) => isInvoiceCollector(p) && (p.name + p.id).toLowerCase().includes(q));
     const rows = [h("div", { class: "mh" }, tr("Popular"))];
-    if ("email".includes(q)) {
+    if (`email ${tr("Email")}`.toLowerCase().includes(q)) {
       rows.push(h("div", { class: "mi", onclick: () => { close(); newEmailIntegration(); } }, h("span", { class: "mini-avatar" }, icon("mail")), tr("Email")));
     }
-    if ("test invoices".includes(q)) {
+    if (`test invoices ${tr("Test invoices")}`.toLowerCase().includes(q)) {
       rows.push(h("div", { class: "mi", onclick: () => { close(); newTestIntegration(); } }, h("span", { class: "mini-avatar" }, icon("flask")), tr("Test invoices")));
     }
     list.replaceChildren(
@@ -1098,7 +1098,7 @@ function invoicesView() {
     ...S.integrations.filter((i) => u.integration.split(",").includes(i.id)).map((i) => i.name),
     ...S.vendors.filter((v) => u.vendor.split(",").includes(v.id)).map((v) => v.name),
   ];
-  const filterLabel = sourceNames.length > 1 ? `${sourceNames.length} sources` : sourceNames[0];
+  const filterLabel = sourceNames.length > 1 ? tr`${sourceNames.length} sources` : sourceNames[0];
   const listCol = h("section", { class: "col" },
     h("div", { class: "col-head" }, tr("Invoices"), filterLabel ? h("span", { class: "pill" }, filterLabel, " ", h("a", { href: "#", title: tr("Clear source filters"), "aria-label": tr("Clear source filters"), onclick: (e) => { e.preventDefault(); setFilters({ vendor: "", integration: "" }); } }, "×")) : null, h("span", { class: "spacer" }),
       fileInput, only("editor", h("button", { class: "icon-btn", title: tr("Import PDF"), onclick: () => fileInput.click() }, icon("upload", "ico"))),
@@ -1203,7 +1203,7 @@ function pdfTextLabel(t) {
 
 function fieldSource(d, selected, label, org, title = tr("Invoice source")) {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: "E-invoice" }[selected.kind];
+  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice") }[selected.kind];
   const evidence = placeOfSource(selected);
   return h("span", { class: "invoice-source field-source", "aria-label": tr`Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
@@ -1219,7 +1219,7 @@ function invoiceCandidateSource(candidate) {
   return { kind: candidate.e_invoice ? "e_invoice" : candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
 }
 
-const candidateOrigin = (candidate) => candidate.e_invoice ? "e-invoice" : candidate.ocr ? "OCR" : "printed";
+const candidateOrigin = (candidate) => candidate.e_invoice ? tr("e-invoice") : candidate.ocr ? "OCR" : tr("printed");
 
 /** The place on the page. Invoice data has none. */
 const candidatePlace = (candidate) => candidate.e_invoice ? {} : { evidence: candidate.evidence };
@@ -1871,7 +1871,7 @@ function invoicePane(d) {
   const code = h("div", { class: "invoice-code" });
   const draw = (data) => {
     const fields = data?.invoice_details?.fields || {};
-    const missing = [["vendor", d.vendor], [tr("invoice number"), d.invoice_id], ["date", d.date], ["total", String(d.amount ?? "")]].filter(([, value]) => !value).map(([label]) => label);
+    const missing = [[tr("vendor"), d.vendor], [tr("invoice number"), d.invoice_id], [tr("date"), d.date], [tr("total"), String(d.amount ?? "")]].filter(([, value]) => !value).map(([label]) => label);
     const period = [fields.service_start, fields.service_end].filter(Boolean).map(fmtDate);
     const rows = [[tr("Missing"), missing.length ? h("span", { class: "badge amber" }, missing.join(", ")) : null],
       [tr("Type"), TYPE_LABELS[d.type || d.doc_type]], [tr("Invoice date"), d.date && fmtDate(d.date)], [tr("Due date"), fields.due_date && fmtDate(fields.due_date)],
@@ -3071,7 +3071,8 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const evidenceCell = (fieldName, candidate, source, instruction) => {
       const state = candidate?.state || "absent";
       const labels = { blank: tr("Blank"), absent: tr("Not printed"), unreadable: tr("Unreadable"), unsupported: tr("Missing evidence"), invalid: tr("Invalid — check source") };
-      const label = source === "qr" ? "QR" : instruction.printed_ocr ? "OCR" : "printed";
+      const label = source === "qr" ? "QR" : instruction.printed_ocr ? "OCR" : null;
+      const use = label ? tr`Use ${label}` : tr("Use printed");
       const canAdopt = state === "value" && candidate.value;
       const marker = canAdopt ? h("span", { class: "small payment-selection", "aria-live": "polite" }) : null;
       if (marker) (alternatives[fieldName] ??= []).push({ marker, instructionId: instruction.id, source });
@@ -3080,8 +3081,8 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         candidate?.evidence?.quote ? h("div", { class: "muted small payment-quote" }, candidate.evidence.quote) : null,
         candidate?.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () =>
           paymentSource(d, candidate.evidence, sourceOrg) }, tr`Page ${candidate.evidence.page}`) : null,
-        canAdopt ? h("button", { type: "button", class: "btn sm", "aria-label": tr`Use ${label} ${PAYMENT_FIELDS[fieldName]}`,
-          onclick: () => adopt(fieldName, candidate, instruction, source) }, tr`Use ${label}`) : null, marker);
+        canAdopt ? h("button", { type: "button", class: "btn sm", "aria-label": tr`${use} ${PAYMENT_FIELDS[fieldName]}`,
+          onclick: () => adopt(fieldName, candidate, instruction, source) }, use) : null, marker);
     };
     const qrLabels = { epc: tr("EPC payment QR"), swiss: tr("Swiss QR-bill"), unrelated: tr("Unrelated QR code"), unsupported: tr("Unsupported payment QR code"), invalid: tr("Invalid payment QR code"), unreadable: tr("Unreadable QR code"), notification: tr("Swiss QR-bill notification only") };
     for (const instruction of data.analysis?.instructions || []) {
@@ -3932,7 +3933,7 @@ function missedMailList() {
       h("div", { class: "missed-mail" },
         h("div", {}, h("b", {}, mail.from_name || mail.from_address || tr("Unknown sender")), ` · ${mail.subject || tr("No subject")}`),
         h("div", { class: "small muted" }, [fmtDate(mail.date), mail.from_name && mail.from_address, why[mail.reason.kind](mail.reason)].filter(Boolean).join(" · "))),
-      only("editor", h("button", { type: "button", class: "btn sm", "aria-label": tr`Dismiss ${mail.subject || "email"}`, onclick: () => dismiss(mail).catch(fail) }, tr("Dismiss"))))));
+      only("editor", h("button", { type: "button", class: "btn sm", "aria-label": tr`Dismiss ${mail.subject || tr("email")}`, onclick: () => dismiss(mail).catch(fail) }, tr("Dismiss"))))));
 }
 
 function inboxPage() {
@@ -4131,7 +4132,7 @@ function inboxPage() {
       confirm: selected.email?.check?.verdict === "uncertain" ? h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, tr("It is an invoice")) : null,
       accept: h("button", { class: "btn primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, tr("Accept")),
     }, selectedReview, sources.get(selected.id).label);
-    pane.setAttribute("aria-label", "Invoice review");
+    pane.setAttribute("aria-label", tr("Invoice review"));
     split.append(h("section", { class: "inbox-review", "data-invoice": selected.id, "data-org": currentOrg }, pane));
   }
   return main;
@@ -4552,7 +4553,7 @@ function deletedPage() {
   const del = S.docs.filter((d) => d.deleted_at).sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
   const main = h("main", { class: "main" });
   main.append(pageHead(tr("Recently Deleted"), tr("Documents you delete will appear here"),
-    del.length && can("editor") ? h("button", { class: "btn danger", onclick: () => confirmBox(tr("Permanently Delete Documents"), tr`Delete ${del.length} documents for good?`, tr("Delete Permanently"), async () => { await api("POST", "/api/documents/purge", { ids: del.map((d) => d.id) }); await reload("docs", "state"); render(); }) }, tr("Empty")) : null));
+    del.length && can("editor") ? h("button", { class: "btn danger", onclick: () => confirmBox(tr("Permanently Delete Documents"), tr`Delete ${del.length} documents for good?`, tr("Delete Permanently"), async () => { await api("POST", "/api/documents/purge", { ids: del.map((d) => d.id) }); await reload("docs", "state"); render(); }) }, tr("Delete all")) : null));
   const body = h("div", { class: "page-body" });
   main.append(body);
   if (!del.length) { body.append(h("div", { class: "card empty" }, h("h3", {}, tr("No deleted documents")), h("div", {}, tr("Documents you delete will appear here")))); return main; }
@@ -5009,7 +5010,7 @@ function erpSetup(packageId, plugin) {
     wrap.replaceChildren(...setupLayout({
       name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
       meta: [tr`Organization: ${S.state?.organization || tr("this organization")}`, "ERP", adapter ? tr`Version ${displayVersion(adapter.version)}` : null],
-      state: enabled ? [copies ? tr("On as second ERP") : tr("On"), "on"] : review ? [tr("Needs approval"), "warn"] : connection ? [tr("Off"), ""] : [tr("Not set up"), ""],
+      state: enabled ? [copies ? tr("On as second ERP") : tr("On"), "on"] : review ? [tr("Needs approval"), "warn"] : connection ? [tr("Off"), ""] : [tr("Not set up"), "", "unset"],
       action: enabled || review || copies ? button(enabled || review ? tr("Turn off") : tr("Stop copies"), send("PUT", "/enabled", { enabled: false, revision: connection.revision }, tr("The connection is off"))) : null,
       status,
     },
@@ -5202,7 +5203,8 @@ function erpFinding(found) {
   const tag = () => {
     const effect = found.level === "blocked" ? "" : tr(" The invoice is sent without this tag.");
     const matches = found.resolution.status === "ambiguous" ? ` (${found.resolution.records.map((record) => `${record.label} · ${record.id}`).join(", ")})` : "";
-    return tr`Tag ${found.group ? `${found.group}: ${found.tag}` : found.tag}: ${erpResolution(found.resolution)}${matches}.${effect}`;
+    const resolution = erpResolution(found.resolution) + matches;
+    return found.group ? tr`Tag ${found.tag} in ${found.group}: ${resolution}.${effect}` : tr`Tag ${found.tag}: ${resolution}.${effect}`;
   };
   return ({
     test_invoice: () => tr("This is a test invoice. The integration that made it does not allow exports or the ERP."),
@@ -5291,7 +5293,7 @@ async function erpPreview(ids, erp = null) {
       const group = rows.filter((row) => row.status === status);
       return group.length ? [h("h3", {}, `${label} (${group.length})`), h("div", { class: "rows" }, group.map((row) => h("div", { class: "rowi" },
         row.transfer_token ? h("input", { type: "checkbox", checked: selected.has(row.transfer_token), disabled: sending,
-          "aria-label": tr`Send ${row.vendor || "invoice"} ${row.invoice_number} to ERP`,
+          "aria-label": tr`Send ${row.vendor || tr("invoice")} ${row.invoice_number} to ERP`,
           onchange: (event) => {
             if (event.target.checked) selected.add(row.transfer_token);
             else selected.delete(row.transfer_token);
@@ -5368,7 +5370,7 @@ const ERP_FIELDS = {
 
 function erpDifferences(title, rows) {
   return rows.length ? [h("div", {}, h("b", {}, title)), h("ul", {}, rows.map((row) => {
-    const [before, after] = [row.before, row.after].map((value) => (row.field === "kind" && ERP_KINDS[value]) || value || "empty");
+    const [before, after] = [row.before, row.after].map((value) => (row.field === "kind" && ERP_KINDS[value]) || value || tr("empty"));
     return h("li", {}, `${ERP_FIELDS[row.field]}: ${before} → ${after}`);
   }))] : null;
 }
@@ -5484,7 +5486,7 @@ function erpSync(erp, picker, next) {
     const failed = backfill.rows.filter((row) => row.message);
     const group = (status) => backfill.rows.filter((row) => row.preview?.status === status);
     const line = (row, label, color) => h("div", { class: "rowi" },
-      row.token ? h("input", { type: "checkbox", checked: chosen.has(row.token), "aria-label": tr`Send ${row.vendor || "invoice"} ${row.invoice_number} to ERP`,
+      row.token ? h("input", { type: "checkbox", checked: chosen.has(row.token), "aria-label": tr`Send ${row.vendor || tr("invoice")} ${row.invoice_number} to ERP`,
         onchange: (event) => { if (event.target.checked) chosen.add(row.token); else chosen.delete(row.token); count(); } }) : null,
       h("div", { class: "t" }, h("div", {}, name(row)), row.message ? h("div", { class: "d" }, row.message) : null,
         (row.preview?.findings || []).map((found) => h("div", { class: "d" }, erpFinding(found))),
@@ -5503,7 +5505,7 @@ function erpSync(erp, picker, next) {
     const tokens = backfill.rows.map((row) => row.token).filter((token) => token && chosen.has(token));
     confirmBox(tr("Send existing invoices"), trn(tokens.length, "Send {0} invoice to the ERP as a draft with its original PDF?", "Send {0} invoices to the ERP as drafts with their original PDFs?", tokens.length), tr("Send drafts"),
       () => run(() => api("POST", "/api/erp-backfill/send", { backfill: backfill.id, tokens }),
-        (reply) => tr`${reply.queued} queued for the ERP.${reply.changed ? tr` ${reply.changed} changed and will be checked again.` : ""}`));
+        (reply) => tr`${reply.queued} queued for the ERP.${reply.changed ? trn(reply.changed, " {0} changed and will be checked again.", " {0} changed and will be checked again.", reply.changed) : ""}`));
   } });
   const count = () => {
     const total = last?.backfill?.rows.filter((row) => row.token && chosen.has(row.token)).length || 0;
@@ -5597,7 +5599,7 @@ const ERP_VENDOR_REASONS = { vat_id: tr("same VAT ID"), iban: tr("same IBAN") };
 const isBankField = (field) => ["bank", "other_banks"].includes(field);
 // Bank details arrive as “IBAN BIC”, and several accounts with a comma between them.
 function erpVendorValue(field, value) {
-  if (!value.trim()) return "empty";
+  if (!value.trim()) return tr("empty");
   if (!isBankField(field)) return value;
   return value.split(", ").map((account) => {
     const [iban, bic] = account.split(" ");
@@ -5646,7 +5648,7 @@ function erpVendors() {
     }
   };
   const start = (list) => run(() => api("POST", "/api/erp-vendors/start", { revision: last.revision, vendors: list.map(({ vendor, version }) => ({ vendor, version })) }),
-    (reply) => reply.changed ? tr`${reply.changed} changed in the meantime. Check them again.` : tr("Started. The changes are on their way."));
+    (reply) => reply.changed ? trn(reply.changed, "{0} changed in the meantime. Check it again.", "{0} changed in the meantime. Check them again.", reply.changed) : tr("Started. The changes are on their way."));
   const decide = (row, detail, side) => run(() => api("POST", "/api/erp-vendors/decide",
     { revision: last.revision, vendor: row.vendor, field: detail.field, use: side, billcraft: detail.billcraft, erp: detail.erp }), tr("Saved"));
   const choose = (row, detail, side) => {
@@ -5702,7 +5704,7 @@ function erpVendors() {
       sync.history.length ? [h("h2", {}, tr("Changes")), h("div", { class: "rows" }, sync.history.map((entry) => h("div", { class: "rowi" }, h("div", { class: "t" },
         h("div", {}, h("b", {}, S.vendors.find((vendor) => vendor.id === entry.vendor)?.name || tr("Removed vendor")), ` · ${ERP_VENDOR_FIELDS[entry.field]}`),
         h("div", { class: "d" }, `${erpVendorValue(entry.field, entry.before)} → ${erpVendorValue(entry.field, entry.after)}`),
-        h("div", { class: "d" }, `${entry.source === "erp" ? tr("Changed in the ERP") : tr("Changed in BillCraft")}${entry.person ? ` (${entry.person})` : ""}, ${fmtTime(entry.at * 1000)}`)))))] : null,
+        h("div", { class: "d" }, `${entry.source === "erp" ? entry.person ? tr`Changed in the ERP by ${entry.person}` : tr("Changed in the ERP") : entry.person ? tr`Changed in BillCraft by ${entry.person}` : tr("Changed in BillCraft")}, ${fmtTime(entry.at * 1000)}`)))))] : null,
     ].flat(Infinity).filter(Boolean));
   };
   const link = (vendor, record) => run(async () => {
@@ -6275,7 +6277,7 @@ function backupSettings() {
 const WEEKDAYS = [tr("Monday"), tr("Tuesday"), tr("Wednesday"), tr("Thursday"), tr("Friday"), tr("Saturday"), tr("Sunday")];
 
 function fileSize(bytes) {
-  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  const units = [tr("bytes"), "KB", "MB", "GB", "TB"];
   const power = bytes < 1000 ? 0 : Math.min(units.length - 1, Math.floor(Math.log10(bytes) / 3));
   return `${(bytes / 1000 ** power).toLocaleString(locale, { maximumFractionDigits: power ? 1 : 0 })} ${units[power]}`;
 }
@@ -6583,7 +6585,12 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
     invoice_details: tr("Invoice details"), issuer: tr("Vendor details"), recipient: tr("Bill to"),
     totals: tr("Totals"), items: tr("Line items"), tax_breakdown: tr("Tax breakdown"), payment_details: tr("Printed accounts"),
   };
-  const labels = { iban: "IBAN", bic: "BIC", po_number: tr("Purchase order number"), vat_number: tr("VAT number"), total_due: tr("Outstanding balance") };
+  const labels = { iban: "IBAN", bic: "BIC", po_number: tr("Purchase order number"), vat_number: tr("VAT number"), total_due: tr("Outstanding balance"),
+    invoice_number: tr("Invoice number"), issue_date: tr("Issue date"), due_date: tr("Due date"), payment_terms: tr("Payment terms"), project: tr("Project"), name: tr("Name"), address: tr("Address"),
+    email: tr("Email"), tax_number: tr("Tax number"), phone: tr("Phone"), website: tr("Website"), attention: tr("Attention"), subtotal: tr("Subtotal"), total: tr("Total"), currency: tr("Currency"),
+    description: tr("Description"), quantity: tr("Quantity"), unit_price: tr("Unit price"), tax_rate: tr("Tax rate"), amount: tr("Amount"), rate: tr("Rate"), taxable_amount: tr("Taxable amount"), tax_amount: tr("Tax amount"),
+    payment_method: tr("Payment method"), bank_name: tr("Bank name"), payee: tr("Payee"), reference: tr("Reference"), remittance: tr("Remittance"),
+  };
   const title = (name) => groups[name] || labels[name] || name.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
   const groupOf = (path) => path.split(".")[0];
   const body = h("div", { class: "invoice-template-editor" });
@@ -7397,7 +7404,7 @@ function setupLayout({ name, website, meta, description, state: [label, kind], a
   ].flat(Infinity).filter(Boolean);
 }
 
-const providerState = (provider) => provider.active ? [tr("On"), "on"] : provider.credential_source === "saved" ? [tr("Off"), ""] : [tr("Not set up"), ""];
+const providerState = (provider) => provider.active ? [tr("On"), "on"] : provider.credential_source === "saved" ? [tr("Off"), ""] : [tr("Not set up"), "", "unset"];
 // Whether each data provider, ERP and OCR plugin is set up for the organization, by plugin ID.
 let pluginStates = { org: null, states: new Map() };
 async function loadPluginStates() {
@@ -7414,7 +7421,7 @@ async function loadPluginStates() {
   if (erp) {
     for (const p of S.plugins.filter((plugin) => pluginType(plugin, isInvoiceCollector) === "erp")) {
       const status = erpConnectionOf(erp, p.definition?.id)?.status;
-      states.set(p.id, status === "enabled" ? [tr("On"), "on"] : status === "approval_required" ? [tr("Needs approval"), "warn"] : status ? [tr("Off"), ""] : [tr("Not set up"), ""]);
+      states.set(p.id, status === "enabled" ? [tr("On"), "on"] : status === "approval_required" ? [tr("Needs approval"), "warn"] : status ? [tr("Off"), ""] : [tr("Not set up"), "", "unset"]);
     }
   }
   if (org === currentOrg) pluginStates = { org, states };
@@ -7467,7 +7474,7 @@ function pluginsSettings(type = "", focus = "") {
       // falls through
       default: {
         const state = pluginStates.org === org ? pluginStates.states.get(p.id) : null;
-        return [state, h("a", { class: "btn sm", href: pluginSetupPath(p.id) }, state?.[0] === tr("Not set up") ? tr("Set up") : tr("Settings"))];
+        return [state, h("a", { class: "btn sm", href: pluginSetupPath(p.id) }, state?.[2] === "unset" ? tr("Set up") : tr("Settings"))];
       }
     }
   };
@@ -7659,7 +7666,7 @@ async function managePluginSources() {
   // Sources may have changed in another tab or since the settings page loaded.
   await reload("pluginSources");
   const name = inp("");
-  const sourceTypes = [["local", tr("Local folder")], ["http", "HTTP(S) directory"], ["git", tr("Git repository")]];
+  const sourceTypes = [["local", tr("Local folder")], ["http", tr("HTTP(S) directory")], ["git", tr("Git repository")]];
   const type = sel("local", sourceTypes);
   const location = inp("");
   const refresh = async () => { await reload("pluginSources"); renderInPlace(); };
@@ -7916,7 +7923,7 @@ function vendorUpdateNotice(doc, update) {
       const page = h("span", {}, place ? h("button", { type: "button", class: "btn sm", "aria-label": tr`Source for ${row.label}, page ${place.page}`,
         "data-reads": true, onclick: () => paymentSource(doc, place, org, null, tr("Invoice source")) }, tr`Page ${place.page}`) : null);
       return h("div", { class: "vendor-difference" }, box, h("b", {}, row.label),
-        h("div", {}, row.account && savedIbans.length ? h("span", { class: "muted" }, "new: ") : h("span", { class: "muted" }, row.saved || tr("empty"), " → "), row.value), page);
+        h("div", {}, row.account && savedIbans.length ? h("span", { class: "muted" }, tr("new: ")) : h("span", { class: "muted" }, row.saved || tr("empty"), " → "), row.value), page);
     };
     const save = async () => {
       const chosen = rows.filter((row) => ticked.get(row));
@@ -8177,7 +8184,7 @@ function supplierSetup(plugin) {
       provider.terms ? h("p", { class: "muted" }, provider.terms_accepted_at && provider.active ? tr`Terms accepted ${fmtTime(provider.terms_accepted_at)}. ` : "", supplierTermsLink(provider.terms, tr("Read the terms"))) : null),
     setupSection("options", approve,
       matchFields.length || requester ? h("fieldset", {}, h("legend", {}, tr("Optional details to send")), matchFields.map(({ box }) => box), requester) : null,
-      limit ? field(tr`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
+      limit ? field(simulated ? tr`Monthly cap (${charge.currency} minor units, simulated)` : tr`Monthly cap (${charge.currency} minor units)`, limit) : null,
       h("div", { class: "row" }, provider.active ? button(tr("Save options"), () => save(true)) : null, provider.pending_charge ? reconcile : null)),
     provider.active ? null : setupSection("enable", h("div", { class: "row" }, button(tr("Turn on"), () => save(true), "primary"))),
     setupSection("remove", h("div", { class: "row" }, button(tr("Delete plugin"), () => deletePlugin(plugin), "danger")))));
@@ -8360,7 +8367,7 @@ function supplierReview(doc) {
           field(tr("Trading name"), tradingName), field(tr("Registered office"), office), field(tr("Branch address"), branch),
           field(tr("Trade location"), tradeLocation)),
         caps.policy.charge ? h("p", { class: "small muted" },
-          tr`Maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units${provider.host_capability?.kind === "https" ? "" : " (simulated)"}.`) : null,
+          provider.host_capability?.kind === "https" ? tr`Maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units.` : tr`Maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units (simulated).`) : null,
         h("button", { class: "btn sm", onclick: () => lookup() }, tr("Look up supplier")), result));
     };
     providerSelect.addEventListener("change", drawForm);
@@ -8603,12 +8610,15 @@ function registerDetails(inputs, source) {
 }
 
 const SUPPLIER_MATCH = { valid: tr("confirmed by the source"), invalid: tr("rejected by the source"), not_processed: tr("not compared by the source") };
-const supplierAssessment = (assessment) => assessment === "review" ? tr("differs, please review") : assessment;
+const SUPPLIER_ASSESSMENT = { matching: tr("matching"), review: tr("differs, please review"), conflicting: tr("conflicting"), inconclusive: tr("inconclusive") };
+const supplierAssessment = (assessment) => SUPPLIER_ASSESSMENT[assessment] || assessment;
+const SUPPLIER_RECORDS = { legal_entity: tr("legal entity"), trade_registration: tr("trade registration"), vat_registration: tr("vat registration") };
+const SUPPLIER_DETAILS = { identifier: tr("identifier"), legal_name: tr("legal name"), trading_name: tr("trading name"), registered_office: tr("registered office"), branch: tr("branch"), trade_location: tr("trade location") };
 
 // VAT validity, compared details and returned details are separate answers.
 function supplierVat({ vat, submitted_vat_number: number, reused }) {
   return h("div", {},
-    h("p", {}, tr`VAT check · ${vat.validity} · ${vat.registration.source} · ${fmtTime(vat.checked_at)}`),
+    h("p", {}, tr`VAT check · ${vat.validity === "valid" ? tr("valid") : tr("invalid")} · ${vat.registration.source} · ${fmtTime(vat.checked_at)}`),
     number && number.printed !== number.submitted ? h("p", {}, tr`Printed as ${number.printed} · Checked as ${number.submitted}`) : null,
     reused ? h("p", {}, tr("This is the result of an earlier lookup.")) : null,
     vat.request_reference ? h("p", {}, tr`Request reference ${vat.request_reference}`) : null,
@@ -8623,15 +8633,15 @@ function supplierCandidate(candidate) {
   const record = candidate.record;
   const holder = candidate.registered_holder;
   return h("div", { class: "vendor-lookup-result" },
-    h("p", {}, `${record.source} · ${record.kind.replaceAll("_", " ")} · ${record.namespace} ${record.id}`),
+    h("p", {}, `${record.source} · ${SUPPLIER_RECORDS[record.kind] || record.kind} · ${record.namespace} ${record.id}`),
     holder ? h("p", {}, tr`Registered holder reference reported by ${holder.source} · ${holder.namespace} ${holder.id}`) : null,
     h("ul", {}, candidate.fields.map(supplierObservation)));
 }
 
 function supplierObservation(field) {
-  return h("li", {}, `${field.field.replaceAll("_", " ")} · ${field.value}${field.origin === "echoed" ? tr(" · repeated from the request") : ""} · ${supplierAssessment(field.assessment)}`,
+  return h("li", {}, `${SUPPLIER_DETAILS[field.field] || field.field} · ${field.value}${field.origin === "echoed" ? tr(" · repeated from the request") : ""} · ${supplierAssessment(field.assessment)}`,
     h("div", { class: "muted" },
-      [tr`Retrieved ${fmtTime(field.retrieved_at)}`, field.effective_from ? tr`Effective from ${field.effective_from}` : "", field.effective_to ? tr`Effective through ${field.effective_to}` : ""].filter(Boolean).join(" · ")));
+      [tr`Retrieved ${fmtTime(field.retrieved_at)}`, field.effective_from ? field.effective_to ? tr`Effective from ${field.effective_from} through ${field.effective_to}` : tr`Effective from ${field.effective_from}` : field.effective_to ? tr`Effective through ${field.effective_to}` : ""].filter(Boolean).join(" · ")));
 }
 
 /** What a person said about PDFs of this vendor. BillCraft uses it for the next ones. */
@@ -9051,7 +9061,7 @@ function bookingHistory(data, actions) {
         waits && job.next_attempt ? h("div", { class: "d" }, tr`Next check ${fmtTime(job.next_attempt)}`) : null,
         revisions.map((run) => h("div", { class: "d" }, trn(run.invoices, "Revision {0} · {1} · {2} invoice · {3} · run {4}", "Revision {0} · {1} · {2} invoices · {3} · run {4}", run.revision, fmtTime(run.created_at), run.invoices, run.folder ? tr("saved to the folder") : run.unknown_channel ? tr("folder or ZIP not recorded") : run.complete ? tr("downloaded as ZIP") : tr("not finished"), run.id)))),
       waits ? h("button", { class: "btn sm", onclick: () => actions.retry(month) }, tr("Try again now")) : null,
-      h("button", { class: "btn sm", onclick: () => actions.open(month) }, tr("Open")));
+      h("button", { class: "btn sm", onclick: () => actions.open(month) }, tr("Open month")));
     })) : null,
   ];
 }
@@ -9490,7 +9500,7 @@ function integrationPage(id) {
   const testDone = !runningThis && runItemNow && S.run?.run?.mode === "sign-in";
   const optionsDone = !runningThis && runItemNow && S.run?.run?.mode === "options";
   const missing = i.kind === "plugin" && missingPlugin("collector", i.plugin_id);
-  const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Choices loaded") : tr`Loading choices: ${runItemNow.reason || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Sign-in works") : tr`Sign-in test: ${runItemNow.reason || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? lr.message || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
+  const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Choices loaded") : tr`Loading choices: ${runItemNow.reason || STATES[runItemNow.status] || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Sign-in works") : tr`Sign-in test: ${runItemNow.reason || STATES[runItemNow.status] || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? lr.message || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
   const live = (S.run?.live || []).includes(i.id);
   return Object.assign(h("div", { class: "content", style: "max-width:900px" },
     missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, tr("The settings stay, but nothing is collected until you install it."))) : null,
