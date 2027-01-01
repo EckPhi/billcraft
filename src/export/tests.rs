@@ -2084,7 +2084,7 @@ mod failures {
     async fn requests_without_a_record_do_not_hide_why_the_delivery_failed() -> Result<()> {
         let mut service = Service::start([CREATED]).await?;
         service.temporary = &["create"];
-        service.attach = Some(format!("http://127.0.0.1:{}", closed_port().await?));
+        service.attach = Some(format!("http://127.0.0.1:{}", closed_port()?));
         let failure = service.failure(2, FORWARD).await;
         assert_eq!(failure.code, Some(ServiceUnavailable));
         assert_eq!(failure.reference, None);
@@ -2121,16 +2121,21 @@ mod failures {
         }
     }
 
-    /// A closed port, where connections are refused.
-    async fn closed_port() -> Result<u16> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        Ok(listener.local_addr()?.port())
+    /// A closed port, where connections are refused. Nobody listens on the socket, but it keeps the
+    /// port, because another test running at the same time could get a free one.
+    fn closed_port() -> Result<u16> {
+        static HELD: std::sync::Mutex<Vec<tokio::net::TcpSocket>> = std::sync::Mutex::new(vec![]);
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        let port = socket.local_addr()?.port();
+        HELD.lock().unwrap().push(socket);
+        Ok(port)
     }
 
     #[tokio::test]
     async fn a_forwarded_host_code_does_not_hide_an_earlier_delivery() -> Result<()> {
         let mut service = Service::start([CREATED]).await?;
-        service.attach = Some(format!("http://127.0.0.1:{}", closed_port().await?));
+        service.attach = Some(format!("http://127.0.0.1:{}", closed_port()?));
         let failure = service.failure(2, FORWARD).await;
         assert_eq!(failure.code, Some(PartialDelivery));
         assert_eq!(failure.reference.as_deref(), Some("voucher-42"));
@@ -2145,7 +2150,7 @@ mod failures {
         export_job(service.store.clone(), &["first"], None, true).await;
         assert_eq!(service.record().code, None);
 
-        let port = closed_port().await?;
+        let port = closed_port()?;
         let service = Service {
             origin: format!("http://127.0.0.1:{port}"),
             ..service
