@@ -26,8 +26,10 @@ for (const [code, translations] of Object.entries(load().TRANSLATIONS)) {
       for (const [form, text] of typeof translation === 'object' ? Object.entries(translation) : [['', translation]]) {
         assert.ok(text.trim(), key);
         // "1 day" may leave out the number.
-        if (form === 'one') assert.ok(placeholders(key).includes(placeholders(text)), key);
+        if (form === 'one') assert.ok((text.match(/\{\d+\}/g) || []).every((value) => key.includes(value)), key);
         else assert.equal(placeholders(text), placeholders(key), key);
+        // Some texts are parts of a line and bring their own spaces.
+        assert.deepEqual(text.match(/^ *| *$/g), key.match(/^ *| *$/g), key);
       }
       if (one !== undefined) assert.ok(translation.other, key);
     }

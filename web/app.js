@@ -359,6 +359,7 @@ function pdfTextSummary() {
   return line;
 }
 
+const invoicesText = (count) => trn(count, "{0} invoice", "{0} invoices", count);
 function rowItem(title, desc, control) { return h("div", { class: "rowi" }, h("div", { class: "t" }, h("div", {}, title), desc ? h("div", { class: "d" }, desc) : null), control); }
 
 const TYPE_LABELS = { invoice: tr("Invoice"), receipt: tr("Receipt"), refund: tr("Credit Note"), outgoing_invoice: tr("Outgoing Invoice"), outgoing_credit_note: tr("Outgoing Credit Note"), other: tr("Other") };
@@ -372,11 +373,11 @@ const fmtTime = (s) => s ? new Date(s).toLocaleString(locale, { dateStyle: "medi
 function ago(s) {
   if (!s) return "never";
   const m = Math.round((Date.now() - new Date(s)) / 60000);
-  if (m < 1) return "just now"; if (m < 60) return `${m} min ago`;
-  const hrs = Math.round(m / 60); if (hrs < 48) return `${hrs} h ago`;
-  return `${Math.round(hrs / 24)} days ago`;
+  if (m < 1) return tr("just now"); if (m < 60) return tr`${m} min ago`;
+  const hrs = Math.round(m / 60); if (hrs < 48) return tr`${hrs} h ago`;
+  return tr`${Math.round(hrs / 24)} days ago`;
 }
-const providerLabel = (d) => d.provider === "test" ? "Test invoice" : d.provider === "email" ? "Email Invoice" : d.provider === "local" ? "Imported Document" : d.provider === "scan" ? "Scanned invoice" : (S.plugins.find((p) => p.id === d.provider)?.name || d.provider);
+const providerLabel = (d) => d.provider === "test" ? tr("Test invoice") : d.provider === "email" ? tr("Email Invoice") : d.provider === "local" ? tr("Imported Document") : d.provider === "scan" ? tr("Scanned invoice") : (S.plugins.find((p) => p.id === d.provider)?.name || d.provider);
 const AV_COLORS = ["#f97316", "#0ea5e9", "#8b5cf6", "#ef4444", "#14b8a6", "#eab308", "#ec4899", "#22c55e"];
 const missingFavicons = new Set();
 function avatar(name, cls, website) {
@@ -415,6 +416,8 @@ function invoiceAvatar(doc) {
 // ---------- who is signed in ----------
 // The server checks every request. This only hides what it would refuse.
 const ROLES = ["reader", "editor", "admin"];
+// States that the server names with a single word.
+const STATES = { completed: tr("completed"), failed: tr("failed"), pending: tr("pending"), processing: tr("processing"), queued: tr("queued"), running: tr("running"), done: tr("done"), skipped: tr("skipped"), stopped: tr("stopped"), draft: tr("draft"), posted: tr("posted"), cancelled: tr("cancelled") };
 const ROLE_LABELS = { admin: tr("Administrator"), editor: tr("Editor"), reader: tr("Read only") };
 let account = { role: "admin", people: false, person: null };
 const can = (role) => ROLES.indexOf(S.state?.role || account.role) >= ROLES.indexOf(role);
@@ -519,7 +522,7 @@ async function openFromErp() {
   const asked = location.hash;
   const show = (hash) => { history.replaceState(null, "", hash); applyHash(); render(); return true; };
   if (!S.orgs.some((known) => known.id === org)) {
-    toast("This organization is not in this BillCraft", true);
+    toast(tr("This organization is not in this BillCraft"), true);
     return show("#/invoices");
   }
   if (org !== currentOrg) {
@@ -533,11 +536,11 @@ async function openFromErp() {
     const doc = id && S.docs.find((entry) => entry.id === id);
     if (doc && !doc.deleted_at && doc.status === "pending") inboxView = { org, selected: id, reviewing: true, listTop: 0, sourceKey: "all", others: notAnInvoice(doc) };
     else if (doc && !doc.deleted_at && doc.status === "accepted") {
-      if (section === "inbox") toast("This invoice was already reviewed");
+      if (section === "inbox") toast(tr("This invoice was already reviewed"));
       S.ui.selected = id; S.ui.scope = null;
       applyFilters({ ...currentFilters(), search: doc.invoice_id || "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
       return show(hashFromFilters(S.ui));
-    } else if (id) toast(doc?.status === "ignored" || doc?.deleted_at ? "This invoice was ignored or deleted" : "This invoice is no longer in BillCraft", true);
+    } else if (id) toast(doc?.status === "ignored" || doc?.deleted_at ? tr("This invoice was ignored or deleted") : tr("This invoice is no longer in BillCraft"), true);
     return show(section === "inbox" || doc?.status === "pending" && !doc.deleted_at ? "#/inbox" : "#/invoices");
   }
   S.ui.opened = id ? { org, section, id } : null;
@@ -632,10 +635,13 @@ function hashFromFilters(f) {
 }
 
 function droppedNote(dropped) {
-  const parts = [["tags", "tag"], ["groups", "group"], ["vendors", "vendor"], ["integrations", "integration"], ["period", "period"]]
-    .filter(([key]) => dropped[key])
-    .map(([key, one]) => (key === "period" ? "a period" : `${dropped[key]} ${dropped[key] === 1 ? one : one + "s"}`));
-  return parts.length ? `Removed filters from this link that no longer exist: ${parts.join(", ")}.` : null;
+  const names = {
+    tags: (n) => trn(n, "{0} tag", "{0} tags", n), groups: (n) => trn(n, "{0} group", "{0} groups", n),
+    vendors: (n) => trn(n, "{0} vendor", "{0} vendors", n), integrations: (n) => trn(n, "{0} integration", "{0} integrations", n),
+    period: () => tr("a period"),
+  };
+  const parts = Object.keys(names).filter((key) => dropped[key]).map((key) => names[key](dropped[key]));
+  return parts.length ? tr`Removed filters from this link that no longer exist: ${parts.join(", ")}.` : null;
 }
 
 // ---------- invoice filters in the app ----------
@@ -950,12 +956,12 @@ function keepScrollTop(el, top) {
 
 function renderWithSearchFocus(draw = render) {
   const active = document.activeElement;
-  const searching = active?.placeholder === "Search invoices";
+  const searching = active?.placeholder === tr("Search invoices");
   const draft = searching ? active.value : null;
   const start = active?.selectionStart, end = active?.selectionEnd;
   draw();
   if (searching) {
-    const search = $("input[placeholder='Search invoices']");
+    const search = $(`input[placeholder="${tr("Search invoices")}"]`);
     if (search) {
       search.value = draft;
       search.focus();
@@ -1025,14 +1031,14 @@ function invoicesView() {
     try { const r = await api("POST", "/api/documents/upload", fd); toast(uploadSummary(r), Boolean(r.failed?.length || r.unreadable?.length || r.incomplete)); await reload("docs", "state"); render(); } catch (e) { fail(e); }
   } });
 
-  const search = inp(u.search, { placeholder: "Search invoices", "aria-label": "Search invoices", title: "Search vendor, number, file name, note, email subject, amount and the text of the PDF", oninput: (e) => {
+  const search = inp(u.search, { placeholder: tr("Search invoices"), "aria-label": tr("Search invoices"), title: tr("Search vendor, number, file name, note, email subject, amount and the text of the PDF"), oninput: (e) => {
     clearTimeout(window.__st);
     const value = e.target.value;
     window.__st = setTimeout(() => setFilters({ search: value }, { replace: true }), 250);
   } });
-  const allBox = h("input", { type: "checkbox", title: "Select all matching invoices", disabled: !total, checked: total > 0 && checkedIds.length === total, onchange: (e) => selectMatching(e.target.checked) });
+  const allBox = h("input", { type: "checkbox", title: tr("Select all matching invoices"), disabled: !total, checked: total > 0 && checkedIds.length === total, onchange: (e) => selectMatching(e.target.checked) });
   allBox.indeterminate = checkedIds.length > 0 && checkedIds.length < total;
-  allBox.setAttribute("aria-label", "Select all matching invoices");
+  allBox.setAttribute("aria-label", tr("Select all matching invoices"));
 
   const filters = tagFilterState();
   const tagFiltered = filters.tags.length || filters.group || filters.untagged || filters.scope;
@@ -1050,16 +1056,16 @@ function invoicesView() {
   const body = h("div", { class: "col-body" });
   if (filters.scope) body.append(exportScopeNotice(filters.scope, request.data ? total : null));
   if (u.dropped) body.append(h("div", { class: "notice", style: "margin:10px 14px" }, u.dropped, " ",
-    h("a", { href: "#", onclick: (e) => { e.preventDefault(); u.dropped = null; render(); } }, "Dismiss")));
-  if (S.state.counts.inbox) body.append(h("div", { class: "notice", style: "margin:10px 14px" }, h("b", {}, "Review incoming invoices. "), "Review incoming documents before they appear in All Invoices. ", h("a", { href: "#/inbox" }, "Go to Inbox")));
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); u.dropped = null; render(); } }, tr("Dismiss"))));
+  if (S.state.counts.inbox) body.append(h("div", { class: "notice", style: "margin:10px 14px" }, h("b", {}, tr("Review incoming invoices. ")), trParts`Review incoming documents before they appear in All Invoices. ${h("a", { href: "#/inbox" }, tr("Go to Inbox"))}`));
   if (request.error) {
     body.append(h("div", { class: "empty" }, request.error, " ",
-      h("button", { class: "btn sm", onclick: () => { invoiceResults = null; render(); } }, "Retry")));
+      h("button", { class: "btn sm", onclick: () => { invoiceResults = null; render(); } }, tr("Retry"))));
   } else if (!request.data) {
-    body.append(h("div", { class: "empty" }, "Loading invoices…"));
+    body.append(h("div", { class: "empty" }, tr("Loading invoices…")));
   } else if (!total) {
-    body.append(h("div", { class: "empty" }, S.state.counts.invoices ? "No matching invoices." :
-      [h("h3", {}, "No invoices found."), h("div", {}, "Add an integration and press Collect all, or import PDFs.")]));
+    body.append(h("div", { class: "empty" }, S.state.counts.invoices ? tr("No matching invoices.") :
+      [h("h3", {}, tr("No invoices found.")), h("div", {}, tr("Add an integration and press Collect all, or import PDFs."))]));
   }
   const searched = request.data?.pdf_search;
   const gaps = searchGaps(searched);
@@ -1069,14 +1075,14 @@ function invoicesView() {
     const group = groupKey(d);
     if (group !== lastGroup) {
       lastGroup = group;
-      const label = session ? "Added on " + new Date(group).toLocaleDateString(locale, {
+      const label = session ? tr("Added on") + " " + new Date(group).toLocaleDateString(locale, {
         weekday: "short", year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC",
       }) : periodLabel(group);
       const ids = groups.get(group);
       body.append(h("div", { class: "group-row" }, h("input", {
         type: "checkbox", checked: ids.every((id) => u.checked.has(id)),
         indeterminate: ids.some((id) => u.checked.has(id)) && !ids.every((id) => u.checked.has(id)),
-        "aria-label": `Select invoices ${label}`,
+        "aria-label": tr`Select invoices ${label}`,
         onchange: (e) => selectMatching(e.target.checked, group),
       }), label));
     }
@@ -1084,8 +1090,8 @@ function invoicesView() {
     const expMark = exp.some((e) => e.status === "failed") ? h("span", { class: "badge red", title: exp.map((e) => e.error).filter(Boolean).join("\n") }, "!") : null;
     const tagMark = missingTagsBadge(d);
     body.append(h("div", { class: "inv-row" + (u.selected === d.id ? " on" : ""), onclick: (e) => { if (e.target.type === "checkbox") return; u.selected = d.id; render(); } },
-      h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": `Select ${d.vendor || "Unknown Vendor"} invoice ${d.invoice_id || d.metadata?.file_name || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
-      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || "Unknown Vendor", expMark, tagMark, d.provider === "test" ? h("span", { class: "badge", title: "This invoice comes from the Test invoices integration" }, "Test") : null), h("div", { class: "sub" }, d.invoice_id || d.metadata?.file_name || "Unknown ID", tagNames(d)), searchExcerpt(searched?.excerpts?.[d.id])),
+      h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": tr`Select ${d.vendor || tr("Unknown Vendor")} invoice ${d.invoice_id || d.metadata?.file_name || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
+      h("div", { class: "l" }, h("div", { class: "v" }, invoiceAvatar(d), d.vendor || tr("Unknown Vendor"), expMark, tagMark, d.provider === "test" ? h("span", { class: "badge", title: tr("This invoice comes from the Test invoices integration") }, tr("Test")) : null), h("div", { class: "sub" }, d.invoice_id || d.metadata?.file_name || tr("Unknown ID"), tagNames(d)), searchExcerpt(searched?.excerpts?.[d.id])),
       h("div", { class: "r" }, h("div", { class: "amt" }, money(d)), h("div", { class: "sub" }, fmtDate(d.date)))));
   }
   const sourceNames = [
@@ -1094,24 +1100,24 @@ function invoicesView() {
   ];
   const filterLabel = sourceNames.length > 1 ? `${sourceNames.length} sources` : sourceNames[0];
   const listCol = h("section", { class: "col" },
-    h("div", { class: "col-head" }, "Invoices", filterLabel ? h("span", { class: "pill" }, filterLabel, " ", h("a", { href: "#", title: "Clear source filters", "aria-label": "Clear source filters", onclick: (e) => { e.preventDefault(); setFilters({ vendor: "", integration: "" }); } }, "×")) : null, h("span", { class: "spacer" }),
-      fileInput, only("editor", h("button", { class: "icon-btn", title: "Import PDF", onclick: () => fileInput.click() }, icon("upload", "ico"))),
-      only("editor", h("button", { class: "btn sm primary", disabled: S.state.running, onclick: () => startRun("smart") }, S.state.running ? "Collecting…" : "Collect all"))),
+    h("div", { class: "col-head" }, tr("Invoices"), filterLabel ? h("span", { class: "pill" }, filterLabel, " ", h("a", { href: "#", title: tr("Clear source filters"), "aria-label": tr("Clear source filters"), onclick: (e) => { e.preventDefault(); setFilters({ vendor: "", integration: "" }); } }, "×")) : null, h("span", { class: "spacer" }),
+      fileInput, only("editor", h("button", { class: "icon-btn", title: tr("Import PDF"), onclick: () => fileInput.click() }, icon("upload", "ico"))),
+      only("editor", h("button", { class: "btn sm primary", disabled: S.state.running, onclick: () => startRun("smart") }, S.state.running ? tr("Collecting…") : tr("Collect all")))),
     tagFilterTools(),
     h("div", { class: "col-tools" }, allBox,
       h("label", { class: "invoice-search" }, h("span", { class: "ico", "aria-hidden": "true" }, icon("search")), search),
-      sel(u.period, [["all", "All"], ...periods.map((p) => [p, periodLabel(p)])], { title: "Period", disabled: !request.data, onchange: (e) => setFilters({ period: e.target.value }) }),
-      sel(u.group, [["session", "By Session"], ["date", "By Date"]], { title: "View Mode", onchange: (e) => setFilters({ group: e.target.value }) })),
-    checkedIds.length ? h("div", { class: "col-tools", style: "background:var(--muted)" }, h("b", { class: "small" }, `${checkedIds.length} selected`), h("span", { class: "spacer" }),
-      h("button", { class: "btn sm", onclick: () => downloadInvoices(checkedIds).catch(fail) }, "ZIP"),
-      only("editor", h("button", { class: "btn sm", onclick: () => bulkTagDialog(checkedIds) }, icon("tag"), "Tags")),
-      only("editor", h("button", { class: "btn sm", onclick: () => exportDialog(checkedIds) }, "Export")),
-      S.state.erpConnection && can("editor") ? h("button", { class: "btn sm", onclick: () => erpPreview(checkedIds).catch(fail) }, "ERP preview") : null,
-      only("editor", h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: checkedIds }); u.checked.clear(); toast("Moved to Recently Deleted"); await reload("docs", "state"); render(); } }, "Delete"))) : null,
+      sel(u.period, [["all", tr("All")], ...periods.map((p) => [p, periodLabel(p)])], { title: tr("Period"), disabled: !request.data, onchange: (e) => setFilters({ period: e.target.value }) }),
+      sel(u.group, [["session", tr("By Session")], ["date", tr("By Date")]], { title: tr("View Mode"), onchange: (e) => setFilters({ group: e.target.value }) })),
+    checkedIds.length ? h("div", { class: "col-tools", style: "background:var(--muted)" }, h("b", { class: "small" }, tr`${checkedIds.length} selected`), h("span", { class: "spacer" }),
+      h("button", { class: "btn sm", onclick: () => downloadInvoices(checkedIds).catch(fail) }, tr("ZIP")),
+      only("editor", h("button", { class: "btn sm", onclick: () => bulkTagDialog(checkedIds) }, icon("tag"), tr("Tags"))),
+      only("editor", h("button", { class: "btn sm", onclick: () => exportDialog(checkedIds) }, tr("Export"))),
+      S.state.erpConnection && can("editor") ? h("button", { class: "btn sm", onclick: () => erpPreview(checkedIds).catch(fail) }, tr("ERP preview")) : null,
+      only("editor", h("button", { class: "btn sm danger", onclick: async () => { await api("POST", "/api/documents/delete", { ids: checkedIds }); u.checked.clear(); toast(tr("Moved to Recently Deleted")); await reload("docs", "state"); render(); } }, tr("Delete")))) : null,
     total > limit ? h("div", { class: "col-tools" },
-      h("button", { class: "btn sm", disabled: offset === 0, onclick: () => { u.invoiceOffset = offset - limit; render(); } }, "Previous"),
-      h("span", { class: "small muted" }, `${offset + 1}–${offset + list.length} of ${total}`),
-      h("button", { class: "btn sm", disabled: offset + limit >= total, onclick: () => { u.invoiceOffset = offset + limit; render(); } }, "Next")) : null,
+      h("button", { class: "btn sm", disabled: offset === 0, onclick: () => { u.invoiceOffset = offset - limit; render(); } }, tr("Previous")),
+      h("span", { class: "small muted" }, tr`${offset + 1}–${offset + list.length} of ${total}`),
+      h("button", { class: "btn sm", disabled: offset + limit >= total, onclick: () => { u.invoiceOffset = offset + limit; render(); } }, tr("Next"))) : null,
     body);
   return h("div", { class: "shell three" }, mainSidebar(), listCol, invoicePane(list.find((d) => d.id === u.selected)));
 }
@@ -1119,18 +1125,18 @@ function invoicesView() {
 // Why an invoice is in the search results when only its PDF matches.
 function searchExcerpt(excerpt) {
   if (!excerpt) return null;
-  return h("div", { class: "excerpt" }, "In the PDF: ", excerpt.before, h("mark", {}, excerpt.found), excerpt.after);
+  return h("div", { class: "excerpt" }, `${tr("In the PDF")}: `, excerpt.before, h("mark", {}, excerpt.found), excerpt.after);
 }
 
 // What a search did not look at. Null if it saw everything.
 function searchGaps(searched) {
   if (!searched) return null;
-  if (searched.fields_only) return "Enter at least 3 letters or digits to search inside the PDFs too.";
+  if (searched.fields_only) return tr("Enter at least 3 letters or digits to search inside the PDFs too.");
   const { waiting, unread } = searched;
   return [
-    waiting ? `${waiting === 1 ? "1 more invoice has a PDF that is" : `${waiting} more invoices have PDFs that are`} not read yet.` : null,
-    unread ? `${unread === 1 ? "1 more invoice has a PDF that" : `${unread} more invoices have PDFs that`} could not be read completely.` : null,
-    waiting || unread ? "Search finds them only by details such as vendor, number or amount." : null,
+    waiting ? trn(waiting, "1 more invoice has a PDF that is not read yet.", "{0} more invoices have PDFs that are not read yet.", waiting) : null,
+    unread ? trn(unread, "1 more invoice has a PDF that could not be read completely.", "{0} more invoices have PDFs that could not be read completely.", unread) : null,
+    waiting || unread ? tr("Search finds them only by details such as vendor, number or amount.") : null,
   ].filter(Boolean).join(" ") || null;
 }
 
@@ -1142,18 +1148,18 @@ function tagFilterTools() {
   const groupName = (t) => S.tags.groups.find((g) => g.id === t.group_id)?.name;
   const label = (t) => (t.group_id ? `${groupName(t)}: ${t.name}` : t.name);
   const addable = S.tags.tags.filter((t) => !active.includes(t.id));
-  const add = sel("", [["", "Has tag…"], ...addable.map((t) => [t.id, label(t)])], {
-    title: "Show invoices with this tag", "aria-label": "Filter by tag",
+  const add = sel("", [["", tr("Has tag…")], ...addable.map((t) => [t.id, label(t)])], {
+    title: tr("Show invoices with this tag"), "aria-label": tr("Filter by tag"),
     onchange: (e) => { if (e.target.value) setFilters({ tagFilter: [...active, e.target.value] }); },
   });
-  const missing = sel(u.missing, [["", "Missing tag in…"], ...S.tags.groups.map((g) => ["group:" + g.id, `No ${g.name}`]), ["untagged", "No tags at all"]], {
-    title: "Show invoices without a tag from a group", "aria-label": "Filter by missing tag",
+  const missing = sel(u.missing, [["", tr("Missing tag in…")], ...S.tags.groups.map((g) => ["group:" + g.id, tr`No ${g.name}`]), ["untagged", tr("No tags at all")]], {
+    title: tr("Show invoices without a tag from a group"), "aria-label": tr("Filter by missing tag"),
     onchange: (e) => setFilters({ missing: e.target.value }),
   });
   const pills = active.map((id) => h("span", { class: "pill" }, label(tagById(id)), " ",
-    h("a", { href: "#", title: "Remove filter", onclick: (e) => { e.preventDefault(); setFilters({ tagFilter: active.filter((x) => x !== id) }); } }, "×")));
-  const mode = active.length > 1 ? sel(u.tagMode, [["all", "Match all"], ["any", "Match any"]], {
-    title: "How the selected tags combine", "aria-label": "Tag match mode",
+    h("a", { href: "#", title: tr("Remove filter"), onclick: (e) => { e.preventDefault(); setFilters({ tagFilter: active.filter((x) => x !== id) }); } }, "×")));
+  const mode = active.length > 1 ? sel(u.tagMode, [["all", tr("Match all")], ["any", tr("Match any")]], {
+    title: tr("How the selected tags combine"), "aria-label": tr("Tag match mode"),
     onchange: (e) => setFilters({ tagMode: e.target.value }),
   }) : null;
   return h("div", { class: "col-tools", style: "flex-wrap:wrap" }, icon("tag"), add, mode, pills, h("span", { class: "spacer" }), missing);
@@ -1164,14 +1170,14 @@ function tagFilterTools() {
 function exportScopeNotice(scope, shown) {
   const u = S.ui;
   const n = scope.ids.length;
-  const count = shown === null || shown === n ? `${n} ${n === 1 ? "invoice" : "invoices"}` : `${shown} of ${n} invoices`;
+  const count = shown === null || shown === n ? invoicesText(n) : tr`${shown} of ${n} invoices`;
   const groups = scope.groups.filter((g) => S.tags.groups.some((x) => x.id === g.id));
   return h("div", { class: "notice", style: "margin:10px 14px" },
-    h("b", {}, `Export check: ${count} shown. `),
-    groups.length ? ["Missing: ", groups.map((g, i) => [i ? ", " : "",
-      h("a", { href: "#", title: `Show the invoices without ${g.name}`, style: u.missing === "group:" + g.id ? "font-weight:600" : "",
+    h("b", {}, tr`Export check: ${count} shown. `),
+    groups.length ? [tr("Missing: "), groups.map((g, i) => [i ? ", " : "",
+      h("a", { href: "#", title: tr`Show the invoices without ${g.name}`, style: u.missing === "group:" + g.id ? "font-weight:600" : "",
         onclick: (e) => { e.preventDefault(); setFilters({ missing: "group:" + g.id }); } }, g.name)]), ". "] : null,
-    h("a", { href: "#", onclick: (e) => { e.preventDefault(); u.scope = null; setFilters({ tagFilter: [], tagMode: "all", missing: "" }); } }, "Show all invoices"));
+    h("a", { href: "#", onclick: (e) => { e.preventDefault(); u.scope = null; setFilters({ tagFilter: [], tagMode: "all", missing: "" }); } }, tr("Show all invoices")));
 }
 
 // What tagging rules can read of an invoice's PDF. Loaded separately: the text is not part of the list.
@@ -1182,28 +1188,28 @@ function pdfTextLine(d) {
 }
 
 function pdfTextLabel(t) {
-  const pages = t.pages === 1 ? "1 page" : `${t.pages} pages`;
-  const ocr = t.ocr_pages ? `, ${t.ocr_pages} with OCR` : "";
+  const pages = trn(t.pages, "1 page", "{0} pages", t.pages);
+  const ocr = t.ocr_pages ? tr`, ${t.ocr_pages} with OCR` : "";
   const why = t.error ? ` (${t.error})` : "";
   switch (t.status) {
-    case "pending": return "PDF text: waiting to be read";
-    case "extracted": return `PDF text: read (${pages}${ocr})`;
-    case "empty": return `PDF text: none found (${pages})`;
-    case "partial": return `PDF text: ${t.unread_pages} of ${pages} not read${why}`;
-    case "unavailable": return `PDF text: not read${why}`;
-    default: return `PDF text: could not be read${why}`;
+    case "pending": return tr("PDF text: waiting to be read");
+    case "extracted": return tr`PDF text: read (${pages}${ocr})`;
+    case "empty": return tr`PDF text: none found (${pages})`;
+    case "partial": return tr`PDF text: ${t.unread_pages} of ${pages} not read${why}`;
+    case "unavailable": return tr`PDF text: not read${why}`;
+    default: return tr`PDF text: could not be read${why}`;
   }
 }
 
-function fieldSource(d, selected, label, org, title = "Invoice source") {
+function fieldSource(d, selected, label, org, title = tr("Invoice source")) {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: "Manual", ocr: "OCR", qr: "QR", e_invoice: "E-invoice" }[selected.kind];
+  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: "E-invoice" }[selected.kind];
   const evidence = placeOfSource(selected);
-  return h("span", { class: "invoice-source field-source", "aria-label": `Source for ${label}` },
+  return h("span", { class: "invoice-source field-source", "aria-label": tr`Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
     evidence ? h("button", { type: "button", class: "btn sm",
-      "aria-label": `Source for ${label}, page ${evidence.page}`,
-      "data-reads": true, onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, `Page ${evidence.page}`) : null);
+      "aria-label": tr`Source for ${label}, page ${evidence.page}`,
+      "data-reads": true, onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, tr`Page ${evidence.page}`) : null);
 }
 
 /** Where a value is printed. Invoice data is in a file and not at a place on a page. */
@@ -1221,18 +1227,18 @@ const candidatePlace = (candidate) => candidate.e_invoice ? {} : { evidence: can
 /** What to know about the invoice data of a document before its values are used. */
 function eInvoiceNote(read) {
   if (!read) return null;
-  if (read.error) return h("p", { class: "notice" }, `The e-invoice data of this document can't be read: ${read.error}`);
-  if (read.matches === false) return h("p", { class: "notice" }, "The e-invoice data has a number or a total that the PDF does not show. Check which one is right.");
-  return h("p", { class: "muted small" }, `This document has e-invoice data (${read.format}). Its values are suggested first.`);
+  if (read.error) return h("p", { class: "notice" }, tr`The e-invoice data of this document can't be read: ${read.error}`);
+  if (read.matches === false) return h("p", { class: "notice" }, tr("The e-invoice data has a number or a total that the PDF does not show. Check which one is right."));
+  return h("p", { class: "muted small" }, tr`This document has e-invoice data (${read.format}). Its values are suggested first.`);
 }
 
 /** Asks about a document that looks like a credit note, and says if that was not checked. */
 function typeCheckNote(d, beforeAnswer) {
   const check = d.type_check;
   if ((d.type || d.doc_type) !== "invoice") return null;
-  if (check?.state === "unread") return h("p", { class: "muted small" }, "BillCraft could not read every page, so it did not check whether this is a credit note.");
+  if (check?.state === "unread") return h("p", { class: "muted small" }, tr("BillCraft could not read every page, so it did not check whether this is a credit note."));
   if (check?.state !== "asked") return null;
-  const why = { heading: (sign) => `The document says “${sign.text}”.`, negative_total: (sign) => `The total is negative: “${sign.text}”.`, e_invoice: () => "The e-invoice data says that it is a credit note." };
+  const why = { heading: (sign) => tr`The document says “${sign.text}”.`, negative_total: (sign) => tr`The total is negative: “${sign.text}”.`, e_invoice: () => tr("The e-invoice data says that it is a credit note.") };
   const answer = async (type) => {
     let done, saved;
     try {
@@ -1240,39 +1246,39 @@ function typeCheckNote(d, beforeAnswer) {
       done = beforeAnswer(type);
       await api("POST", `/api/documents/${d.id}/type`, { type });
       saved = type;
-      toast(type === "refund" ? "Saved as a credit note" : "It stays an invoice");
+      toast(type === "refund" ? tr("Saved as a credit note") : tr("It stays an invoice"));
       await reload("docs", "state");
       render();
     } catch (error) { fail(error); }
     finally { done?.(saved); }
   };
-  return h("div", { class: "notice", role: "group", "aria-label": "Invoice or credit note?" },
-    h("b", {}, "Invoice or credit note?"),
+  return h("div", { class: "notice", role: "group", "aria-label": tr("Invoice or credit note?") },
+    h("b", {}, tr("Invoice or credit note?")),
     h("ul", {}, check.signs.map((sign) => h("li", {}, why[sign.kind](sign), " ",
-      sign.page ? h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, { page: sign.page, quote: sign.text }, currentOrg, null, "Invoice source") }, `Page ${sign.page}`) : null))),
-    h("p", { class: "small" }, "It is not exported or sent to the ERP until you answer. A “Gutschrift” that the customer wrote to pay the supplier is an invoice."),
+      sign.page ? h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, { page: sign.page, quote: sign.text }, currentOrg, null, tr("Invoice source")) }, tr`Page ${sign.page}`) : null))),
+    h("p", { class: "small" }, tr("It is not exported or sent to the ERP until you answer. A “Gutschrift” that the customer wrote to pay the supplier is an invoice.")),
     h("div", { class: "row" },
-      h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, "Credit note"),
-      h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, "Invoice")));
+      h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, tr("Credit note")),
+      h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, tr("Invoice"))));
 }
 
 /** The same as a box for the open invoice. */
 const priceNotice = (d) => {
   const note = priceNote(d);
-  return note && h("div", { class: "notice", role: "group", "aria-label": "Higher than usual" }, h("b", {}, "Higher than usual"), h("p", { class: "small" }, note));
+  return note && h("div", { class: "notice", role: "group", "aria-label": tr("Higher than usual") }, h("b", {}, tr("Higher than usual")), h("p", { class: "small" }, note));
 };
 
 /** Shows a document beside the ones that seem to be the same invoice, and saves what a person decides. */
 function sameInvoiceNote(d, beforeAnswer) {
   if (d.deleted_at || !sameInvoiceIds(d).length) return null;
-  const box = h("div", { class: "notice same-invoice", role: "group", "aria-label": "Is this the same invoice?" },
-    h("b", {}, "Is this the same invoice?"), h("p", { class: "small" }, "Loading the other document…"));
+  const box = h("div", { class: "notice same-invoice", role: "group", "aria-label": tr("Is this the same invoice?") },
+    h("b", {}, tr("Is this the same invoice?")), h("p", { class: "small" }, tr("Loading the other document…")));
   const org = currentOrg;
   const rows = [
-    ["Source", (x) => [S.integrations.find((i) => i.id === x.integration_id)?.name || providerLabel(x), fmtTime(x.created_at)].join(" · "), false],
-    ["File", (x) => x.file, false],
-    ["Vendor", (x) => x.vendor, true], ["Invoice number", (x) => x.number, true], ["Invoice date", (x) => x.date && fmtDate(x.date), true],
-    ["Total", (x) => x.total == null ? "" : money({ amount: x.total, currency: x.currency }), true], ["Type", (x) => TYPE_LABELS[x.type] || x.type, true],
+    [tr("Source"), (x) => [S.integrations.find((i) => i.id === x.integration_id)?.name || providerLabel(x), fmtTime(x.created_at)].join(" · "), false],
+    [tr("File"), (x) => x.file, false],
+    [tr("Vendor"), (x) => x.vendor, true], [tr("Invoice number"), (x) => x.number, true], [tr("Invoice date"), (x) => x.date && fmtDate(x.date), true],
+    [tr("Total"), (x) => x.total == null ? "" : money({ amount: x.total, currency: x.currency }), true], [tr("Type"), (x) => TYPE_LABELS[x.type] || x.type, true],
   ];
   const paint = ({ document: mine, others }) => {
     const answer = async (other, choice, message) => {
@@ -1286,36 +1292,36 @@ function sameInvoiceNote(d, beforeAnswer) {
       } catch (error) { fail(error); }
       finally { done?.(); }
     };
-    const sent = (x, name) => x.sent.length ? h("p", { class: "small" }, h("b", {}, `${name} was already sent to ${x.sent.join(", ")}.`), " Deleting it here does not remove it there.") : null;
+    const sent = (x, text) => x.sent.length ? h("p", { class: "small" }, trParts`${h("b", {}, text(x.sent.join(", ")))} Deleting it here does not remove it there.`) : null;
     const compare = (other) => {
       const shown = rows.map(([label, value, compared]) => [label, value(mine) || "", value(other) || "", compared]).filter(([, a, b]) => a || b);
       const differs = shown.filter(([, a, b, compared]) => compared && a !== b);
       return h("div", { class: "same-invoice-pair" },
-        h("table", {}, h("thead", {}, h("tr", {}, h("td", {}), h("th", { scope: "col" }, "This document"), h("th", { scope: "col" }, "Other document"))),
+        h("table", {}, h("thead", {}, h("tr", {}, h("td", {}), h("th", { scope: "col" }, tr("This document")), h("th", { scope: "col" }, tr("Other document")))),
           h("tbody", {}, shown.map((row) => h("tr", { class: differs.includes(row) ? "differs" : "" },
-            h("th", { scope: "row" }, row[0]), h("td", {}, row[1] || "Unknown"), h("td", {}, row[2] || "Unknown"))))),
-        h("p", { class: "small" }, differs.length ? `Different: ${differs.map(([label]) => label.toLowerCase()).join(", ")}.` : "All these values are the same."),
-        sent(mine, "This document"), sent(other, "The other document"),
+            h("th", { scope: "row" }, row[0]), h("td", {}, row[1] || tr("Unknown")), h("td", {}, row[2] || tr("Unknown")))))),
+        h("p", { class: "small" }, differs.length ? tr`Different: ${differs.map(([label]) => midSentence(label)).join(", ")}.` : tr("All these values are the same.")),
+        sent(mine, (to) => tr`This document was already sent to ${to}.`), sent(other, (to) => tr`The other document was already sent to ${to}.`),
         h("div", { class: "row" },
-          h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => modal("Compare the documents", h("div", { class: "same-invoice-pdfs" },
-            [[mine, "This document"], [other, "Other document"]].map(([x, name]) => h("section", {}, h("b", {}, name),
-              h("iframe", { src: `/api/documents/${x.id}/pdf#toolbar=0&view=FitH`, title: name })))), [], true) }, "Show both PDFs"),
+          h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => modal(tr("Compare the documents"), h("div", { class: "same-invoice-pdfs" },
+            [[mine, tr("This document")], [other, tr("Other document")]].map(([x, name]) => h("section", {}, h("b", {}, name),
+              h("iframe", { src: `/api/documents/${x.id}/pdf#toolbar=0&view=FitH`, title: name })))), [], true) }, tr("Show both PDFs")),
           can("editor") ? [
-            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "keep_this", "The other document is in the trash") }, "Keep only this one"),
-            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "keep_other", "This document is in the trash") }, "Keep only the other one"),
-            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "different", "Saved as two invoices") }, "They are different invoices")] : null));
+            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "keep_this", tr("The other document is in the trash")) }, tr("Keep only this one")),
+            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "keep_other", tr("This document is in the trash")) }, tr("Keep only the other one")),
+            h("button", { type: "button", class: "btn sm", onclick: () => answer(other, "different", tr("Saved as two invoices")) }, tr("They are different invoices"))] : null));
     };
-    box.replaceChildren(h("b", {}, "Is this the same invoice?"),
+    box.replaceChildren(h("b", {}, tr("Is this the same invoice?")),
       h("p", { class: "small" }, d.same_invoice?.with?.length
-        ? "This document is not accepted automatically, exported or sent to the ERP until you answer. A document that you don't keep goes to the trash."
-        : "The other document waits for your answer. A document that you don't keep goes to the trash."),
+        ? tr("This document is not accepted automatically, exported or sent to the ERP until you answer. A document that you don't keep goes to the trash.")
+        : tr("The other document waits for your answer. A document that you don't keep goes to the trash.")),
       ...others.map(compare));
   };
   api("GET", `/api/documents/${d.id}/same-invoice`).then((found) => {
     if (currentOrg !== org) return;
     if (found.others.length) paint(found);
     else box.remove();
-  }).catch((error) => box.replaceChildren(h("b", {}, "Is this the same invoice?"), h("p", { class: "small" }, `The other document could not be loaded: ${error.message}`)));
+  }).catch((error) => box.replaceChildren(h("b", {}, tr("Is this the same invoice?")), h("p", { class: "small" }, tr`The other document could not be loaded: ${error.message}`)));
   return box;
 }
 
@@ -1332,7 +1338,7 @@ function invoiceSourcePatch(source) {
 const decimalKey = (value) => /^-?\d+(\.\d+)?$/.test(value)
   ? value.replace(/^(-?)0+(?=\d)/, "$1").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : value;
 /** How an invoice gets paid, as the server names it. */
-const PAYMENT_METHODS = { transfer: "Transfer", direct_debit: "Direct debit", paid: "Already paid" };
+const PAYMENT_METHODS = { transfer: tr("Transfer"), direct_debit: tr("Direct debit"), paid: tr("Already paid") };
 const AMOUNTS = ["amount", "subtotal", "outstanding_balance"];
 /** Zeros at the start mean nothing in an amount, but they are part of a number such as 00123. */
 function sameValue(name, a, b) {
@@ -1352,10 +1358,10 @@ function suggestionHint(d, name, candidate, current, label, org, use) {
   const evidence = candidate.e_invoice ? null : candidate.evidence;
   const value = name === "payment_method" ? PAYMENT_METHODS[candidate.value] : candidate.value;
   return h("div", { class: "suggestion" },
-    evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for ${label}, page ${evidence.page}`,
-      "data-reads": true, onclick: () => paymentSource(d, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "The e-invoice",
-    candidate.ocr ? " shows (OCR) " : " shows ", h("b", {}, value), ". ",
-    h("button", { type: "button", class: "source-link", "aria-label": `Use ${candidateOrigin(candidate)} value ${value} for ${label}`, onclick: use }, "Use it"));
+    evidence ? h("button", { type: "button", class: "source-link", "aria-label": tr`Source for ${label}, page ${evidence.page}`,
+      "data-reads": true, onclick: () => paymentSource(d, evidence, org, null, tr("Invoice source")) }, tr`Page ${evidence.page}`) : tr("The e-invoice"),
+    candidate.ocr ? tr(" shows (OCR) ") : tr(" shows "), h("b", {}, value), ". ",
+    h("button", { type: "button", class: "source-link", "aria-label": tr`Use ${candidateOrigin(candidate)} value ${value} for ${label}`, onclick: use }, tr("Use it")));
 }
 
 // Which parts are open, also after the page is drawn again.
@@ -1371,11 +1377,11 @@ function reviewFold(d, title, ...content) {
   const text = h("span", { class: "fold-summary" });
   const element = reviewPart(`${currentOrg}:${d.id}:${title}`, { class: "review-fold" },
     h("summary", {}, h("span", { class: "fold-title" }, title), text), h("div", { class: "fold-body" }, ...content));
-  return { element, summary: (value, check) => { text.replaceChildren(check ? h("span", { class: "fold-check" }, check) : value || "Empty"); } };
+  return { element, summary: (value, check) => { text.replaceChildren(check ? h("span", { class: "fold-check" }, check) : value || tr("Empty")); } };
 }
 
-const PICK_KINDS = { date: "a date", amount: "an amount", iban: "an IBAN", bic: "a BIC", email: "an email address",
-  phone: "a phone number", website: "a website" };
+const PICK_KINDS = { date: tr("a date"), amount: tr("an amount"), iban: tr("an IBAN"), bic: tr("a BIC"), email: tr("an email address"),
+  phone: tr("a phone number"), website: tr("a website") };
 // A name in capitals can look like a BIC, and most numbers can be a phone number.
 const SURE_KINDS = ["date", "amount", "iban", "email", "website"];
 const pickFits = (target, box) => target.kind === "text" || Boolean(box.values[target.kind] && !(target.positive && box.values[target.kind].startsWith("-")));
@@ -1427,8 +1433,8 @@ function valuePicker() {
     use(name, box, page) {
       const target = targets.get(name);
       if (!target?.input.isConnected) return;
-      if (target.input.disabled) return picker.view.draw("BillCraft is still saving. Try again in a moment.");
-      if (!pickFits(target, box)) return picker.view.draw(`“${box.text}” is not ${target.positive && box.values.amount ? "an amount to transfer" : PICK_KINDS[target.kind]}, so ${target.label} did not change.`);
+      if (target.input.disabled) return picker.view.draw(tr("BillCraft is still saving. Try again in a moment."));
+      if (!pickFits(target, box)) return picker.view.draw(tr`“${box.text}” is not ${target.positive && box.values.amount ? tr("an amount to transfer") : PICK_KINDS[target.kind]}, so ${target.label} did not change.`);
       const before = target.snapshot();
       undoes = null;
       const value = pickValue(target, box);
@@ -1442,9 +1448,9 @@ function valuePicker() {
         picker.undo = undoes = null;
         // The payment details can be drawn again in the meantime.
         targets.get(name).restore(before);
-        picker.view.draw(`${target.label} is back to what it was.`);
+        picker.view.draw(tr`${target.label} is back to what it was.`);
       };
-      picker.view.draw(`${target.label} is now ${value}.${name.startsWith("pay_") ? " Check the payment details, then save." : ""}`, box);
+      picker.view.draw(tr`${target.label} is now ${value}.${name.startsWith("pay_") ? tr(" Check the payment details, then save.") : ""}`, box);
     },
     // What was saved can't be undone here.
     saved() { picker.undo = undoes = null; picker.view?.draw(); },
@@ -1459,7 +1465,7 @@ async function fetchPage(path, org, live, signal) {
   for (let attempt = 0; ; attempt += 1) {
     const response = await fetch(instancePath(path), { credentials: "same-origin", headers: { "X-Org": org }, signal });
     if (response.ok || !live()) return response;
-    if (response.status !== 429 || attempt === 5) throw Object.assign(new Error("Page unavailable"), { status: response.status });
+    if (response.status !== 429 || attempt === 5) throw Object.assign(new Error(tr("Page unavailable")), { status: response.status });
     await new Promise((resolve) => setTimeout(resolve, 700 * (attempt + 1)));
   }
 }
@@ -1467,16 +1473,16 @@ async function fetchPage(path, org, live, signal) {
 /** The pages of the document with a box around each value, to fill the fields from. Or the PDF itself. */
 function reviewViewer(d, picker) {
   const org = currentOrg;
-  const frame = h("iframe", { title: "Invoice viewer", hidden: true });
+  const frame = h("iframe", { title: tr("Invoice viewer"), hidden: true });
   const source = h("div", { class: "viewer-source", hidden: true });
   const status = h("div", { class: "viewer-status", role: "status" });
-  const undo = h("button", { type: "button", class: "btn sm", hidden: true, onclick: () => picker.undo?.() }, "Undo");
+  const undo = h("button", { type: "button", class: "btn sm", hidden: true, onclick: () => picker.undo?.() }, tr("Undo"));
   const cancel = h("button", { type: "button", class: "btn sm", hidden: true, onmousedown: (event) => event.preventDefault(),
-    onclick: () => { document.activeElement?.blur?.(); picker.activate(null); } }, "Cancel");
-  const toggle = h("button", { type: "button", class: "btn sm", onclick: () => (mode === "pages" ? show("pdf") : load()) }, "Show PDF");
+    onclick: () => { document.activeElement?.blur?.(); picker.activate(null); } }, tr("Cancel"));
+  const toggle = h("button", { type: "button", class: "btn sm", onclick: () => (mode === "pages" ? show("pdf") : load()) }, tr("Show PDF"));
   const list = h("div", { class: "viewer-pages" });
   const scroll = h("div", { class: "viewer-scroll" }, list);
-  const element = h("section", { class: "review-viewer", "aria-label": "Document" },
+  const element = h("section", { class: "review-viewer", "aria-label": tr("Document") },
     h("div", { class: "viewer-tools" }, status, undo, cancel, toggle), scroll, source, frame);
   const live = () => element.isConnected;
   const pages = new Map();
@@ -1497,7 +1503,7 @@ function reviewViewer(d, picker) {
     frame.hidden = next !== "pdf";
     source.hidden = true;
     if (next === "pdf" && !frame.getAttribute("src")) frame.setAttribute("src", instancePath(`/api/documents/${d.id}/pdf#toolbar=0&view=FitH`));
-    toggle.textContent = next === "pages" ? "Show PDF" : can("editor") ? "Pick values" : "Show pages";
+    toggle.textContent = next === "pages" ? tr("Show PDF") : can("editor") ? tr("Pick values") : tr("Show pages");
     draw(why ?? undefined);
   };
   /** `text` says what happened. Without it, the line says what a person can do. */
@@ -1510,8 +1516,8 @@ function reviewViewer(d, picker) {
       marked = page?.boxes ? boxOfField(target, page.number, page.boxes) : null;
     }
     const unread = [...pages.values()].find((page) => page.problem)?.problem;
-    status.textContent = message ?? (mode !== "pages" || !can("editor") ? "" : target ? `Click the value for ${target.label} on the page.`
-      : unread ?? (matchMedia("(hover: hover)").matches ? "Click a value on the page, or drag it onto a field." : "Tap a value on the page to use it."));
+    status.textContent = message ?? (mode !== "pages" || !can("editor") ? "" : target ? tr`Click the value for ${target.label} on the page.`
+      : unread ?? (matchMedia("(hover: hover)").matches ? tr("Click a value on the page, or drag it onto a field.") : tr("Tap a value on the page to use it.")));
     undo.hidden = !picker.undo;
     cancel.hidden = !(target && mode === "pages");
     paint();
@@ -1531,8 +1537,8 @@ function reviewViewer(d, picker) {
         const labels = used.get(box);
         const fits = target && target.kind !== "text" && pickFits(target, box);
         button.className = `value-box${labels ? " used" : Object.keys(box.values).length ? "" : " plain"}${fits ? " fits" : ""}${box === marked ? " marked" : ""}`;
-        button.title = labels ? `Used for ${labels.join(", ")}` : "Not used yet";
-        button.setAttribute("aria-label", `${box.text}, ${labels ? `used for ${labels.join(", ")}` : "not used yet"}`);
+        button.title = labels ? tr`Used for ${labels.join(", ")}` : tr("Not used yet");
+        button.setAttribute("aria-label", `${box.text}, ${labels ? tr`used for ${labels.join(", ")}` : tr("not used yet")}`);
       }
     }
   };
@@ -1544,10 +1550,10 @@ function reviewViewer(d, picker) {
     const options = picker.open().filter(([, target]) => (typed ? target.kind !== "text" : true) && pickFits(target, box));
     const rank = ([name, target]) => (!typed && target.kind === "text" && codes.includes(name) !== code ? 2 : 0) + (target.value().trim() ? 1 : 0);
     options.sort((a, b) => rank(a) - rank(b));
-    if (!options.length) return draw("No field on this invoice takes this value.");
-    const close = popup(button, [h("div", { class: "mh" }, "Use this value as"), options.map(([name, target]) =>
+    if (!options.length) return draw(tr("No field on this invoice takes this value."));
+    const close = popup(button, [h("div", { class: "mh" }, tr("Use this value as")), options.map(([name, target]) =>
       h("button", { type: "button", class: "mi", onclick: () => { close(); button.focus(); picker.use(name, box, page); } },
-        h("span", {}, target.label), h("span", { class: "pick-now" }, target.value().trim() || "Empty")))]);
+        h("span", {}, target.label), h("span", { class: "pick-now" }, target.value().trim() || tr("Empty"))))]);
   };
 
   /** Follows the mouse until the value is dropped on a field. A finger scrolls the page instead and can tap a value. */
@@ -1573,7 +1579,7 @@ function reviewViewer(d, picker) {
       picker.active = null;
       for (const [name, target] of picker.open()) holder(name).forEach((node) => node.classList.add(pickFits(target, box) ? "pick-fits" : "pick-no"));
       scrolling = setInterval(() => { if (step) area.scrollBy(0, step); }, 16);
-      draw("Drop it on a marked field.");
+      draw(tr("Drop it on a marked field."));
     };
     const move = (event) => {
       if (!form || !live()) return stop();
@@ -1658,7 +1664,7 @@ function reviewViewer(d, picker) {
     page.area.append(...buttons);
   };
   const path = (number) => `/api/documents/${d.id}/payment/pages/${number}`;
-  const READING = "Reading the values of the page…";
+  const READING = tr("Reading the values of the page…");
   let pictures = Promise.resolve();
   const unread = new Set();
   let busy = false;
@@ -1673,7 +1679,7 @@ function reviewViewer(d, picker) {
       unread.delete(page);
       try {
         addBoxes(page, await (await fetchHere(`${path(page.number)}/boxes`)).json());
-      } catch { page.note.textContent ||= "The values of this page could not be read. Type them into the fields."; }
+      } catch { page.note.textContent ||= tr("The values of this page could not be read. Type them into the fields."); }
       if (live()) draw(message === READING ? undefined : message ?? undefined);
     }
     busy = false;
@@ -1693,7 +1699,7 @@ function reviewViewer(d, picker) {
         page.image.onload = page.image.onerror = () => URL.revokeObjectURL(url);
         page.image.src = url;
         page.area.classList.remove("loading");
-      } catch { page.note.textContent = "This page can't be shown here. Use Show PDF."; }
+      } catch { page.note.textContent = tr("This page can't be shown here. Use Show PDF."); }
     });
     return page.loading;
   };
@@ -1710,24 +1716,24 @@ function reviewViewer(d, picker) {
     if (started) return;
     started = true;
     const again = mode === "pdf";
-    if (!again) show("pages", "Loading the document…");
+    if (!again) show("pages", tr("Loading the document…"));
     try {
       const picture = await fetchHere(path(1));
       const count = Number(picture.headers.get("X-Document-Pages")) || 1;
       for (let number = 1; number <= count; number += 1) {
-        const page = { number, image: h("img", { alt: `Page ${number}` }), note: h("p", { class: "muted small" }) };
+        const page = { number, image: h("img", { alt: tr`Page ${number}` }), note: h("p", { class: "muted small" }) };
         page.area = h("div", { class: "viewer-page loading" }, page.image);
         pages.set(number, page);
         list.append(page.area, page.note);
       }
-      if (count === 20) list.append(h("p", { class: "muted small" }, "Only the first 20 pages can be shown here. Use Show PDF for more."));
+      if (count === 20) list.append(h("p", { class: "muted small" }, tr("Only the first 20 pages can be shown here. Use Show PDF for more.")));
       const [first, ...others] = pages.values();
       if (mode === "pages" || again) show("pages", can("editor") ? READING : undefined);
       loadPage(first, picture);
       for (const page of others) near.observe(page.area);
     } catch (error) {
       waiting = error.status === 404;
-      if (live()) show("pdf", error.status === 404 ? "Values can be picked once the text of the PDF is read." : "The values of this PDF could not be read.");
+      if (live()) show("pdf", error.status === 404 ? tr("Values can be picked once the text of the PDF is read.") : tr("The values of this PDF could not be read."));
     } finally { started = false; }
     if (wanted && live()) viewer.show(wanted);
     wanted = null;
@@ -1744,8 +1750,8 @@ function reviewViewer(d, picker) {
       if (started) { wanted = evidence; return; }
       const page = pages.get(evidence.page);
       if (!page) {
-        const back = h("button", { type: "button", class: "btn sm", onclick: () => show(mode) }, "Close");
-        source.replaceChildren(h("div", { class: "viewer-bar" }, h("b", {}, `Page ${evidence.page}`),
+        const back = h("button", { type: "button", class: "btn sm", onclick: () => show(mode) }, tr("Close"));
+        source.replaceChildren(h("div", { class: "viewer-bar" }, h("b", {}, tr`Page ${evidence.page}`),
           h("span", { class: "viewer-quote" }, evidence.quote || ""), back), sourcePage(d, evidence, org));
         frame.hidden = scroll.hidden = true;
         source.hidden = false;
@@ -1754,7 +1760,7 @@ function reviewViewer(d, picker) {
       if (mode !== "pages") show("pages");
       list.querySelectorAll(".payment-region").forEach((node) => node.remove());
       marked = null;
-      draw(`Page ${evidence.page}${evidence.quote ? `: ${evidence.quote}` : ""}`);
+      draw(tr`Page ${evidence.page}${evidence.quote ? `: ${evidence.quote}` : ""}`);
       page.area.scrollIntoView({ block: "nearest" });
       loadPage(page);
       await page.loading;
@@ -1782,12 +1788,12 @@ let openViewer = null;
 function creditNoteQuestion(d, heading, negative, org, answer) {
   if (!heading && !negative) return null;
   return h("div", { class: "notice" },
-    h("p", {}, h("b", {}, "Is this a credit note? "), heading ? `The document says “${heading.quote}”.` : "The total is negative."),
-    heading ? h("p", { class: "muted small" }, "Choose Invoice if the customer wrote this “Gutschrift” to pay the supplier.") : null,
+    h("p", {}, h("b", {}, tr("Is this a credit note? ")), heading ? tr`The document says “${heading.quote}”.` : tr("The total is negative.")),
+    heading ? h("p", { class: "muted small" }, tr("Choose Invoice if the customer wrote this “Gutschrift” to pay the supplier.")) : null,
     h("div", { class: "row" },
-      h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, "Credit note"),
-      h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, "Invoice"),
-      heading ? h("button", { "data-reads": true, type: "button", class: "source-link", onclick: () => paymentSource(d, heading, org) }, `Page ${heading.page}`) : null));
+      h("button", { type: "button", class: "btn sm", onclick: () => answer("refund") }, tr("Credit note")),
+      h("button", { type: "button", class: "btn sm", onclick: () => answer("invoice") }, tr("Invoice")),
+      heading ? h("button", { "data-reads": true, type: "button", class: "source-link", onclick: () => paymentSource(d, heading, org) }, tr`Page ${heading.page}`) : null));
 }
 
 /** What the invoice says about its vendor, as vendorUpdateNotice shows it. `now` has the values of the open form. */
@@ -1825,14 +1831,14 @@ function vendorUpdateFacts(d, data, now, org) {
 function invoiceExports(d) {
   const exports = Object.entries(d.exports || {}).map(([id, e]) => {
     const dest = S.destinations.find((x) => x.id === id);
-    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, e.status), " ", dest ? dest.name || dest.type : "Removed destination", " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, e.note ? h("div", { class: "muted" }, e.note) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, "Missing recommended tags: " + e.warnings.map((g) => g.name).join(", ")) : null);
+    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, STATES[e.status] || e.status), " ", dest ? dest.name || dest.type : tr("Removed destination"), " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, e.note ? h("div", { class: "muted" }, e.note) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, tr`Missing recommended tags: ${e.warnings.map((g) => g.name).join(", ")}`) : null);
   });
-  return exports.length ? field("Exports", h("div", { style: "display:grid;gap:6px" }, exports)) : null;
+  return exports.length ? field(tr("Exports"), h("div", { style: "display:grid;gap:6px" }, exports)) : null;
 }
 
 async function deleteInvoice(d) {
   await api("POST", "/api/documents/delete", { ids: [d.id] });
-  toast("Moved to Recently Deleted");
+  toast(tr("Moved to Recently Deleted"));
   await reload("docs", "state");
   render();
 }
@@ -1848,8 +1854,8 @@ function invoicePane(d) {
   // The server stops reading a scan that nobody looks at.
   openViewer?.leave();
   if (!d) {
-    return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, "Choose an invoice to preview"),
-      only("admin", h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), "Add Integration")))));
+    return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, tr("Choose an invoice to preview")),
+      only("admin", h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), tr("Add Integration"))))));
   }
   const org = currentOrg, key = `${org}:${d.id}`;
   const open = () => { S.ui.editing = d.id; render(); };
@@ -1865,11 +1871,11 @@ function invoicePane(d) {
   const code = h("div", { class: "invoice-code" });
   const draw = (data) => {
     const fields = data?.invoice_details?.fields || {};
-    const missing = [["vendor", d.vendor], ["invoice number", d.invoice_id], ["date", d.date], ["total", String(d.amount ?? "")]].filter(([, value]) => !value).map(([label]) => label);
+    const missing = [["vendor", d.vendor], [tr("invoice number"), d.invoice_id], ["date", d.date], ["total", String(d.amount ?? "")]].filter(([, value]) => !value).map(([label]) => label);
     const period = [fields.service_start, fields.service_end].filter(Boolean).map(fmtDate);
-    const rows = [["Missing", missing.length ? h("span", { class: "badge amber" }, missing.join(", ")) : null],
-      ["Type", TYPE_LABELS[d.type || d.doc_type]], ["Invoice date", d.date && fmtDate(d.date)], ["Due date", fields.due_date && fmtDate(fields.due_date)],
-      ["Service period", [...new Set(period)].join(" – ")], ["Payment", data && !credit ? invoicePayment(data) : null], ["Note", d.note]];
+    const rows = [[tr("Missing"), missing.length ? h("span", { class: "badge amber" }, missing.join(", ")) : null],
+      [tr("Type"), TYPE_LABELS[d.type || d.doc_type]], [tr("Invoice date"), d.date && fmtDate(d.date)], [tr("Due date"), fields.due_date && fmtDate(fields.due_date)],
+      [tr("Service period"), [...new Set(period)].join(" – ")], [tr("Payment"), data && !credit ? invoicePayment(data) : null], [tr("Note"), d.note]];
     facts.replaceChildren(...rows.filter(([, value]) => value).flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)]));
   };
   draw(null);
@@ -1885,26 +1891,26 @@ function invoicePane(d) {
     const saved = d.metadata?.invoice_vendor_details || {};
     const reviewed = d.metadata?.invoice_ocr_reviewed || [];
     vendorUpdate.show(...vendorUpdateFacts(d, data, { value: (name, suggestion) => saved[name] || (reviewed.includes(name) ? "" : suggestion), method }, org));
-  }).catch((error) => facts.append(h("dt", {}, "Payment"), h("dd", {}, `Not available: ${error.message}`)));
-  return h("section", { class: "pane invoice-pane", "aria-label": "Invoice" },
+  }).catch((error) => facts.append(h("dt", {}, tr("Payment")), h("dd", {}, tr`Not available: ${error.message}`)));
+  return h("section", { class: "pane invoice-pane", "aria-label": tr("Invoice") },
     h("div", { class: "invoice-head" }, invoiceAvatar(d),
-      h("div", { class: "invoice-title" }, h("h2", {}, d.vendor || "Unknown Vendor"), h("div", { class: "muted small" }, d.invoice_id || d.metadata?.file_name)),
+      h("div", { class: "invoice-title" }, h("h2", {}, d.vendor || tr("Unknown Vendor")), h("div", { class: "muted small" }, d.invoice_id || d.metadata?.file_name)),
       h("span", { class: "amount-big" }, money(d)),
       h("div", { class: "invoice-actions" },
-        h("a", { class: "icon-btn", title: "Download", "aria-label": "Download", href: `/api/documents/${d.id}/pdf?download=1` }, icon("download", "ico")),
-        only("editor", [h("button", { class: "btn sm danger", onclick: () => deleteInvoice(d).catch(fail) }, "Delete"),
-          S.state?.erpConnection ? h("button", { class: "btn sm", onclick: () => erpPreview([d.id]).catch(fail) }, "ERP preview") : null,
-          h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, "Export")]),
-        h("button", { class: "btn sm primary invoice-edit", onclick: open }, can("editor") ? "Edit" : "All details"))),
+        h("a", { class: "icon-btn", title: tr("Download"), "aria-label": tr("Download"), href: `/api/documents/${d.id}/pdf?download=1` }, icon("download", "ico")),
+        only("editor", [h("button", { class: "btn sm danger", onclick: () => deleteInvoice(d).catch(fail) }, tr("Delete")),
+          S.state?.erpConnection ? h("button", { class: "btn sm", onclick: () => erpPreview([d.id]).catch(fail) }, tr("ERP preview")) : null,
+          h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, tr("Export"))]),
+        h("button", { class: "btn sm primary invoice-edit", onclick: open }, can("editor") ? tr("Edit") : tr("All details")))),
     h("div", { class: "invoice-notices" }, editable(
-      unsavedInvoice(d) ? h("div", { class: "notice" }, h("p", {}, "You changed this invoice, but did not save it."), h("div", { class: "row" },
-        h("button", { class: "btn sm", onclick: open }, "Continue"),
-        h("button", { class: "btn sm", onclick: () => { S.ui.inboxInvoiceDrafts.delete(key); paymentDrafts.delete(key); render(); } }, "Discard changes"))) : null,
+      unsavedInvoice(d) ? h("div", { class: "notice" }, h("p", {}, tr("You changed this invoice, but did not save it.")), h("div", { class: "row" },
+        h("button", { class: "btn sm", onclick: open }, tr("Continue")),
+        h("button", { class: "btn sm", onclick: () => { S.ui.inboxInvoiceDrafts.delete(key); paymentDrafts.delete(key); render(); } }, tr("Discard changes")))) : null,
       typeCheckNote(d, beforeAnswer), sameInvoiceNote(d, beforeAnswer), priceNotice(d), vendorUpdate.element)),
-    h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: "Invoice viewer" }),
+    h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: tr("Invoice viewer") }),
     h("div", { class: "meta" }, facts, code, editable(
-      field("Tags", tagEditor(d)), creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)),
-      h("div", { class: "muted small invoice-origin" }, h("div", {}, `Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : ""),
+      field(tr("Tags"), tagEditor(d)), creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)),
+      h("div", { class: "muted small invoice-origin" }, h("div", {}, tr`Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? tr` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || tr("No subject")}` : ""),
         pdfTextLine(d))));
 }
 
@@ -1915,8 +1921,8 @@ function invoicePayment(data) {
   const saved = data.review?.fields || {};
   const { values, reason } = paymentOffer(data, saved);
   const iban = Object.hasOwn(saved, "iban") ? saved.iban : values.iban?.candidate.value;
-  const account = iban ? [printIban(iban), " ", h("span", { class: `badge ${saved.iban ? "green" : "amber"}` }, saved.iban ? "Confirmed" : "Not confirmed")]
-    : reason ? "The account is not clear yet" : "No bank account";
+  const account = iban ? [printIban(iban), " ", h("span", { class: `badge ${saved.iban ? "green" : "amber"}` }, saved.iban ? tr("Confirmed") : tr("Not confirmed"))]
+    : reason ? tr("The account is not clear yet") : tr("No bank account");
   return h("span", {}, PAYMENT_METHODS[method] ? `${PAYMENT_METHODS[method]} · ` : "", account);
 }
 
@@ -1946,7 +1952,7 @@ function drawInvoiceWindow(onInvoices) {
     if (docs[0]) return showInvoiceWindow(docs[0], true);
     S.ui.editing = null;
     closeInvoiceWindow();
-    toast("This invoice is no longer under All Invoices", true);
+    toast(tr("This invoice is no longer under All Invoices"), true);
   }).catch(fail);
 }
 
@@ -1967,15 +1973,15 @@ function showInvoiceWindow(d, unlisted = false) {
   const close = () => {
     if (!review.retainDraft()) return;
     // The view of the invoice says this too, but another invoice is behind the window now.
-    if (unlisted && unsavedInvoice(d)) toast(`${d.vendor || "Unknown Vendor"} ${d.invoice_id || ""} has changes that are not saved, and the filters hide it now.`, true);
+    if (unlisted && unsavedInvoice(d)) toast(tr`${d.vendor || tr("Unknown Vendor")} ${d.invoice_id || ""} has changes that are not saved, and the filters hide it now.`, true);
     S.ui.editing = null;
     render();
   };
   const pane = docPane(d, { window: true, saved: () => { S.ui.editing = null; },
-    close: h("button", { type: "button", class: "btn sm", onclick: close }, "Close") }, review);
+    close: h("button", { type: "button", class: "btn sm", onclick: close }, tr("Close")) }, review);
   const element = h("div", { class: "invoice-window", onmousedown: (event) => { if (event.target === element) close(); },
     onkeydown: (event) => { if (event.key === "Escape" && !event.defaultPrevented) close(); } },
-    h("div", { class: "invoice-window-box", role: "dialog", "aria-modal": "true", "aria-label": `Details of ${d.vendor || "Unknown Vendor"} ${d.invoice_id || ""}`.trim(), tabindex: -1 }, pane));
+    h("div", { class: "invoice-window-box", role: "dialog", "aria-modal": "true", "aria-label": tr`Details of ${d.vendor || tr("Unknown Vendor")} ${d.invoice_id || ""}`.trim(), tabindex: -1 }, pane));
   old?.remove();
   document.body.append(element);
   $("#root").inert = true;
@@ -1988,12 +1994,12 @@ function docPane(d, extra, review, sourceLabel) {
   // The server stops reading a scan that nobody looks at.
   openViewer?.leave();
   const f = {
-    invoice_id: inp(d.invoice_id, { "aria-label": "Invoice ID" }), date: h("input", { type: "date", value: d.date }),
-    amount: inp(d.amount, { inputmode: "decimal", "aria-label": "Invoice total" }), currency: inp(d.currency || "", { maxlength: 3, placeholder: "EUR", style: "text-transform:uppercase" }),
-    type: sel(d.type || d.doc_type, Object.entries(TYPE_LABELS)), note: h("textarea", { placeholder: "Add a note...", style: "min-height:50px" }, d.note || ""),
+    invoice_id: inp(d.invoice_id, { "aria-label": tr("Invoice ID") }), date: h("input", { type: "date", value: d.date }),
+    amount: inp(d.amount, { inputmode: "decimal", "aria-label": tr("Invoice total") }), currency: inp(d.currency || "", { maxlength: 3, placeholder: tr("EUR"), style: "text-transform:uppercase" }),
+    type: sel(d.type || d.doc_type, Object.entries(TYPE_LABELS)), note: h("textarea", { placeholder: tr("Add a note..."), style: "min-height:50px" }, d.note || ""),
   };
-  const invoiceLabels = { vendor: "Vendor", invoice_id: "Invoice ID", date: "Date", amount: "Invoice total", currency: "Currency" };
-  const vendorLabels = { vendor_address: "Address", vendor_vat_id: "VAT ID", vendor_tax_id: "Tax ID", vendor_email: "Email", vendor_phone: "Phone", vendor_website: "Website" };
+  const invoiceLabels = { vendor: tr("Vendor"), invoice_id: tr("Invoice ID"), date: tr("Date"), amount: tr("Invoice total"), currency: tr("Currency") };
+  const vendorLabels = { vendor_address: tr("Address"), vendor_vat_id: tr("VAT ID"), vendor_tax_id: tr("Tax ID"), vendor_email: tr("Email"), vendor_phone: tr("Phone"), vendor_website: tr("Website") };
   const labels = { ...invoiceLabels, ...vendorLabels };
   const draftKey = `${currentOrg}:${d.id}`;
   const picks = valuePicker();
@@ -2012,7 +2018,7 @@ function docPane(d, extra, review, sourceLabel) {
   const paintSource = (name) => {
     let source = Object.hasOwn(selectedSources, name) ? selectedSources[name] : savedSources[name];
     source = knownSource(name, source, suggested[name], f[name].value);
-    selectedSlots[name].replaceChildren(fieldSource(d, source, labels[name] || (name === "type" ? "Type" : "Note"), sourceOrg));
+    selectedSlots[name].replaceChildren(fieldSource(d, source, labels[name] || (name === "type" ? tr("Type") : tr("Note")), sourceOrg));
   };
   const paintHint = (name) => {
     if (!labels[name]) return;
@@ -2048,7 +2054,7 @@ function docPane(d, extra, review, sourceLabel) {
     paintSource(name);
     if (labels[name] && name !== "currency") {
       picks.add(name, {
-        label: vendorLabels[name] ? `Vendor ${vendorLabels[name].replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase())}` : labels[name],
+        label: vendorLabels[name] ? tr`Vendor ${language === "en" ? vendorLabels[name].replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase()) : vendorLabels[name]}` : labels[name],
         kind: { date: "date", amount: "amount", vendor_email: "email", vendor_phone: "phone", vendor_website: "website" }[name] || "text", input,
         evidence: () => placeOfSource(knownSource(name, Object.hasOwn(selectedSources, name) ? selectedSources[name] : savedSources[name], suggested[name], input.value)),
         mark(evidence) {
@@ -2095,7 +2101,7 @@ function docPane(d, extra, review, sourceLabel) {
     typeQuestion.replaceChildren(...(question ? [question] : []));
     detailEditor.creditNote(f.type.value === "refund");
   };
-  const typeField = field("Type", h("div", {}, f.type, selectedSlots.type));
+  const typeField = field(tr("Type"), h("div", {}, f.type, selectedSlots.type));
   const detailEditor = invoiceDetailEditor(d, controls, retained?.details, retained?.detailSources, () => { retainDraft(); summarize(); showVendorUpdate(); }, typeField, picks);
   let savedAmount = String(d.amount ?? "");
   let saving = false;
@@ -2106,7 +2112,7 @@ function docPane(d, extra, review, sourceLabel) {
   let summarize = () => {};
   const amount = h("span", { class: "amount-big" });
   const vendorUpdate = vendorUpdateNotice(d, async (send) => {
-    if (saving) throw new Error("Wait for the invoice to finish saving.");
+    if (saving) throw new Error(tr("Wait for the invoice to finish saving."));
     // After a conflict, the notice has to show the vendor as it is now.
     try { await send(); } finally { await reload("vendors"); showVendorUpdate(); }
     if (saving || reviewPane.isConnected === false) return;
@@ -2198,10 +2204,10 @@ function docPane(d, extra, review, sourceLabel) {
     };
   };
   const picker = inboxVendorPicker(d, async (assignment) => {
-    if (saving) throw new Error("Wait for the invoice to finish saving.");
+    if (saving) throw new Error(tr("Wait for the invoice to finish saving."));
     await api("PATCH", `/api/documents/${d.id}/vendor`, { previous_vendor_id: d.vendor_id ?? null, ...assignment });
     retainDraft();
-    toast(assignment.action === "clear" ? "Vendor assignment cleared" : "Vendor assigned");
+    toast(assignment.action === "clear" ? tr("Vendor assignment cleared") : tr("Vendor assigned"));
     await reload("docs", "vendors");
     render();
   }, () => {
@@ -2218,7 +2224,7 @@ function docPane(d, extra, review, sourceLabel) {
   };
   review.retainDraft = () => {
     if (saving) {
-      toast("Wait for the invoice to finish saving.", true);
+      toast(tr("Wait for the invoice to finish saving."), true);
       return false;
     }
     retainDraft();
@@ -2226,11 +2232,11 @@ function docPane(d, extra, review, sourceLabel) {
   };
   const saveError = h("p", { class: "notice small", role: "alert", hidden: true });
   const stillSaving = () => {
-    toast("BillCraft is still saving. Try again in a moment.", true);
+    toast(tr("BillCraft is still saving. Try again in a moment."), true);
     return false;
   };
   const holdForAnswer = () => {
-    if (saving) throw new Error("Wait for the invoice to finish saving.");
+    if (saving) throw new Error(tr("Wait for the invoice to finish saving."));
     saving = true;
     // A save can already wait for the payment details, or the page is not drawn again. This form
     // must not undo the answer then.
@@ -2264,10 +2270,10 @@ function docPane(d, extra, review, sourceLabel) {
       if (accepting) {
         // If the invoice stays in the Inbox after all, it must open with the saved values.
         await reload("docs", "vendors");
-        if (!unchanged) toast("The invoice was changed while it was being saved. Check it, then accept it again.", true);
+        if (!unchanged) toast(tr("The invoice was changed while it was being saved. Check it, then accept it again."), true);
         return unchanged;
       }
-      toast("Saved");
+      toast(tr("Saved"));
       await reload("docs", "vendors");
       if (reviewPane.isConnected !== false && JSON.stringify(draft()) === JSON.stringify(patch)) {
         extra?.saved?.();
@@ -2281,9 +2287,9 @@ function docPane(d, extra, review, sourceLabel) {
     }
     finally { saving = false; }
   };
-  const reading = reviewFold(d, "How this was read");
-  const added = h("div", { class: "muted small" }, `Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`,
-    d.email ? ` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || "No subject"}` : "");
+  const reading = reviewFold(d, tr("How this was read"));
+  const added = h("div", { class: "muted small" }, tr`Added via ${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`,
+    d.email ? tr` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || tr("No subject")}` : "");
   const readingNodes = h("div", {});
   const typeCheck = typeCheckNote(d, (type) => {
     const done = holdForAnswer();
@@ -2295,22 +2301,22 @@ function docPane(d, extra, review, sourceLabel) {
   reading.element.children[1].append(added, pdfTextLine(d) ?? "", asked ? "" : typeCheck ?? "", readingNodes);
   const paymentNotices = h("div", {});
   payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, method: { element: detailEditor.parts.payment, value: detailEditor.paymentMethod }, dueDate: detailEditor.dueDate, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts, picks });
-  const tags = reviewFold(d, "Tags", tagEditor(d));
+  const tags = reviewFold(d, tr("Tags"), tagEditor(d));
   const missing = (d.missing_groups || []).map((group) => group.name);
   const tagged = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
-  tags.summary(tagged.join(", ") || "None", missing.length ? `Missing: ${missing.join(", ")}` : null);
+  tags.summary(tagged.join(", ") || tr("None"), missing.length ? tr`Missing: ${missing.join(", ")}` : null);
   const { items, vendor, recipient, other } = detailEditor.parts;
   const folds = {
-    items: reviewFold(d, "Line items and tax", items),
-    vendor: reviewFold(d, "Vendor on the invoice", vendor, picker.evidence),
-    recipient: reviewFold(d, "Bill to", recipient),
-    other: reviewFold(d, "Order, terms and note", other, field("Note", h("div", {}, f.note, selectedSlots.note))),
+    items: reviewFold(d, tr("Line items and tax"), items),
+    vendor: reviewFold(d, tr("Vendor on the invoice"), vendor, picker.evidence),
+    recipient: reviewFold(d, tr("Bill to"), recipient),
+    other: reviewFold(d, tr("Order, terms and note"), other, field(tr("Note"), h("div", {}, f.note, selectedSlots.note))),
   };
   summarize = () => {
     const total = Number(f.amount.value);
     amount.textContent = String(f.amount.value ?? "").trim() && Number.isFinite(total) ? money({ ...d, amount: total, currency: f.currency.value.toUpperCase() || d.currency }) : "";
     const open = (names, part) => names.filter((name) => suggested[name] && !sameValue(name, suggested[name].value, f[name].value)).length + detailEditor.differing(part);
-    const check = (count) => count ? `${count} to check` : null;
+    const check = (count) => count ? tr`${count} to check` : null;
     const texts = detailEditor.summaries();
     folds.items.summary(texts.items, check(open([], "items")));
     folds.vendor.summary(f.vendor_vat_id.value || Object.keys(vendorLabels).map((name) => f[name].value).find(Boolean), check(open(Object.keys(vendorLabels), "vendor")));
@@ -2326,17 +2332,17 @@ function docPane(d, extra, review, sourceLabel) {
   const more = extra?.window ? null : h("button", { type: "button", class: "btn", "aria-haspopup": "true", onclick: () => {
     const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
     const close = popup(more, [
-      item("Download", () => h("a", { href: `/api/documents/${d.id}/pdf?download=1` }).click()),
-      can("editor") ? item("Export…", () => exportDialog([d.id])) : null,
-      S.state?.erpConnection && can("editor") ? item("ERP preview", () => erpPreview([d.id]).catch(fail)) : null,
-      can("editor") ? item("Delete", () => deleteInvoice(d), { class: "mi danger" }) : null,
+      item(tr("Download"), () => h("a", { href: `/api/documents/${d.id}/pdf?download=1` }).click()),
+      can("editor") ? item(tr("Export…"), () => exportDialog([d.id])) : null,
+      S.state?.erpConnection && can("editor") ? item(tr("ERP preview"), () => erpPreview([d.id]).catch(fail)) : null,
+      can("editor") ? item(tr("Delete"), () => deleteInvoice(d), { class: "mi danger" }) : null,
     ]);
-  } }, "More");
+  } }, tr("More"));
   const viewer = openViewer = reviewViewer(d, picks);
   const pane = reviewPane = h("section", { class: "pane review-pane" }, viewer.element,
-    h("section", { class: "review-form", "aria-label": "Invoice details" },
+    h("section", { class: "review-form", "aria-label": tr("Invoice details") },
       h("div", { class: "review-head" },
-        h("div", { class: "review-title" }, h("h2", {}, d.vendor || "Unknown Vendor"),
+        h("div", { class: "review-title" }, h("h2", {}, d.vendor || tr("Unknown Vendor")),
           h("div", { class: "muted small" }, `${sourceLabel ?? providerLabel(d)} · ${fmtTime(d.created_at)}`)),
         amount, extra?.close),
       h("div", { class: "review-scroll" }, editable(
@@ -2349,7 +2355,7 @@ function docPane(d, extra, review, sourceLabel) {
         h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
         extra?.window ? null : [creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)])),
       h("div", { class: "review-bar" }, saveError, h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
-        h("button", { class: extra?.window ? "btn primary" : "btn", onclick: () => save() }, "Save"), extra?.accept])))));
+        h("button", { class: extra?.window ? "btn primary" : "btn", onclick: () => save() }, tr("Save")), extra?.accept])))));
   summarize();
   return pane;
 }
@@ -2382,7 +2388,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   const makeInput = (label, kind, value, oninput) => {
     const attrs = { "aria-label": label, oninput };
     if (kind === "multiline") return h("textarea", { ...attrs, value }, value);
-    if (kind === "method") return sel(value, [["", "Not clear yet"], ...Object.entries(PAYMENT_METHODS)], attrs);
+    if (kind === "method") return sel(value, [["", tr("Not clear yet")], ...Object.entries(PAYMENT_METHODS)], attrs);
     return inp(value, { ...attrs, type: kind === "date" ? "date" : "text",
       inputmode: kind === "decimal" ? "decimal" : undefined });
   };
@@ -2498,12 +2504,12 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       }));
       const grid = h("div", { class: "grid2" }, ...visible().map(([fieldName]) => controls[fieldName]));
       const card = h("fieldset", { class: "invoice-detail-row" }, h("legend", {}, `${rowLabel} ${key}`), rowSource, grid,
-        h("button", { type: "button", class: "btn sm", "aria-label": `Remove ${rowLabel} ${key}`, onclick: () => {
+        h("button", { type: "button", class: "btn sm", "aria-label": tr`Remove ${rowLabel} ${key}`, onclick: () => {
           row.drop();
           if (row.place) removed.push({ place: row.place });
           changed = true;
           rememberDraft();
-        } }, "Remove"));
+        } }, tr("Remove")));
       const row = { inputs, origins, controls, grid, place, untouched, paint, drop() { card.remove?.(); rows.delete(key); } };
       paint();
       rows.set(key, row);
@@ -2593,7 +2599,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       changed = true;
       add();
       rememberDraft();
-    } }, `Add ${rowLabel.toLowerCase()}`);
+    } }, tr`Add ${midSentence(rowLabel)}`);
     const section = h("section", { class: "invoice-detail-group" }, h("h4", {}, title), rowList, suggestions, addButton);
     return {
       offered: () => offered,
@@ -2660,7 +2666,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
             button.disabled = true;
             offered -= 1;
             rememberDraft();
-          } }, `Add ${row[entries[0][0]].e_invoice ? "e-invoice" : entries.every(([key]) => row[key].ocr) ? "OCR" : "printed"} row · ${values.join(" · ")}`);
+          } }, `${row[entries[0][0]].e_invoice ? tr("Add e-invoice row") : entries.every(([key]) => row[key].ocr) ? tr("Add OCR row") : tr("Add printed row")} · ${values.join(" · ")}`);
           suggestions.append(h("div", { class: "invoice-source" }, button, fieldSource(d, candidatePlace(first), firstLabel, sourceOrg)));
         });
       },
@@ -2675,33 +2681,33 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
         Object.entries(inputs).map(([fieldName, input]) => [fieldName, input.value.trim() || null]))),
     };
   };
-  const items = group("items", "Line items", "Line item", [
-    ["description", "Description", "multiline"], ["quantity", "Quantity", "decimal"],
-    ["unit_price", "Unit price", "decimal"], ["amount", "Line amount", "decimal"],
-    ["tax_rate", "Tax rate (%)", "decimal"], ["tax_amount", "Tax amount", "decimal"],
-    ["service_start", "Service from", "date"], ["service_end", "Service through", "date"],
+  const items = group("items", tr("Line items"), tr("Line item"), [
+    ["description", tr("Description"), "multiline"], ["quantity", tr("Quantity"), "decimal"],
+    ["unit_price", tr("Unit price"), "decimal"], ["amount", tr("Line amount"), "decimal"],
+    ["tax_rate", tr("Tax rate (%)"), "decimal"], ["tax_amount", tr("Tax amount"), "decimal"],
+    ["service_start", tr("Service from"), "date"], ["service_end", tr("Service through"), "date"],
   ]);
-  const tax = group("tax_breakdown", "Tax breakdown", "Tax rate", [
-    ["rate", "Rate (%)", "decimal"], ["taxable_amount", "Taxable base", "decimal"], ["tax_amount", "Tax amount", "decimal"],
+  const tax = group("tax_breakdown", tr("Tax breakdown"), tr("Tax rate"), [
+    ["rate", tr("Rate (%)"), "decimal"], ["taxable_amount", tr("Taxable base"), "decimal"], ["tax_amount", tr("Tax amount"), "decimal"],
   ]);
-  const accounts = group("accounts", "Printed payment accounts", "Account", [
-    ["bank_name", "Bank name"], ["payment_method", "Payment method"], ["payee", "Payee"], ["iban", "IBAN"],
-    ["bic", "BIC"], ["reference", "Payment reference"], ["remittance", "Remittance"],
+  const accounts = group("accounts", tr("Printed payment accounts"), tr("Account"), [
+    ["bank_name", tr("Bank name")], ["payment_method", tr("Payment method")], ["payee", tr("Payee")], ["iban", "IBAN"],
+    ["bic", "BIC"], ["reference", tr("Payment reference")], ["remittance", tr("Remittance")],
   ]);
   const groups = [items, tax, accounts];
-  scalar("due_date", "Due date", "date");
-  scalar("payment_terms", "Payment terms");
-  scalar("service_start", "Service from", "date");
-  scalar("service_end", "Service through", "date");
-  scalar("credited_invoice", "Credited invoice number");
-  scalar("payment_method", "How it is paid", "method");
-  scalar("po_number", "Purchase order number");
-  scalar("project", "Project");
-  scalar("recipient_name", "Recipient name");
-  scalar("attention", "Attention");
-  scalar("billing_address", "Billing address", "multiline");
-  scalar("subtotal", "Subtotal", "decimal");
-  scalar("outstanding_balance", "Outstanding balance", "decimal");
+  scalar("due_date", tr("Due date"), "date");
+  scalar("payment_terms", tr("Payment terms"));
+  scalar("service_start", tr("Service from"), "date");
+  scalar("service_end", tr("Service through"), "date");
+  scalar("credited_invoice", tr("Credited invoice number"));
+  scalar("payment_method", tr("How it is paid"), "method");
+  scalar("po_number", tr("Purchase order number"));
+  scalar("project", tr("Project"));
+  scalar("recipient_name", tr("Recipient name"));
+  scalar("attention", tr("Attention"));
+  scalar("billing_address", tr("Billing address"), "multiline");
+  scalar("subtotal", tr("Subtotal"), "decimal");
+  scalar("outstanding_balance", tr("Outstanding balance"), "decimal");
   // The review has one place for each kind of field. A template chooses the fields and their order there.
   const MAIN = ["invoice_details.invoice_number", "invoice_details.issue_date", "invoice_details.due_date", "invoice_details.credited_invoice",
     "invoice_details.service_start", "invoice_details.service_end", "totals.total", "totals.currency"];
@@ -2733,7 +2739,6 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     else delete selected[`fields.${name}`];
   };
   refreshLayout();
-  const plural = (count, one, many) => count ? `${count} ${count === 1 ? one : many}` : null;
   const showByType = () => {
     for (const name of ["credited_invoice", "payment_method"]) scalarControls[scalarPaths[name]].hidden = pointless(name) && !scalarInputs[name].value;
   };
@@ -2748,8 +2753,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       const value = (name) => scalarInputs[name].value.trim();
       const rates = tax.values();
       return {
-        items: [plural(items.values().length, "item", "items"), rates.length === 1 && rates[0].tax_amount ? `${rates[0].tax_amount} tax` : plural(rates.length, "tax rate", "tax rates"),
-          value("outstanding_balance") && `${value("outstanding_balance")} outstanding`].filter(Boolean).join(", "),
+        items: [items.values().length && trn(items.values().length, "{0} item", "{0} items", items.values().length), rates.length === 1 && rates[0].tax_amount ? tr`${rates[0].tax_amount} tax` : rates.length && trn(rates.length, "{0} tax rate", "{0} tax rates", rates.length),
+          value("outstanding_balance") && tr`${value("outstanding_balance")} outstanding`].filter(Boolean).join(", "),
         recipient: value("recipient_name") || value("attention") || value("billing_address"),
         other: [value("po_number"), value("payment_terms"), value("project")].filter(Boolean).join(", "),
       };
@@ -2795,7 +2800,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
         paint();
       }
       if (data.invoice_detail_suggestions?.several_periods) {
-        scalarSources.service_start.suggestions.replaceChildren(h("span", { class: "suggestion" }, "The invoice prints several service periods. Check which one applies, or enter them in the line items."));
+        scalarSources.service_start.suggestions.replaceChildren(h("span", { class: "suggestion" }, tr("The invoice prints several service periods. Check which one applies, or enter them in the line items.")));
       }
       showByType();
       // Meanwhile, the suggestions can come from the PDF text alone.
@@ -2825,13 +2830,13 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
 }
 
 const EXPORT_FAILURES = {
-  invalid_configuration: ["Settings need a change", "Correct them, then export again."],
-  authentication_failed: ["Sign-in failed", "Check the saved credentials, then export again."],
-  rate_limited: ["Too many requests", "Wait a few minutes, then export again."],
-  service_unavailable: ["Service unavailable", "Check that the service is reachable, or export again later."],
-  temporary_failure: ["Temporary failure", "Export again later."],
-  permanent_failure: ["Rejected", "Exporting again without a change will probably fail too."],
-  partial_delivery: ["Possibly delivered", "Check the recipient before you send it again. BillCraft does not send it again automatically."],
+  invalid_configuration: [tr("Settings need a change"), tr("Correct them, then export again.")],
+  authentication_failed: [tr("Sign-in failed"), tr("Check the saved credentials, then export again.")],
+  rate_limited: [tr("Too many requests"), tr("Wait a few minutes, then export again.")],
+  service_unavailable: [tr("Service unavailable"), tr("Check that the service is reachable, or export again later.")],
+  temporary_failure: [tr("Temporary failure"), tr("Export again later.")],
+  permanent_failure: [tr("Rejected"), tr("Exporting again without a change will probably fail too.")],
+  partial_delivery: [tr("Possibly delivered"), tr("Check the recipient before you send it again. BillCraft does not send it again automatically.")],
 };
 
 // What a failed export means and where to fix it. Exporters may not say why they failed.
@@ -2844,26 +2849,26 @@ function exportNextStep(dest, e) {
   let action = null;
   if (dest && can("admin") && ["invalid_configuration", "authentication_failed"].includes(e.code)) {
     const definition = exporterDefinitions().get(dest.exporter_id);
-    const settings = () => h("button", { class: "btn sm", onclick: () => editDestination(dest) }, "Open destination settings");
-    const server = () => h("a", { class: "btn sm", href: "#/settings/server" }, "Open mail server settings");
-    if (!definition) action = h("a", { class: "btn sm", href: pluginSearchPath("exporter", dest.exporter_id) }, "Find exporter");
+    const settings = () => h("button", { class: "btn sm", onclick: () => editDestination(dest) }, tr("Open destination settings"));
+    const server = () => h("a", { class: "btn sm", href: "#/settings/server" }, tr("Open mail server settings"));
+    if (!definition) action = h("a", { class: "btn sm", href: pluginSearchPath("exporter", dest.exporter_id) }, tr("Find exporter"));
     // Email signs in with the server's SMTP account, but the recipient is a destination setting.
     else if (definition.hostCapability?.kind === "mail") action = e.code === "authentication_failed" ? server() : [settings(), server()];
     else action = settings();
   }
   return h("div", {}, line(EXPORT_FAILURES[code]),
     e.existing && code !== "partial_delivery" ? line(EXPORT_FAILURES.partial_delivery) : null,
-    e.existing?.length ? h("div", { style: "overflow-wrap:anywhere" }, e.existing.length === 1 ? "Existing record: " : "Existing records: ", h("span", { class: "mono" }, e.existing.join(", "))) : null,
+    e.existing?.length ? h("div", { style: "overflow-wrap:anywhere" }, `${e.existing.length === 1 ? tr("Existing record") : tr("Existing records")}: `, h("span", { class: "mono" }, e.existing.join(", "))) : null,
     action ? h("div", { class: "row", style: "margin-top:4px" }, action) : null);
 }
 
 function exportDialog(ids, destinationId = null) {
   // A destination by booking month receives whole months, not single invoices.
   const enabled = S.destinations.filter((d) => d.enabled && !d.booking);
-  if (!enabled.length) return needsSettings("Add an export destination first", "#/settings/export");
-  const s = sel(destinationId || "", [["", "All destinations"], ...enabled.map((d) => [d.id, d.name || d.type])]);
-  modal(`Export ${ids.length} ${ids.length === 1 ? "document" : "documents"}`, [field("Send to", s, "Explicit exports send documents again. Current tags and names are used; older exported files stay where they are.")],
-    [{ label: "Export", class: "primary", onclick: () => runInvoiceExport({ ids, destination_id: s.value || null }) }]);
+  if (!enabled.length) return needsSettings(tr("Add an export destination first"), "#/settings/export");
+  const s = sel(destinationId || "", [["", tr("All destinations")], ...enabled.map((d) => [d.id, d.name || d.type])]);
+  modal(trn(ids.length, "Export {0} document", "Export {0} documents", ids.length), [field(tr("Send to"), s, tr("Explicit exports send documents again. Current tags and names are used; older exported files stay where they are."))],
+    [{ label: tr("Export"), class: "primary", onclick: () => runInvoiceExport({ ids, destination_id: s.value || null }) }]);
 }
 
 // Validate without side effects. Confirmation acknowledges this precise report; execution checks again.
@@ -2878,42 +2883,42 @@ async function runInvoiceExport(request, confirmation = null) {
       method: "POST", headers: { "Content-Type": "application/json", "X-Org": currentOrg }, body: JSON.stringify(body),
     });
     if (response.status === 409) { exportReport(await response.json(), request); return; }
-    if (!response.ok) { const r = await response.json(); throw new Error(r.error || "Could not create ZIP"); }
+    if (!response.ok) { const r = await response.json(); throw new Error(r.error || tr("Could not create ZIP")); }
     const skipped = (response.headers.get("X-Billcraft-Skipped") || "").split(",").filter(Boolean);
     const url = URL.createObjectURL(await response.blob());
     h("a", { href: url, download: "invoices.zip" }).click();
-    if (skipped.length) toast(`${skipped.length} ${skipped.length === 1 ? "invoice was" : "invoices were"} left out: the PDF file is missing`, true);
+    if (skipped.length) toast(trn(skipped.length, "{0} invoice was left out: the PDF file is missing", "{0} invoices were left out: the PDF file is missing", skipped.length), true);
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
     return;
   }
   const report = await api("POST", "/api/documents/export", body);
   if (report.validation_required || !report.queued) { exportReport(report, request); return; }
   const unavailable = report.unavailable_destinations || [];
-  toast(["Export started", ...unavailable.map((d) => `${d.name || "Destination without a name"}: ${d.error}`)].join(". "), unavailable.length > 0);
+  toast([tr("Export started"), ...unavailable.map((d) => `${d.name || tr("Destination without a name")}: ${d.error}`)].join(". "), unavailable.length > 0);
   setTimeout(async () => { await reload("docs", "destinations"); render(); }, 2500);
 }
 
 function exportReport(report, request) {
   const blocked = report.blocked || [], warnings = report.warnings || [], partial = report.partial || [];
   const others = report.eligible_without_partial || [];
-  const line = (x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · " + [x.groups.length ? "missing " + x.groups.join(", ") : null, x.reason].filter(Boolean).join(". ")));
+  const line = (x) => h("li", {}, h("b", {}, x.vendor || tr("Unknown Vendor")), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · " + [x.groups.length ? tr`missing ${x.groups.join(", ")}` : null, x.reason].filter(Boolean).join(". ")));
   const actions = [];
   if (report.eligible_ids?.length) actions.push({
-    label: partial.length ? "Send again anyway" : blocked.length ? "Export eligible invoices" : "Export with warnings", class: partial.length ? "danger" : "primary",
+    label: partial.length ? tr("Send again anyway") : blocked.length ? tr("Export eligible invoices") : tr("Export with warnings"), class: partial.length ? "danger" : "primary",
     onclick: () => runInvoiceExport(request, report.validation_token),
   });
   if (partial.length && others.length) actions.push({
-    label: "Export the others", class: "primary", onclick: () => runInvoiceExport({ ...request, skip_partial: true }),
+    label: tr("Export the others"), class: "primary", onclick: () => runInvoiceExport({ ...request, skip_partial: true }),
   });
-  if (blocked.length || warnings.length) actions.push({ label: "Open these invoices", onclick: () => showExportScope([...blocked, ...warnings]) });
-  const destinationName = (id) => { const d = S.destinations.find((x) => x.id === id); return d ? d.name || d.type : "Removed destination"; };
-  modal("Export check", [
-    partial.length ? [h("p", {}, `${partial.length} earlier ${partial.length === 1 ? "delivery" : "deliveries"} may have arrived. Sending again can create a second record at the recipient:`),
-      h("ul", {}, partial.map((x) => h("li", {}, h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_id || fmtDate(x.date),
-        h("span", { class: "muted", style: "overflow-wrap:anywhere" }, " · " + destinationName(x.destination_id) + (x.references?.length ? ` · existing ${x.references.length === 1 ? "record" : "records"} ` + x.references.join(", ") : " · no reference known")))))] : null,
-    blocked.length ? [h("p", {}, `${blocked.length} ${blocked.length === 1 ? "invoice is" : "invoices are"} blocked until this is solved:`), h("ul", {}, blocked.map(line))] : null,
-    warnings.length ? [h("p", {}, "Missing recommended tags (export is allowed):"), h("ul", {}, warnings.map(line))] : null,
-    !report.eligible_ids?.length ? h("p", {}, "No eligible invoices to export.") : h("p", {}, `${report.eligible_ids.length} ${report.eligible_ids.length === 1 ? "invoice" : "invoices"} can be exported. Nothing has been sent yet.`),
+  if (blocked.length || warnings.length) actions.push({ label: tr("Open these invoices"), onclick: () => showExportScope([...blocked, ...warnings]) });
+  const destinationName = (id) => { const d = S.destinations.find((x) => x.id === id); return d ? d.name || d.type : tr("Removed destination"); };
+  modal(tr("Export check"), [
+    partial.length ? [h("p", {}, trn(partial.length, "{0} earlier delivery may have arrived. Sending again can create a second record at the recipient:", "{0} earlier deliveries may have arrived. Sending again can create a second record at the recipient:", partial.length)),
+      h("ul", {}, partial.map((x) => h("li", {}, h("b", {}, x.vendor || tr("Unknown Vendor")), " ", x.invoice_id || fmtDate(x.date),
+        h("span", { class: "muted", style: "overflow-wrap:anywhere" }, ` · ${destinationName(x.destination_id)} · ${x.references?.length ? trn(x.references.length, "existing record {1}", "existing records {1}", x.references.length, x.references.join(", ")) : tr("no reference known")}`))))] : null,
+    blocked.length ? [h("p", {}, trn(blocked.length, "{0} invoice is blocked until this is solved:", "{0} invoices are blocked until this is solved:", blocked.length)), h("ul", {}, blocked.map(line))] : null,
+    warnings.length ? [h("p", {}, tr("Missing recommended tags (export is allowed):")), h("ul", {}, warnings.map(line))] : null,
+    !report.eligible_ids?.length ? h("p", {}, tr("No eligible invoices to export.")) : h("p", {}, trn(report.eligible_ids.length, "{0} invoice can be exported. Nothing has been sent yet.", "{0} invoices can be exported. Nothing has been sent yet.", report.eligible_ids.length)),
   ], actions);
 }
 
@@ -2928,12 +2933,12 @@ function showExportScope(entries) {
 }
 
 // ---------- payment review ----------
-const PAYMENT_FIELDS = { payee: "Payee", iban: "IBAN", bic: "BIC / SWIFT", amount: "Amount to pay", currency: "Payment currency", reference: "Structured reference", remittance: "Remittance text" };
+const PAYMENT_FIELDS = { payee: tr("Payee"), iban: "IBAN", bic: "BIC / SWIFT", amount: tr("Amount to pay"), currency: tr("Payment currency"), reference: tr("Structured reference"), remittance: tr("Remittance text") };
 const paymentDrafts = new Map();
 function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, slots = {}) {
   if (!section) {
-    section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
-    section.append(h("h3", {}, "Payment"), h("p", { class: "muted small" }, "Loading payment evidence…"));
+    section = h("section", { class: "payment-review", "aria-label": tr("Payment details review") });
+    section.append(h("h3", {}, tr("Payment")), h("p", { class: "muted small" }, tr("Loading payment evidence…")));
   }
   const sourceOrg = currentOrg;
   const key = `${sourceOrg}:${d.id}`;
@@ -2968,14 +2973,14 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       if (!Object.keys(draft.changes).length && !draft.busy) {
         draft.revision = data.review.revision; draft.fields = { ...data.review.fields };
       } else {
-        notices.push(h("p", { class: "notice" }, "Another save changed these payment values. Compare the latest saved values below with your retained draft before saving."),
-          h("dl", {}, Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => [h("dt", {}, label), h("dd", {}, data.review.fields[fieldName] ?? "Blank")])),
-          h("button", { class: "btn sm", onclick: () => { draft.revision = data.review.revision; draft.fields = { ...data.review.fields, ...draft.changes }; refreshPanel(); } }, "Keep draft against this revision"));
+        notices.push(h("p", { class: "notice" }, tr("Another save changed these payment values. Compare the latest saved values below with your retained draft before saving.")),
+          h("dl", {}, Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => [h("dt", {}, label), h("dd", {}, data.review.fields[fieldName] ?? tr("Blank"))])),
+          h("button", { class: "btn sm", onclick: () => { draft.revision = data.review.revision; draft.fields = { ...data.review.fields, ...draft.changes }; refreshPanel(); } }, tr("Keep draft against this revision")));
       }
     }
-    const classifications = { ordinary_invoice: "Invoice — no printed slip detected", attached_slip: "Invoice with attached payment slip", standalone_slip: "Standalone payment slip", uncertain: "Document type needs review" };
-    if (data.analysis) readings.push(h("p", {}, classifications[data.analysis.classification] || "Document type needs review"));
-    const statuses = { disabled: "Hosted OCR is off. BillCraft can still read printed details and QR codes locally.", unavailable: "Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally.", plugin_missing: "The plugin for hosted OCR is not installed. The analysis waits until you install it under Settings → Plugins.", setup_needed: "The provider for hosted OCR needs your attention. The analysis waits until its settings and key are complete under Settings → Plugins.", not_analyzed: "This document has not been analyzed for payment details.", queued: "Payment analysis queued. Refresh to check progress.", processing: "Reading payment details. Refresh to check progress.", failed: "Payment analysis failed. Your saved values are preserved." };
+    const classifications = { ordinary_invoice: tr("Invoice — no printed slip detected"), attached_slip: tr("Invoice with attached payment slip"), standalone_slip: tr("Standalone payment slip"), uncertain: tr("Document type needs review") };
+    if (data.analysis) readings.push(h("p", {}, classifications[data.analysis.classification] || tr("Document type needs review")));
+    const statuses = { disabled: tr("Hosted OCR is off. BillCraft can still read printed details and QR codes locally."), unavailable: tr("Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally."), plugin_missing: tr("The plugin for hosted OCR is not installed. The analysis waits until you install it under Settings → Plugins."), setup_needed: tr("The provider for hosted OCR needs your attention. The analysis waits until its settings and key are complete under Settings → Plugins."), not_analyzed: tr("This document has not been analyzed for payment details."), queued: tr("Payment analysis queued. Refresh to check progress."), processing: tr("Reading payment details. Refresh to check progress."), failed: tr("Payment analysis failed. Your saved values are preserved.") };
     if (statuses[data.status]) (["queued", "processing", "failed", "plugin_missing", "setup_needed"].includes(data.status) ? notices : readings).push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) notices.push(h("p", { class: "notice" }, data.error));
     if (data.e_invoice) (data.e_invoice.error || data.e_invoice.matches === false ? notices : readings).push(eInvoiceNote(data.e_invoice));
@@ -2983,20 +2988,20 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     const collected = [];
     for (const evidence of data.invoice_detail_suggestions?.collection_notices || []) {
       collected.push(h("div", { class: "notice" },
-        h("p", {}, "The invoice mentions direct debit or an earlier payment. Choose under Payment how it is paid."),
+        h("p", {}, tr("The invoice mentions direct debit or an earlier payment. Choose under Payment how it is paid.")),
         h("div", { class: "invoice-source" }, h("span", {}, evidence.quote),
           h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
-            `Page ${evidence.page}`))));
+            tr`Page ${evidence.page}`))));
     }
     notices.push(...collected);
-    if (data.source_stale) notices.push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
+    if (data.source_stale) notices.push(h("p", { class: "notice" }, tr("Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them.")));
     const actions = h("div", { class: "row" });
-    const refresh = h("button", { "data-reads": true, class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
+    const refresh = h("button", { "data-reads": true, class: "btn sm", onclick: refreshPanel }, tr("Refresh evidence"));
     actions.append(refresh);
     if (!["queued", "processing", "plugin_missing", "setup_needed"].includes(data.status)) actions.append(h("button", { class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget; button.disabled = true;
       try { await api("POST", `/api/documents/${d.id}/payment/analyze`, {}); refreshPanel(); } catch (error) { fail(error); button.disabled = false; }
-    } }, data.analysis ? "Analyze again" : "Analyze payment details"));
+    } }, data.analysis ? tr("Analyze again") : tr("Analyze payment details")));
     readings.push(actions);
     const inputs = {};
     // Shows the payment details of the Inbox as they are now.
@@ -3029,14 +3034,14 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       return null;
     };
     const paintSource = (fieldName) => {
-      indicators[fieldName].replaceChildren(fieldSource(d, currentSource(fieldName), PAYMENT_FIELDS[fieldName], sourceOrg, "Payment source"));
+      indicators[fieldName].replaceChildren(fieldSource(d, currentSource(fieldName), PAYMENT_FIELDS[fieldName], sourceOrg, tr("Payment source")));
       const selected = currentAdoption(fieldName);
       for (const { marker, instructionId, source } of alternatives[fieldName] || []) {
-        marker.textContent = selected?.instruction_id === instructionId && selected.source === source ? "Selected" : "";
+        marker.textContent = selected?.instruction_id === instructionId && selected.source === source ? tr("Selected") : "";
       }
     };
     const userRows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
-      const input = inp(draft.fields[fieldName] ?? "", { "aria-label": `Your ${label}`, maxlength: 512, oninput: () => {
+      const input = inp(draft.fields[fieldName] ?? "", { "aria-label": tr`Your ${label}`, maxlength: 512, oninput: () => {
         draft.fields[fieldName] = input.value; draft.changes[fieldName] = input.value.trim() ? input.value : null;
         draft.changedAt[fieldName] = ++draft.version;
         delete draft.adoptions[fieldName];
@@ -3065,20 +3070,20 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     };
     const evidenceCell = (fieldName, candidate, source, instruction) => {
       const state = candidate?.state || "absent";
-      const labels = { blank: "Blank", absent: "Not printed", unreadable: "Unreadable", unsupported: "Missing evidence", invalid: "Invalid — check source" };
+      const labels = { blank: tr("Blank"), absent: tr("Not printed"), unreadable: tr("Unreadable"), unsupported: tr("Missing evidence"), invalid: tr("Invalid — check source") };
       const label = source === "qr" ? "QR" : instruction.printed_ocr ? "OCR" : "printed";
       const canAdopt = state === "value" && candidate.value;
       const marker = canAdopt ? h("span", { class: "small payment-selection", "aria-live": "polite" }) : null;
       if (marker) (alternatives[fieldName] ??= []).push({ marker, instructionId: instruction.id, source });
-      return h("td", {}, h("div", {}, state === "value" ? candidate.raw : labels[state] || "Unavailable"),
+      return h("td", {}, h("div", {}, state === "value" ? candidate.raw : labels[state] || tr("Unavailable")),
         state === "invalid" && candidate.raw ? h("div", {}, candidate.raw) : null,
         candidate?.evidence?.quote ? h("div", { class: "muted small payment-quote" }, candidate.evidence.quote) : null,
         candidate?.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () =>
-          paymentSource(d, candidate.evidence, sourceOrg) }, `Page ${candidate.evidence.page}`) : null,
-        canAdopt ? h("button", { type: "button", class: "btn sm", "aria-label": `Use ${label} ${PAYMENT_FIELDS[fieldName]}`,
-          onclick: () => adopt(fieldName, candidate, instruction, source) }, `Use ${label}`) : null, marker);
+          paymentSource(d, candidate.evidence, sourceOrg) }, tr`Page ${candidate.evidence.page}`) : null,
+        canAdopt ? h("button", { type: "button", class: "btn sm", "aria-label": tr`Use ${label} ${PAYMENT_FIELDS[fieldName]}`,
+          onclick: () => adopt(fieldName, candidate, instruction, source) }, tr`Use ${label}`) : null, marker);
     };
-    const qrLabels = { epc: "EPC payment QR", swiss: "Swiss QR-bill", unrelated: "Unrelated QR code", unsupported: "Unsupported payment QR code", invalid: "Invalid payment QR code", unreadable: "Unreadable QR code", notification: "Swiss QR-bill notification only" };
+    const qrLabels = { epc: tr("EPC payment QR"), swiss: tr("Swiss QR-bill"), unrelated: tr("Unrelated QR code"), unsupported: tr("Unsupported payment QR code"), invalid: tr("Invalid payment QR code"), unreadable: tr("Unreadable QR code"), notification: tr("Swiss QR-bill notification only") };
     for (const instruction of data.analysis?.instructions || []) {
       const code = instruction.qr_code;
       if (code) {
@@ -3086,21 +3091,21 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         const page = code.evidence.page;
         evidenceNodes.push(h("div", { class: "row" }, h("span", {}, qrLabels[code.status]),
           h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, code.evidence, sourceOrg, payload) },
-            payload == null ? `Page ${page}` : `Inspect QR · page ${page}`)));
+            payload == null ? tr`Page ${page}` : tr`Inspect QR · page ${page}`)));
         if (!Object.keys(instruction.qr).length) continue;
       }
       const samePage = Object.keys(instruction.printed).length && Object.keys(instruction.qr).length;
       const rows = Object.entries(PAYMENT_FIELDS).map(([fieldName, label]) => {
         const comparison = data.comparisons?.[instruction.id]?.[fieldName] || "unavailable";
-        const status = { agreement: "Same value", conflict: "Different values", printed_only: "Printed evidence only", qr_only: "QR evidence only", unavailable: "No comparable values" }[comparison];
+        const status = { agreement: tr("Same value"), conflict: tr("Different values"), printed_only: tr("Printed evidence only"), qr_only: tr("QR evidence only"), unavailable: tr("No comparable values") }[comparison];
         return h("tr", { class: comparison === "conflict" ? "payment-conflict" : "" }, h("th", { scope: "row" }, label, h("div", { class: "small" }, status)),
           evidenceCell(fieldName, instruction.printed[fieldName], "printed", instruction), evidenceCell(fieldName, instruction.qr[fieldName], "qr", instruction));
       });
-      evidenceNodes.push(h("div", { class: "row" }, h("b", {}, instruction.invoice_text ? `Printed on invoice · page ${instruction.evidence.page}` : `Source page ${instruction.evidence.page}`), h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, "View source")),
+      evidenceNodes.push(h("div", { class: "row" }, h("b", {}, instruction.invoice_text ? tr`Printed on invoice · page ${instruction.evidence.page}` : tr`Source page ${instruction.evidence.page}`), h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, instruction.evidence, sourceOrg) }, tr("View source"))),
         samePage ? h("p", { class: "notice small" }, instruction.invoice_text
-          ? "Unverified same-page comparison. Check that the QR and printed bank details refer to the same payment."
-          : "Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.") : null,
-        h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": "Printed and QR payment comparison" }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Field"), h("th", { scope: "col" }, "Printed"), h("th", { scope: "col" }, "Decoded QR"))), h("tbody", {}, rows))));
+          ? tr("Unverified same-page comparison. Check that the QR and printed bank details refer to the same payment.")
+          : tr("Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.")) : null,
+        h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": tr("Printed and QR payment comparison") }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, tr("Field")), h("th", { scope: "col" }, tr("Printed")), h("th", { scope: "col" }, tr("Decoded QR")))), h("tbody", {}, rows))));
       for (const warning of instruction.warnings || []) evidenceNodes.push(h("p", { class: "notice small" }, warning));
     }
     for (const warning of data.analysis?.warnings || []) readings.push(h("p", { class: "notice small" }, warning));
@@ -3109,15 +3114,15 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
       const candidate = source[kind]?.[fieldName];
       const code = kind === "qr" ? source.qr_code : null;
       const evidence = candidate?.evidence || code?.evidence || source.evidence;
-      evidenceNodes.push(h("p", { class: "muted small" }, `Saved ${kind === "qr" ? "QR" : "printed"} ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}`, candidate?.evidence?.quote ? ` · ${candidate.evidence.quote}` : ""),
-        h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg, code?.payload_base64) }, `Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
+      evidenceNodes.push(h("p", { class: "muted small" }, kind === "qr" ? tr`Saved QR value for ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}` : tr`Saved printed value for ${PAYMENT_FIELDS[fieldName]}: ${candidate?.raw || ""}`, candidate?.evidence?.quote ? ` · ${candidate.evidence.quote}` : ""),
+        h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg, code?.payload_base64) }, tr`Saved ${PAYMENT_FIELDS[fieldName]} evidence · page ${evidence.page}`));
     }
-    if (data.review.source) evidenceNodes.push(h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, "Saved source evidence"));
+    if (data.review.source) evidenceNodes.push(h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(d, data.review.source.evidence, sourceOrg) }, tr("Saved source evidence")));
     Object.keys(inputs).forEach(paintSource);
     const saveStatus = h("p", { class: "muted small", role: "status" });
     const savePayment = async () => {
       if (draft.busy) {
-        toast("BillCraft is still saving the payment details. Try again in a moment.", true);
+        toast(tr("BillCraft is still saving the payment details. Try again in a moment."), true);
         return false;
       }
       if (!Object.keys(draft.changes).length) return true;
@@ -3139,7 +3144,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
           if (!Object.hasOwn(draft.changes, fieldName)) input.value = draft.fields[fieldName] ?? "";
           paintSource(fieldName);
         }
-        saveStatus.textContent = "Payment details saved. Invoice and export status unchanged.";
+        saveStatus.textContent = tr("Payment details saved. Invoice and export status unchanged.");
         saved = true;
       } catch (error) {
         saveStatus.textContent = `${error.message}. Your draft is preserved. If another save changed the review, reopen it to compare before saving again.`;
@@ -3152,7 +3157,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     for (const [fieldName, input] of Object.entries(slots.picks && draft.fields ? inputs : {})) {
       if (fieldName === "currency") continue;
       slots.picks.add(`pay_${fieldName}`, {
-        label: { payee: "Payee", reference: "Payment reference", remittance: "Payment text" }[fieldName] || PAYMENT_FIELDS[fieldName],
+        label: { payee: tr("Payee"), reference: tr("Payment reference"), remittance: tr("Payment text") }[fieldName] || PAYMENT_FIELDS[fieldName],
         kind: { amount: "amount", iban: "iban", bic: "bic" }[fieldName] || "text", positive: true, input,
         // An account that is offered but not confirmed yet is not in the input.
         value: () => input.value || summary?.offered(fieldName)?.candidate.value || "",
@@ -3181,7 +3186,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     section.drawSummary = summary.draw;
     section.replaceChildren(...summary.nodes);
     changed();
-  }).catch((error) => { section.textContent = `Payment details unavailable: ${error.message}`; });
+  }).catch((error) => { section.textContent = tr`Payment details unavailable: ${error.message}`; });
   return section;
 }
 /** What the document says about a payment, as one set of values. Without `reason`, all of them belong together. */
@@ -3240,9 +3245,9 @@ function paymentOffer(data, reviewed) {
     && !sources.some((whole) => sources.every((part) => Object.entries(part).every(([name, value]) => whole[name] && same(name, whole[name].candidate.value, value.candidate.value))));
   // Once the account is decided too, a decided value needs no more questions, but nothing else is offered.
   const names = [...different].filter((name) => !Object.hasOwn(reviewed, name) || !Object.hasOwn(reviewed, "iban")).map((name) => PAYMENT_FIELDS[name]).join(", ");
-  const reason = names ? `The document has different values for ${names}. Choose the right ones under Edit.`
-    : separate ? "The document has more than one set of payment details. Choose the right ones under Edit."
-      : unclear && !Object.hasOwn(reviewed, "iban") ? "Some payment details could not be read reliably. Check them under Edit." : null;
+  const reason = names ? tr`The document has different values for ${names}. Choose the right ones under Edit.`
+    : separate ? tr("The document has more than one set of payment details. Choose the right ones under Edit.")
+      : unclear && !Object.hasOwn(reviewed, "iban") ? tr("Some payment details could not be read reliably. Check them under Edit.") : null;
   const open = Object.fromEntries(Object.entries(values).filter(([name]) => !Object.hasOwn(reviewed, name) && (name !== "currency" || (Object.hasOwn(reviewed, "amount") ? reviewed.amount : values.amount))));
   return { values: different.size || separate ? {} : open, reason, deviations };
 }
@@ -3264,17 +3269,17 @@ function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, us
     const method = slots.method?.value();
     const settled = method === "direct_debit" || method === "paid";
     for (const notice of collected) notice.hidden = Boolean(method);
-    editLabel.replaceChildren(settled ? "Bank details" : "Edit");
+    editLabel.replaceChildren(settled ? tr("Bank details") : tr("Edit"));
     if (settled) {
       code.hidden = true;
       // A printed account can be the customer's own then, so it is not offered here.
       const due = slots.dueDate?.();
       const says = data.invoice_detail_suggestions?.details?.fields?.payment_method;
-      head.replaceChildren(h("h3", {}, "Payment"));
-      body.replaceChildren(h("p", { class: "muted small" }, method === "paid" ? "Nothing is left to pay."
-        : `The vendor collects the amount${due ? `, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`),
+      head.replaceChildren(h("h3", {}, tr("Payment")));
+      body.replaceChildren(h("p", { class: "muted small" }, method === "paid" ? tr("Nothing is left to pay.")
+        : tr`The vendor collects the amount${due ? tr`, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`),
         // The sentence that says so, because a wrong choice would leave the invoice open.
-        ...(says?.value === method && !says.e_invoice ? [h("p", { class: "small" }, `The invoice says: “${says.evidence.quote}”`)] : []));
+        ...(says?.value === method && !says.e_invoice ? [h("p", { class: "small" }, tr`The invoice says: “${says.evidence.quote}”`)] : []));
       slots.picks?.changed();
       return;
     }
@@ -3290,30 +3295,30 @@ function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, us
       account.payee?.value && account.iban?.value && account.iban.value.replace(/\s/g, "") === value("iban")?.replace(/\s/g, ""));
     const payee = value("payee") || (!Object.hasOwn(draft.fields, "payee") && vendorNames.length ? inData?.payee.value : null);
     const ownPayee = payee && vendorNames.includes(companyKey(payee));
-    const rows = [["Payee", ownPayee ? null : payee, "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
-      ["Reference", value("reference"), "reference"], [value("reference") ? "Text" : "Reference", value("remittance"), "remittance"],
-      ["Amount", amount && `${amount} ${value("currency") || ""}`.trim(), "amount"]].filter(([, shown]) => shown);
+    const rows = [[tr("Payee"), ownPayee ? null : payee, "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
+      [tr("Reference"), value("reference"), "reference"], [value("reference") ? tr("Text") : tr("Reference"), value("remittance"), "remittance"],
+      [tr("Amount"), amount && `${amount} ${value("currency") || ""}`.trim(), "amount"]].filter(([, shown]) => shown);
     // Nothing that a person typed is replaced, and nothing is confirmed that is not shown.
     const confirm = !unsaved && !reason && offered.length && value("iban") ? h("button", { type: "button", class: "btn sm", onclick: async (event) => {
       event.currentTarget.disabled = true;
       for (const [name, offer] of Object.entries(values)) adopt(name, offer.candidate, offer.instruction, offer.source);
       // A failed save keeps the draft and says why.
       await savePayment();
-    } }, "Confirm account") : null;
-    const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, !reason && offered.length && value("iban") && !Object.hasOwn(draft.fields, "iban") ? "Save, then confirm the account" : "Not saved yet")
-      : draft.fields.iban ? h("span", { class: "small pay-confirmed" }, "Confirmed") : null);
+    } }, tr("Confirm account")) : null;
+    const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, !reason && offered.length && value("iban") && !Object.hasOwn(draft.fields, "iban") ? tr("Save, then confirm the account") : tr("Not saved yet"))
+      : draft.fields.iban ? h("span", { class: "small pay-confirmed" }, tr("Confirmed")) : null);
     // The button already says what is missing for a code, and the code follows the saved choice.
     const savedMethod = data.invoice_details?.fields?.payment_method;
     code.hidden = Boolean(confirm || (savedMethod && savedMethod !== method));
     const place = Object.values(values).find((offer) => offer.candidate.evidence)?.candidate.evidence;
-    head.replaceChildren(h("h3", {}, "Payment"), ...(state ? [state] : []));
+    head.replaceChildren(h("h3", {}, tr("Payment")), ...(state ? [state] : []));
     body.replaceChildren(...[
       reason ? h("p", { class: "notice small" }, reason) : null,
-      deviations.length ? h("p", { class: "notice small" }, `The document shows something else for ${deviations.map((name) => PAYMENT_FIELDS[name]).join(", ")}. Compare the values under Edit.`) : null,
+      deviations.length ? h("p", { class: "notice small" }, tr`The document shows something else for ${deviations.map((name) => PAYMENT_FIELDS[name]).join(", ")}. Compare the values under Edit.`) : null,
       rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown,
-        name === "payee" && vendorNames.length ? h("div", { class: "pay-other" }, "Not the vendor. Check why before you pay.") : null)])) : null,
-      !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? "The account is left empty." : "No bank account found.") : null,
-      h("div", { class: "pay-foot" }, value("iban") && !amount ? h("span", { class: "muted small" }, "No separate amount to transfer is printed.") : null, place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null),
+        name === "payee" && vendorNames.length ? h("div", { class: "pay-other" }, tr("Not the vendor. Check why before you pay.")) : null)])) : null,
+      !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? tr("The account is left empty.") : tr("No bank account found.")) : null,
+      h("div", { class: "pay-foot" }, value("iban") && !amount ? h("span", { class: "muted small" }, tr("No separate amount to transfer is printed.")) : null, place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": tr`Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, tr`Page ${place.page}`) : null),
     ].filter(Boolean));
     slots.picks?.changed();
   };
@@ -3324,12 +3329,12 @@ function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, us
   slots.notices?.replaceChildren(...noticeNodes);
   slots.reading?.replaceChildren(...readingNodes);
   const warnings = (data.analysis?.warnings || []).length;
-  slots.summary?.(data.e_invoice && !data.e_invoice.error ? "E-invoice data" : data.analysis || !data.invoice_text_pending ? "PDF text" : "Waiting for the PDF text",
-    warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : null);
+  slots.summary?.(data.e_invoice && !data.e_invoice.error ? tr("E-invoice data") : data.analysis || !data.invoice_text_pending ? tr("PDF text") : tr("Waiting for the PDF text"),
+    warnings ? trn(warnings, "{0} warning", "{0} warnings", warnings) : null);
   return { draw, offered, nodes: [view, code, ...(slots.notices ? [] : noticeNodes),
     reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, editLabel,
       h("div", { class: "grid2" }, userRows), saveStatus,
-      evidenceNodes.length ? [h("h4", {}, "What the document says"), ...evidenceNodes] : null,
+      evidenceNodes.length ? [h("h4", {}, tr("What the document says")), ...evidenceNodes] : null,
       ...(slots.reading ? [] : readingNodes), slots.accounts)] };
 }
 
@@ -3343,7 +3348,7 @@ function paymentCode(d) {
   let latest = 0;
   const load = () => api("GET", `/api/documents/${encodeURIComponent(d.id)}/payment-code`);
   const show = (found) => element.replaceChildren(found.problems.length
-    ? h("span", { class: "muted" }, `No QR code to pay: ${found.problems.join(" ")}`)
+    ? h("span", { class: "muted" }, tr`No QR code to pay: ${found.problems.join(" ")}`)
     : h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget;
       const request = ++latest;
@@ -3355,13 +3360,13 @@ function paymentCode(d) {
         if (!current()) return;
         paymentCodes.set(key, now);
         show(now);
-        if (!now.problems.length) modal("QR code to pay", paymentCodeContent(now));
+        if (!now.problems.length) modal(tr("QR code to pay"), paymentCodeContent(now));
       } catch (error) { if (current()) fail(error); } finally { button.disabled = false; }
-    } }, "Show QR code to pay"));
+    } }, tr("Show QR code to pay")));
   const update = async (unsaved) => {
     const request = ++latest;
     if (unsaved) {
-      element.replaceChildren(h("span", { class: "muted" }, "Save the payment details to get a QR code to pay."));
+      element.replaceChildren(h("span", { class: "muted" }, tr("Save the payment details to get a QR code to pay.")));
       return;
     }
     if (paymentCodes.has(key)) show(paymentCodes.get(key));
@@ -3378,13 +3383,13 @@ function paymentCode(d) {
 }
 
 function paymentCodeContent({ image, transfer, status, doubt, notes }) {
-  const rows = [["Payee", transfer.payee], ["IBAN", transfer.iban.replace(/(.{4})(?=.)/g, "$1 ")], ["BIC", transfer.bic],
-    ["Amount", `${transfer.amount} EUR`], ["Reference", transfer.reference], ["Text", transfer.remittance]].filter(([, value]) => value);
-  const known = { unpaid: "The bank data shows no payment yet.", partial: "A part of the invoice is already paid." }[status];
-  return [h("p", {}, "Scan the code with your banking app and compare the values there before you approve the payment. BillCraft never pays by itself."),
-    known ? h("p", {}, known) : h("p", { class: "notice small" }, `BillCraft does not know whether this invoice is already paid. ${ERP_PAYMENT_DOUBT[doubt] || "Check it before you pay."}`),
+  const rows = [[tr("Payee"), transfer.payee], ["IBAN", transfer.iban.replace(/(.{4})(?=.)/g, "$1 ")], ["BIC", transfer.bic],
+    [tr("Amount"), `${transfer.amount} EUR`], [tr("Reference"), transfer.reference], [tr("Text"), transfer.remittance]].filter(([, value]) => value);
+  const known = { unpaid: tr("The bank data shows no payment yet."), partial: tr("A part of the invoice is already paid.") }[status];
+  return [h("p", {}, tr("Scan the code with your banking app and compare the values there before you approve the payment. BillCraft never pays by itself.")),
+    known ? h("p", {}, known) : h("p", { class: "notice small" }, tr`BillCraft does not know whether this invoice is already paid. ${ERP_PAYMENT_DOUBT[doubt] || tr("Check it before you pay.")}`),
     notes.map((note) => h("p", { class: "notice small" }, note)),
-    h("div", { class: "pay-code-view" }, h("img", { src: image, alt: "QR code for the payment with the values next to it" }),
+    h("div", { class: "pay-code-view" }, h("img", { src: image, alt: tr("QR code for the payment with the values next to it") }),
       h("dl", { class: "pay-rows" }, rows.map(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])))];
 }
 
@@ -3407,32 +3412,32 @@ function paymentQrText(payloadBase64) {
 function paymentQrPayload(payloadBase64) {
   const text = paymentQrText(payloadBase64);
   return h("section", { class: "payment-qr-payload" },
-    h("h4", {}, "Decoded QR payload"),
-    text === null ? h("p", { class: "muted small" }, "Text preview unavailable. The original bytes are available in Base64.") :
-      text === "" ? h("p", { class: "muted small" }, "The decoded payload is empty.") :
+    h("h4", {}, tr("Decoded QR payload")),
+    text === null ? h("p", { class: "muted small" }, tr("Text preview unavailable. The original bytes are available in Base64.")) :
+      text === "" ? h("p", { class: "muted small" }, tr("The decoded payload is empty.")) :
         h("pre", { class: "payment-qr-text" }, text),
-    h("h4", {}, "Original bytes (Base64)"),
+    h("h4", {}, tr("Original bytes (Base64)")),
     h("pre", { class: "payment-qr-base64" }, payloadBase64));
 }
 
 /** The image of a page with the place of a value marked on it. */
 function sourcePage(d, evidence, org) {
   const area = h("div", { class: "payment-source" });
-  const status = h("p", { class: "muted small", role: "status" }, evidence.region ? "Highlighted region supports this value." : "Whole-page evidence; no precise region available.");
+  const status = h("p", { class: "muted small", role: "status" }, evidence.region ? tr("Highlighted region supports this value.") : tr("Whole-page evidence; no precise region available."));
   const mark = (region) => {
     const overlay = h("div", { class: "payment-region", style: `left:${region[0] * 100}%;top:${region[1] * 100}%;width:${(region[2] - region[0]) * 100}%;height:${(region[3] - region[1]) * 100}%` });
     area.append(overlay);
     status.className += " marked";
     return overlay;
   };
-  const failed = () => { status.textContent = "Page image unavailable. Open the original PDF."; };
-  const image = h("img", { alt: `Original source page ${evidence.page}`, onerror: failed });
+  const failed = () => { status.textContent = tr("Page image unavailable. Open the original PDF."); };
+  const image = h("img", { alt: tr`Original source page ${evidence.page}`, onerror: failed });
   area.append(image);
   if (evidence.region) mark(evidence.region);
   const path = `/api/documents/${d.id}/payment/pages/${evidence.page}`;
   const options = { credentials: "same-origin", headers: { "X-Org": org } };
   fetch(instancePath(path), options).then(async (response) => {
-    if (!response.ok) throw new Error("Source page unavailable");
+    if (!response.ok) throw new Error(tr("Source page unavailable"));
     const url = URL.createObjectURL(await response.blob());
     image.onload = image.onerror = () => URL.revokeObjectURL(url);
     image.src = url;
@@ -3442,25 +3447,25 @@ function sourcePage(d, evidence, org) {
     const found = await fetch(instancePath(`${path}/place?quote=${encodeURIComponent(evidence.quote)}`), options);
     const { region } = found.ok ? await found.json() : {};
     if (!region) return;
-    status.textContent = "Highlighted region supports this value.";
+    status.textContent = tr("Highlighted region supports this value.");
     mark(region).scrollIntoView?.({ block: "nearest" });
   }).catch(failed);
   return h("div", {}, status, area);
 }
 
-function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null, title = "Payment source") {
+function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null, title = tr("Payment source")) {
   if (payloadBase64 == null && openViewer?.id === d.id && openViewer.org === org && openViewer.ready()) {
     openViewer.show(evidence);
     return;
   }
-  modal(`${title} · page ${evidence.page}`, [
+  modal(tr`${title} · page ${evidence.page}`, [
     payloadBase64 == null ? null : paymentQrPayload(payloadBase64),
     sourcePage(d, evidence, org),
-    h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, "Open original PDF")], [], false, null, { nativeDialog: true });
+    h("a", { href: `/api/documents/${d.id}/pdf#page=${evidence.page}`, target: "_blank", rel: "noopener" }, tr("Open original PDF"))], [], false, null, { nativeDialog: true });
 }
 
 // ---------- tags ----------
-const REQUIREMENTS = [["optional", "Optional"], ["warning", "Required (warn on export)"], ["error", "Required (block export)"]];
+const REQUIREMENTS = [["optional", tr("Optional")], ["warning", tr("Required (warn on export)")], ["error", tr("Required (block export)")]];
 const tagById = (id) => S.tags.tags.find((t) => t.id === id);
 function tagNames(d) {
   const names = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
@@ -3470,7 +3475,7 @@ function missingTagsBadge(d) {
   const missing = d.missing_groups || [];
   if (!missing.length) return null;
   const error = missing.some((g) => g.requirement === "error");
-  return h("span", { class: "badge " + (error ? "red" : "amber"), title: "Missing tag: " + missing.map((g) => g.name).join(", ") }, icon("tag"));
+  return h("span", { class: "badge " + (error ? "red" : "amber"), title: tr`Missing tag: ${missing.map((g) => g.name).join(", ")}` }, icon("tag"));
 }
 async function changeDocTag(d, method, path, body) {
   try {
@@ -3484,7 +3489,7 @@ const resetDocTag = (d, tagId) => changeDocTag(d, "POST", `tags/${tagId}/reset`)
 const resetDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/reset`);
 const clearDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/clear`);
 const LEAVE_EMPTY = "__empty__";
-const resetLink = (title, onclick) => only("editor", h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, "Reset"));
+const resetLink = (title, onclick) => only("editor", h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, tr("Reset")));
 // One choice per group (a group holds at most one tag) plus any number of ungrouped tags. Each
 // assignment shows whether a rule or a person made it; a person's choice can be reset to the
 // rule's, and the rule's result stays visible while a manual choice hides it.
@@ -3500,7 +3505,7 @@ function tagEditor(d) {
     const ruleName = ruleById(info.rule_id)?.name;
     const overridden = info.source === "manual" || info.source === "cleared";
     const value = info.source === "manual" ? info.tag_id : info.source === "cleared" ? LEAVE_EMPTY : "";
-    const select = sel(value, [["", rule ? `${rule} (rule)` : "—"], [LEAVE_EMPTY, "Leave empty"], ...tags.map((t) => [t.id, t.name])], {
+    const select = sel(value, [["", rule ? `${rule} (rule)` : "—"], [LEAVE_EMPTY, tr("Leave empty")], ...tags.map((t) => [t.id, t.name])], {
       onchange: (e) => {
         const v = e.target.value;
         if (v === LEAVE_EMPTY) clearDocGroup(d, g.id);
@@ -3510,12 +3515,12 @@ function tagEditor(d) {
     });
     const m = missing.get(g.id);
     const origin = overridden
-      ? h("span", { class: "small muted", title: rule ? `The rule chose ${rule}` : "No rule chose a tag" },
-        h("span", { class: "badge" }, info.source === "cleared" ? "Left empty" : "Manual"), rule && rule !== tagById(info.tag_id)?.name ? ` · Rule: ${rule} · ` : " · ",
-        resetLink("Use the rule's result again", () => resetDocGroup(d, g.id)))
-      : info.source === "automatic" ? h("span", { class: "badge", style: "justify-self:start", title: ruleName ? `Chosen by the rule ${ruleName}` : "Chosen by a tagging rule" }, ruleName ? `Rule: ${ruleName}` : "Rule") : null;
+      ? h("span", { class: "small muted", title: rule ? tr`The rule chose ${rule}` : tr("No rule chose a tag") },
+        h("span", { class: "badge" }, info.source === "cleared" ? tr("Left empty") : tr("Manual")), rule && rule !== tagById(info.tag_id)?.name ? tr` · Rule: ${rule} · ` : " · ",
+        resetLink(tr("Use the rule's result again"), () => resetDocGroup(d, g.id)))
+      : info.source === "automatic" ? h("span", { class: "badge", style: "justify-self:start", title: ruleName ? tr`Chosen by the rule ${ruleName}` : tr("Chosen by a tagging rule") }, ruleName ? tr`Rule: ${ruleName}` : tr("Rule")) : null;
     return h("div", { style: "display:grid;grid-template-columns:120px minmax(0,1fr) auto;gap:4px 8px;align-items:center" }, h("span", { class: "small" }, g.name), select,
-      m ? h("span", { class: "badge " + (m.requirement === "error" ? "red" : "amber") }, m.requirement === "error" ? "Required before export" : "Recommended") : h("span"),
+      m ? h("span", { class: "badge " + (m.requirement === "error" ? "red" : "amber") }, m.requirement === "error" ? tr("Required before export") : tr("Recommended")) : h("span"),
       origin ? h("span") : null, origin);
   });
   const ungrouped = S.tags.tags.filter((t) => !t.group_id);
@@ -3526,27 +3531,27 @@ function tagEditor(d) {
     if (effective.has(t.id)) {
       const manual = u?.manual, automatic = u?.automatic;
       const ruleName = ruleById(u?.rule_id)?.name;
-      chips.push(h("span", { class: "pill", title: manual ? (automatic ? "Added manually; a rule also chose it" : "Added manually") : ruleName ? `Chosen by the rule ${ruleName}` : "Chosen by a tagging rule" },
-        t.name, " ", h("span", { class: "small" }, manual ? "· manual" : "· rule"), " ",
-        manual && automatic && can("editor") ? [h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "↺"), " "] : null,
-        only("editor", h("a", { href: "#", title: "Remove", onclick: (e) => { e.preventDefault(); removeDocTag(d, t.id); } }, "×"))));
+      chips.push(h("span", { class: "pill", title: manual ? (automatic ? tr("Added manually; a rule also chose it") : tr("Added manually")) : ruleName ? tr`Chosen by the rule ${ruleName}` : tr("Chosen by a tagging rule") },
+        t.name, " ", h("span", { class: "small" }, manual ? tr("· manual") : tr("· rule")), " ",
+        manual && automatic && can("editor") ? [h("a", { href: "#", title: tr("Let the rules decide again"), onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "↺"), " "] : null,
+        only("editor", h("a", { href: "#", title: tr("Remove"), onclick: (e) => { e.preventDefault(); removeDocTag(d, t.id); } }, "×"))));
     } else if (u?.excluded) {
-      chips.push(h("span", { class: "pill", title: "A rule chose this tag; it was removed manually" },
-        h("s", {}, t.name), " ", only("editor", h("a", { href: "#", title: "Let the rules decide again", onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, "Undo"))));
+      chips.push(h("span", { class: "pill", title: tr("A rule chose this tag; it was removed manually") },
+        h("s", {}, t.name), " ", only("editor", h("a", { href: "#", title: tr("Let the rules decide again"), onclick: (e) => { e.preventDefault(); resetDocTag(d, t.id); } }, tr("Undo")))));
     }
   }
   const addable = ungrouped.filter((t) => !effective.has(t.id));
-  if (addable.length) chips.push(sel("", [["", "Add tag…"], ...addable.map((t) => [t.id, t.name])], { style: "width:auto;min-width:140px", onchange: (e) => e.target.value && addDocTag(d, e.target.value) }));
-  if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, "No tags yet. ", only("admin", h("a", { href: "#/settings/tags" }, "Create tags")));
-  const waiting = d.awaiting_text ? h("div", { class: "hint" }, "Tagging rules are waiting for the PDF text; automatic export waits too.") : null;
+  if (addable.length) chips.push(sel("", [["", tr("Add tag…")], ...addable.map((t) => [t.id, t.name])], { style: "width:auto;min-width:140px", onchange: (e) => e.target.value && addDocTag(d, e.target.value) }));
+  if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, trParts`No tags yet. ${only("admin", h("a", { href: "#/settings/tags" }, tr("Create tags")))}`);
+  const waiting = d.awaiting_text ? h("div", { class: "hint" }, tr("Tagging rules are waiting for the PDF text; automatic export waits too.")) : null;
   return h("div", { style: "display:grid;gap:6px" }, rows, ungrouped.length ? h("div", { class: "chips", style: "align-items:center" }, chips) : null, waiting);
 }
 
 // Change the tags of many invoices: preview what changes (including tags replaced within a
 // group), then apply.
 function bulkTagDialog(ids) {
-  if (!S.tags.tags.length) return needsSettings("Create tags first", "#/settings/tags");
-  const ACTIONS = [["add", "Set tag"], ["remove", "Remove tag"], ...(S.tags.groups.length ? [["reset", "Reset group to rules"], ["clear", "Leave group empty"]] : [])];
+  if (!S.tags.tags.length) return needsSettings(tr("Create tags first"), "#/settings/tags");
+  const ACTIONS = [["add", tr("Set tag")], ["remove", tr("Remove tag")], ...(S.tags.groups.length ? [["reset", tr("Reset group to rules")], ["clear", tr("Leave group empty")]] : [])];
   const action = sel("add", ACTIONS);
   const target = sel("", []);
   const hint = h("div", { class: "hint" });
@@ -3556,10 +3561,10 @@ function bulkTagDialog(ids) {
       : S.tags.tags.map((t) => [t.id, t.group_id ? `${S.tags.groups.find((g) => g.id === t.group_id)?.name}: ${t.name}` : t.name]);
     target.replaceChildren(...options.map(([v, l]) => h("option", { value: v }, l)));
     hint.textContent = {
-      add: "Set manually: the tag stays when tagging rules change. A tag from a group replaces the group's current tag.",
-      remove: "A tag chosen by a rule stays removed until it is reset.",
-      reset: "Drops manual choices in the group so the rules' result applies again.",
-      clear: "The group stays empty even when a rule chooses a tag. Required groups are still reported as missing.",
+      add: tr("Set manually: the tag stays when tagging rules change. A tag from a group replaces the group's current tag."),
+      remove: tr("A tag chosen by a rule stays removed until it is reset."),
+      reset: tr("Drops manual choices in the group so the rules' result applies again."),
+      clear: tr("The group stays empty even when a rule chooses a tag. Required groups are still reported as missing."),
     }[action.value];
   };
   action.onchange = fill; fill();
@@ -3567,90 +3572,89 @@ function bulkTagDialog(ids) {
     const key = { add: "add", remove: "remove", reset: "reset_groups", clear: "clear_groups" }[action.value];
     return { ids, [key]: [target.value] };
   };
-  modal(`Tags for ${ids.length} ${ids.length === 1 ? "invoice" : "invoices"}`, [field("Change", action), field("Tag or group", target), hint],
-    [{ label: "Continue", class: "primary", onclick: async () => {
-      if (!target.value) throw new Error("Choose a tag or group");
+  modal(trn(ids.length, "Tags for {0} invoice", "Tags for {0} invoices", ids.length), [field(tr("Change"), action), field(tr("Tag or group"), target), hint],
+    [{ label: tr("Continue"), class: "primary", onclick: async () => {
+      if (!target.value) throw new Error(tr("Choose a tag or group"));
       const request = body();
       const preview = await api("POST", "/api/documents/tags", { ...request, dry_run: true });
-      if (!preview.changed) { toast("Nothing to change"); return; }
+      if (!preview.changed) { toast(tr("Nothing to change")); return; }
       setTimeout(() => bulkTagConfirm(request, preview), 0);
     } }]);
 }
 function bulkTagSummary(r) {
-  const n = (count) => `${count} ${count === 1 ? "invoice" : "invoices"}`;
-  const name = (id) => tagById(id)?.name || "a removed tag";
+  const name = (id) => tagById(id)?.name || tr("a removed tag");
   const lines = [];
   for (const a of r.added || []) {
-    if (a.added) lines.push(`${n(a.added)} get ${name(a.tag_id)}.`);
-    for (const x of a.replaced) lines.push(`Replaces ${name(x.tag_id)} on ${n(x.invoices)}${x.from_rule ? " (chosen by a rule)" : ""}.`);
-    if (a.already) lines.push(`${n(a.already)} already ${a.already === 1 ? "has" : "have"} it (kept as a manual choice).`);
+    if (a.added) lines.push(trn(a.added, "{0} invoice gets {1}.", "{0} invoices get {1}.", a.added, name(a.tag_id)));
+    for (const x of a.replaced) lines.push(x.from_rule ? tr`Replaces ${name(x.tag_id)} on ${invoicesText(x.invoices)} (chosen by a rule).` : tr`Replaces ${name(x.tag_id)} on ${invoicesText(x.invoices)}.`);
+    if (a.already) lines.push(trn(a.already, "{0} invoice already has it (kept as a manual choice).", "{0} invoices already have it (kept as a manual choice).", a.already));
   }
-  for (const x of r.removed || []) lines.push(`${n(x.invoices)} lose ${name(x.tag_id)}.`);
-  lines.push(`${n(r.changed)} of ${r.invoices} change.`);
+  for (const x of r.removed || []) lines.push(trn(x.invoices, "{0} invoice loses {1}.", "{0} invoices lose {1}.", x.invoices, name(x.tag_id)));
+  lines.push(trn(r.changed, "{0} of {1} invoices changes.", "{0} of {1} invoices change.", r.changed, r.invoices));
   return lines;
 }
 function bulkTagConfirm(request, preview) {
-  modal("Change tags?", h("ul", {}, bulkTagSummary(preview).map((l) => h("li", {}, l))),
-    [{ label: "Apply", class: "primary", onclick: async () => {
+  modal(tr("Change tags?"), h("ul", {}, bulkTagSummary(preview).map((l) => h("li", {}, l))),
+    [{ label: tr("Apply"), class: "primary", onclick: async () => {
       const r = await api("POST", "/api/documents/tags", request);
-      toast(`Tags changed on ${r.changed} ${r.changed === 1 ? "invoice" : "invoices"}`);
+      toast(trn(r.changed, "Tags changed on {0} invoice", "Tags changed on {0} invoices", r.changed));
       await reload("docs", "tags"); render();
     } }]);
 }
 
 function nameDialog(title, value, save) {
   const n = inp(value);
-  modal(title, [field("Name", n)], [{ label: "Save", class: "primary", onclick: async () => { await save(n.value); await reload("tags"); render(); } }]);
+  modal(title, [field(tr("Name"), n)], [{ label: tr("Save"), class: "primary", onclick: async () => { await save(n.value); await reload("tags"); render(); } }]);
 }
 function newTagDialog(groupId) {
   const n = inp("");
-  const g = sel(groupId || "", [["", "No group"], ...S.tags.groups.map((x) => [x.id, x.name])]);
-  modal("Add tag", [field("Name", n), field("Group", g, "An invoice has at most one tag from each group. Ungrouped tags can be combined freely. The group can't be changed later.")],
-    [{ label: "Add", class: "primary", onclick: async () => { await api("POST", "/api/tags", { name: n.value, group_id: g.value || null }); await reload("tags"); render(); } }]);
+  const g = sel(groupId || "", [["", tr("No group")], ...S.tags.groups.map((x) => [x.id, x.name])]);
+  modal(tr("Add tag"), [field(tr("Name"), n), field(tr("Group"), g, tr("An invoice has at most one tag from each group. Ungrouped tags can be combined freely. The group can't be changed later."))],
+    [{ label: tr("Add"), class: "primary", onclick: async () => { await api("POST", "/api/tags", { name: n.value, group_id: g.value || null }); await reload("tags"); render(); } }]);
 }
 function newGroupDialog() {
   const n = inp("");
   const r = sel("optional", REQUIREMENTS);
-  modal("Add tag group", [field("Name", n, "For example Cost center or Project."), field("Requirement", r, "Required groups are checked when invoices are exported.")],
-    [{ label: "Add", class: "primary", onclick: async () => { await api("POST", "/api/tag-groups", { name: n.value, requirement: r.value }); await reload("tags"); render(); } }]);
+  modal(tr("Add tag group"), [field(tr("Name"), n, tr("For example Cost center or Project.")), field(tr("Requirement"), r, tr("Required groups are checked when invoices are exported."))],
+    [{ label: tr("Add"), class: "primary", onclick: async () => { await api("POST", "/api/tag-groups", { name: n.value, requirement: r.value }); await reload("tags"); render(); } }]);
 }
 function tagsSettings() {
-  const tagRow = (t) => rowItem(t.name, `${t.invoices} ${t.invoices === 1 ? "invoice" : "invoices"}`,
+  const tagRow = (t) => rowItem(t.name, trn(t.invoices, "{0} invoice", "{0} invoices", t.invoices),
     h("div", { class: "row", style: "flex-wrap:nowrap" },
-      h("button", { class: "btn sm ghost", onclick: () => nameDialog("Rename tag", t.name, (name) => api("PATCH", `/api/tags/${t.id}`, { name })) }, "Rename"),
-      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete tag", t.invoices ? `Delete ${t.name}? It is removed from ${t.invoices} ${t.invoices === 1 ? "invoice" : "invoices"}.` : `Delete ${t.name}?`, "Delete",
-        async () => { const r = await api("DELETE", `/api/tags/${t.id}`); const note = disabledRulesNote(r); if (note) toast(`${t.name} has been deleted${note}`); await reload("tags", "docs", "rules"); render(); }) }, "Delete")));
+      h("button", { class: "btn sm ghost", onclick: () => nameDialog(tr("Rename tag"), t.name, (name) => api("PATCH", `/api/tags/${t.id}`, { name })) }, tr("Rename")),
+      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox(tr("Delete tag"), t.invoices ? trn(t.invoices, "Delete {0}? It is removed from {1} invoice.", "Delete {0}? It is removed from {1} invoices.", t.name, t.invoices) : tr`Delete ${t.name}?`, tr("Delete"),
+        async () => { const r = await api("DELETE", `/api/tags/${t.id}`); const note = disabledRulesNote(r); if (note) toast(tr`${t.name} has been deleted${note}`); await reload("tags", "docs", "rules"); render(); }) }, tr("Delete"))));
   const section = (head, tags, empty) => h("div", { class: "rows", style: "margin-bottom:14px" }, head, tags.length ? tags.map(tagRow) : h("div", { class: "rowi muted small" }, empty));
   const groups = S.tags.groups.map((g) => section(
-    h("div", { class: "rowi", style: "background:var(--muted)" }, icon("tag"), h("div", { class: "t" }, h("div", {}, h("b", {}, g.name)), h("div", { class: "d" }, "Group · one tag per invoice")),
-      sel(g.requirement, REQUIREMENTS, { title: "Requirement", style: "width:auto", onchange: async (e) => { try { await api("PATCH", `/api/tag-groups/${g.id}`, { requirement: e.target.value }); toast("Group updated"); } catch (err) { fail(err); } await reload("tags", "docs"); render(); } }),
-      h("button", { class: "btn sm", onclick: () => newTagDialog(g.id) }, icon("plus"), "Tag"),
-      h("button", { class: "btn sm ghost", onclick: () => nameDialog("Rename group", g.name, (name) => api("PATCH", `/api/tag-groups/${g.id}`, { name })) }, "Rename"),
-      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete group", `Delete the group ${g.name}? Its tags stay on their invoices without a group.`, "Delete",
-        async () => { await api("DELETE", `/api/tag-groups/${g.id}`); await reload("tags", "docs"); render(); }) }, "Delete")),
-    S.tags.tags.filter((t) => t.group_id === g.id), "No tags in this group yet."));
-  const ungrouped = section(h("div", { class: "rowi", style: "background:var(--muted)" }, h("div", { class: "t" }, h("div", {}, h("b", {}, "Ungrouped tags")), h("div", { class: "d" }, "Any number per invoice"))),
-    S.tags.tags.filter((t) => !t.group_id), "No ungrouped tags.");
+    h("div", { class: "rowi", style: "background:var(--muted)" }, icon("tag"), h("div", { class: "t" }, h("div", {}, h("b", {}, g.name)), h("div", { class: "d" }, tr("Group · one tag per invoice"))),
+      sel(g.requirement, REQUIREMENTS, { title: tr("Requirement"), style: "width:auto", onchange: async (e) => { try { await api("PATCH", `/api/tag-groups/${g.id}`, { requirement: e.target.value }); toast(tr("Group updated")); } catch (err) { fail(err); } await reload("tags", "docs"); render(); } }),
+      h("button", { class: "btn sm", onclick: () => newTagDialog(g.id) }, icon("plus"), tr("Tag")),
+      h("button", { class: "btn sm ghost", onclick: () => nameDialog(tr("Rename group"), g.name, (name) => api("PATCH", `/api/tag-groups/${g.id}`, { name })) }, tr("Rename")),
+      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox(tr("Delete group"), tr`Delete the group ${g.name}? Its tags stay on their invoices without a group.`, tr("Delete"),
+        async () => { await api("DELETE", `/api/tag-groups/${g.id}`); await reload("tags", "docs"); render(); }) }, tr("Delete"))),
+    S.tags.tags.filter((t) => t.group_id === g.id), tr("No tags in this group yet.")));
+  const ungrouped = section(h("div", { class: "rowi", style: "background:var(--muted)" }, h("div", { class: "t" }, h("div", {}, h("b", {}, tr("Ungrouped tags"))), h("div", { class: "d" }, tr("Any number per invoice")))),
+    S.tags.tags.filter((t) => !t.group_id), tr("No ungrouped tags."));
   return h("div", { class: "content", style: "max-width:900px" },
-    h("div", { class: "row", style: "margin-bottom:16px;flex-wrap:nowrap" }, h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0" }, "Tags"), h("div", { class: "muted" }, "Classify invoices. Each group allows one tag per invoice; mark a group as required to check it on export.")),
-      h("button", { class: "btn", onclick: newGroupDialog }, icon("plus"), "Add group"), h("button", { class: "btn primary", onclick: () => newTagDialog() }, icon("plus"), "Add tag")),
+    h("div", { class: "row", style: "margin-bottom:16px;flex-wrap:nowrap" }, h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0" }, tr("Tags")), h("div", { class: "muted" }, tr("Classify invoices. Each group allows one tag per invoice; mark a group as required to check it on export."))),
+      h("button", { class: "btn", onclick: newGroupDialog }, icon("plus"), tr("Add group")), h("button", { class: "btn primary", onclick: () => newTagDialog() }, icon("plus"), tr("Add tag"))),
     groups, ungrouped, rulesSection());
 }
 
 // ---------- tagging rules ----------
 const ruleById = (id) => id ? S.rules.find((r) => r.id === id) : undefined;
-const CONDITION_FIELDS = [["vendor", "Vendor is"], ["subject_contains", "Email subject contains"], ["pdf_contains", "PDF text contains"]];
+const CONDITION_FIELDS = [["vendor", tr("Vendor is")], ["subject_contains", tr("Email subject contains")], ["pdf_contains", tr("PDF text contains")]];
 function disabledRulesNote(r) {
   const names = r?.disabled_rules || [];
-  return names.length ? `. Disabled ${names.length === 1 ? "rule" : "rules"}: ${names.join(", ")}` : "";
+  return names.length ? `. ${names.length === 1 ? tr("Disabled rule") : tr("Disabled rules")}: ${names.join(", ")}` : "";
 }
 function conditionText(c) {
-  if (c.field === "vendor") return `vendor is ${S.vendors.find((v) => v.id === c.vendor_id)?.name || "a deleted vendor"}`;
-  return `${c.field === "pdf_contains" ? "PDF text" : "email subject"} contains “${c.text}”`;
+  if (c.field === "vendor") return tr`vendor is ${S.vendors.find((v) => v.id === c.vendor_id)?.name || tr("a deleted vendor")}`;
+  return c.field === "pdf_contains" ? tr`PDF text contains “${c.text}”` : tr`email subject contains “${c.text}”`;
 }
 function ruleSummary(r) {
   const tags = r.tags.map((id) => tagById(id)?.name).filter(Boolean);
-  return `If ${r.conditions.map(conditionText).join(" and ")} → ${tags.length ? tags.join(", ") : "no tags"}`;
+  return tr`If ${listText(r.conditions.map(conditionText))} → ${tags.length ? tags.join(", ") : tr("no tags")}`;
 }
 async function saveRuleOrder(ids) {
   try { await api("POST", "/api/tagging-rules/order", { ids }); } catch (e) { fail(e); }
@@ -3661,42 +3665,42 @@ function rulesSection() {
   const move = (i, by) => { const ids = rules.map((r) => r.id); [ids[i], ids[i + by]] = [ids[i + by], ids[i]]; saveRuleOrder(ids); };
   const rows = rules.map((r, i) => h("div", { class: "rowi" },
     h("span", { class: "muted small", style: "width:22px;text-align:right" }, `${i + 1}.`),
-    h("div", { class: "t" }, h("div", {}, h("b", {}, r.name), r.enabled ? null : [" ", h("span", { class: "badge" }, "Disabled")]), h("div", { class: "d" }, ruleSummary(r))),
+    h("div", { class: "t" }, h("div", {}, h("b", {}, r.name), r.enabled ? null : [" ", h("span", { class: "badge" }, tr("Disabled"))]), h("div", { class: "d" }, ruleSummary(r))),
     h("div", { class: "row", style: "flex-wrap:nowrap" },
-      h("input", { type: "checkbox", role: "switch", checked: r.enabled, title: "Enabled", "aria-label": `Enable rule ${r.name}`, onchange: async (e) => {
-        try { await api("PATCH", `/api/tagging-rules/${r.id}`, { enabled: e.target.checked }); toast(e.target.checked ? "Rule enabled" : "Rule disabled"); } catch (err) { fail(err); }
+      h("input", { type: "checkbox", role: "switch", checked: r.enabled, title: tr("Enabled"), "aria-label": tr`Enable rule ${r.name}`, onchange: async (e) => {
+        try { await api("PATCH", `/api/tagging-rules/${r.id}`, { enabled: e.target.checked }); toast(e.target.checked ? tr("Rule enabled") : tr("Rule disabled")); } catch (err) { fail(err); }
         await reload("rules"); render();
       } }),
-      h("button", { class: "btn sm ghost", title: "Higher priority", disabled: i === 0, onclick: () => move(i, -1) }, "↑"),
-      h("button", { class: "btn sm ghost", title: "Lower priority", disabled: i === rules.length - 1, onclick: () => move(i, 1) }, "↓"),
-      h("button", { class: "btn sm ghost", onclick: () => ruleDialog(r) }, "Edit"),
-      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete rule", `Delete the rule ${r.name}? Invoices keep their tags until they are re-evaluated.`, "Delete",
-        async () => { await api("DELETE", `/api/tagging-rules/${r.id}`); await reload("rules"); render(); }) }, "Delete"))));
+      h("button", { class: "btn sm ghost", title: tr("Higher priority"), disabled: i === 0, onclick: () => move(i, -1) }, "↑"),
+      h("button", { class: "btn sm ghost", title: tr("Lower priority"), disabled: i === rules.length - 1, onclick: () => move(i, 1) }, "↓"),
+      h("button", { class: "btn sm ghost", onclick: () => ruleDialog(r) }, tr("Edit")),
+      h("button", { class: "btn sm ghost danger", onclick: () => confirmBox(tr("Delete rule"), tr`Delete the rule ${r.name}? Invoices keep their tags until they are re-evaluated.`, tr("Delete"),
+        async () => { await api("DELETE", `/api/tagging-rules/${r.id}`); await reload("rules"); render(); }) }, tr("Delete")))));
   return h("div", { style: "margin-top:24px" },
     h("div", { class: "row", style: "margin-bottom:10px;flex-wrap:nowrap" },
-      h("div", { style: "flex:1;min-width:0" }, h("h3", { style: "margin:0" }, "Tagging rules"),
-        h("div", { class: "muted small" }, "Rules tag new invoices automatically. A rule applies when all its conditions hold. Higher rules win a group; manual choices always win. Changing a rule doesn't change existing invoices until you re-evaluate them.")),
-      h("button", { class: "btn", onclick: reevaluateDialog }, "Re-evaluate invoice tags"),
-      h("button", { class: "btn primary", disabled: !S.tags.tags.length, title: S.tags.tags.length ? null : "Create tags first", onclick: () => ruleDialog() }, icon("plus"), "Add rule")),
-    h("div", { class: "rows" }, rows.length ? rows : h("div", { class: "rowi muted small" }, "No tagging rules yet.")));
+      h("div", { style: "flex:1;min-width:0" }, h("h3", { style: "margin:0" }, tr("Tagging rules")),
+        h("div", { class: "muted small" }, tr("Rules tag new invoices automatically. A rule applies when all its conditions hold. Higher rules win a group; manual choices always win. Changing a rule doesn't change existing invoices until you re-evaluate them."))),
+      h("button", { class: "btn", onclick: reevaluateDialog }, tr("Re-evaluate invoice tags")),
+      h("button", { class: "btn primary", disabled: !S.tags.tags.length, title: S.tags.tags.length ? null : tr("Create tags first"), onclick: () => ruleDialog() }, icon("plus"), tr("Add rule"))),
+    h("div", { class: "rows" }, rows.length ? rows : h("div", { class: "rowi muted small" }, tr("No tagging rules yet."))));
 }
 
 // Create or edit a rule: conditions (all must hold) and the tags it assigns, one per group.
 function ruleDialog(rule) {
-  const name = inp(rule?.name || "", { placeholder: "For example Acme hosting" });
-  const enabled = checkbox("Enabled", rule ? rule.enabled : true, null, true);
+  const name = inp(rule?.name || "", { placeholder: tr("For example Acme hosting") });
+  const enabled = checkbox(tr("Enabled"), rule ? rule.enabled : true, null, true);
   const list = h("div", { style: "display:grid;gap:6px" });
   const conditions = [];
   const addCondition = (c = { field: "vendor" }) => {
     const kind = sel(c.field, CONDITION_FIELDS, { style: "width:auto" });
-    const vendor = sel(c.vendor_id || "", [["", "Choose a vendor…"], ...S.vendors.map((v) => [v.id, v.name])]);
-    const text = inp(c.text || "", { placeholder: "Text, case doesn't matter" });
+    const vendor = sel(c.vendor_id || "", [["", tr("Choose a vendor…")], ...S.vendors.map((v) => [v.id, v.name])]);
+    const text = inp(c.text || "", { placeholder: tr("Text, case doesn't matter") });
     const value = h("div", { style: "flex:1;min-width:0" });
     const show = () => value.replaceChildren(kind.value === "vendor" ? vendor : text);
     kind.onchange = show; show();
     const entry = { read: () => kind.value === "vendor" ? { field: "vendor", vendor_id: vendor.value } : { field: kind.value, text: text.value } };
     const row = h("div", { class: "row", style: "flex-wrap:nowrap" }, kind, value,
-      h("button", { class: "btn sm ghost", title: "Remove condition", onclick: () => { conditions.splice(conditions.indexOf(entry), 1); row.remove(); } }, "×"));
+      h("button", { class: "btn sm ghost", title: tr("Remove condition"), onclick: () => { conditions.splice(conditions.indexOf(entry), 1); row.remove(); } }, "×"));
     conditions.push(entry); list.append(row);
   };
   (rule?.conditions?.length ? rule.conditions : [{ field: "vendor" }]).forEach(addCondition);
@@ -3710,20 +3714,20 @@ function ruleDialog(rule) {
   const tagFields = h("div", { style: "display:grid;gap:6px" },
     groupSelects.map(([g, s]) => h("div", { style: "display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;align-items:center" }, h("span", { class: "small" }, g.name), s)),
     boxes.length ? h("div", { class: "chips" }, boxes.map(([t, b]) => h("label", { class: "pill", style: "display:inline-flex;gap:6px;align-items:center;font-weight:normal;font-size:13px;padding:3px 10px;cursor:pointer" }, b, t.name))) : null);
-  modal(rule ? "Edit tagging rule" : "Add tagging rule", [
-    field("Name", name),
-    field("Conditions", [list, h("div", {}, h("button", { class: "btn sm", style: "margin-top:6px", onclick: () => addCondition({ field: "subject_contains" }) }, icon("plus"), "Condition"))],
-      "All conditions must hold. Text is matched ignoring case and spacing; an invoice without an email subject or readable PDF text doesn't match a text condition."),
-    field("Assign tags", tagFields, "At most one tag per group. A higher rule that also matches wins the group."),
+  modal(rule ? tr("Edit tagging rule") : tr("Add tagging rule"), [
+    field(tr("Name"), name),
+    field(tr("Conditions"), [list, h("div", {}, h("button", { class: "btn sm", style: "margin-top:6px", onclick: () => addCondition({ field: "subject_contains" }) }, icon("plus"), tr("Condition")))],
+      tr("All conditions must hold. Text is matched ignoring case and spacing; an invoice without an email subject or readable PDF text doesn't match a text condition.")),
+    field(tr("Assign tags"), tagFields, tr("At most one tag per group. A higher rule that also matches wins the group.")),
     enabled,
-  ], [{ label: rule ? "Save" : "Add", class: "primary", onclick: async () => {
+  ], [{ label: rule ? tr("Save") : tr("Add"), class: "primary", onclick: async () => {
     const body = {
       name: name.value, enabled: enabled.input.checked,
       conditions: conditions.map((c) => c.read()),
       tags: [...groupSelects.map(([, s]) => s.value).filter(Boolean), ...boxes.filter(([, b]) => b.checked).map(([t]) => t.id)],
     };
     if (rule) await api("PATCH", `/api/tagging-rules/${rule.id}`, body); else await api("POST", "/api/tagging-rules", body);
-    toast(rule ? "Rule saved" : "Rule added");
+    toast(rule ? tr("Rule saved") : tr("Rule added"));
     await reload("rules"); render();
   } }], true);
 }
@@ -3731,29 +3735,28 @@ function ruleDialog(rule) {
 // Re-evaluate invoice tags: choose the scope, preview what changes, then apply.
 function reevaluateDialog() {
   const since = h("input", { type: "date" });
-  const undated = checkbox("Include invoices without an invoice date", true);
-  modal("Re-evaluate invoice tags", [
-    h("p", {}, "Runs all current enabled tagging rules again for every invoice in the scope, including invoices that already have tags. Tags chosen by rules that no longer apply are removed; manual choices stay in place. Nothing changes until you apply the preview."),
-    field("Invoices dated from", since, "Inclusive invoice date. Leave empty for all dates. Invoices in Recently Deleted are left out."),
+  const undated = checkbox(tr("Include invoices without an invoice date"), true);
+  modal(tr("Re-evaluate invoice tags"), [
+    h("p", {}, tr("Runs all current enabled tagging rules again for every invoice in the scope, including invoices that already have tags. Tags chosen by rules that no longer apply are removed; manual choices stay in place. Nothing changes until you apply the preview.")),
+    field(tr("Invoices dated from"), since, tr("Inclusive invoice date. Leave empty for all dates. Invoices in Recently Deleted are left out.")),
     undated,
-  ], [{ label: "Preview", class: "primary", onclick: async () => {
+  ], [{ label: tr("Preview"), class: "primary", onclick: async () => {
     const scope = { since: since.value || null, include_undated: undated.input.checked };
     const report = await api("POST", "/api/tagging-rules/reevaluate", { ...scope, dry_run: true });
     setTimeout(() => reevaluatePreview(scope, report), 0);
   } }]);
 }
 function reevaluatePreview(scope, r) {
-  const n = (count, one = "invoice", many = "invoices") => `${count} ${count === 1 ? one : many}`;
-  const tag = (id) => tagById(id)?.name || "a removed tag";
+  const tag = (id) => tagById(id)?.name || tr("a removed tag");
   const rule = (id) => ruleById(id)?.name;
   const by = (id) => rule(id) ? ` (${rule(id)})` : "";
-  const textLabels = { pending: "not read yet", failed: "failed", unavailable: "PDF tools missing", partial: "partly read", empty: "no text", extracted: "read" };
+  const textLabels = { pending: tr("not read yet"), failed: tr("failed"), unavailable: tr("PDF tools missing"), partial: tr("partly read"), empty: tr("no text"), extracted: tr("read") };
   const summary = [
-    `${n(r.invoices)} in scope (${scope.since ? `from ${fmtDate(scope.since)}` : "all dates"}${scope.include_undated ? ", including undated" : ", without undated"}).`,
-    `${n(r.affected)} ${r.affected === 1 ? "changes its" : "change their"} rule results: ${r.automatic.added} added, ${r.automatic.removed} removed, ${r.automatic.replaced} replaced.`,
-    `${n(r.effective_changed)} ${r.effective_changed === 1 ? "changes the tags it shows" : "change the tags they show"}.`,
-    r.overrides_kept ? `${n(r.overrides_kept)} ${r.overrides_kept === 1 ? "keeps" : "keep"} a manual choice that hides a changed rule result.` : null,
-    r.undecided ? `${n(r.undecided)} could not be fully evaluated because the PDF text is ${Object.entries(r.text).map(([k, c]) => `${textLabels[k] || k} (${c})`).join(", ")}; PDF conditions don't match them.` : null,
+    tr`${invoicesText(r.invoices)} in scope (${scope.since ? tr`from ${fmtDate(scope.since)}` : tr("all dates")}, ${scope.include_undated ? tr("including undated") : tr("without undated")}).`,
+    trn(r.affected, "{0} invoice changes its rule results: {1} added, {2} removed, {3} replaced.", "{0} invoices change their rule results: {1} added, {2} removed, {3} replaced.", r.affected, r.automatic.added, r.automatic.removed, r.automatic.replaced),
+    trn(r.effective_changed, "{0} invoice changes the tags it shows.", "{0} invoices change the tags they show.", r.effective_changed),
+    r.overrides_kept ? trn(r.overrides_kept, "{0} invoice keeps a manual choice that hides a changed rule result.", "{0} invoices keep a manual choice that hides a changed rule result.", r.overrides_kept) : null,
+    r.undecided ? tr`${invoicesText(r.undecided)} could not be fully evaluated because the PDF text is ${Object.entries(r.text).map(([k, c]) => `${textLabels[k] || k} (${c})`).join(", ")}; PDF conditions don't match them.` : null,
   ].filter(Boolean);
   const entry = (e) => {
     const changes = [
@@ -3761,17 +3764,17 @@ function reevaluatePreview(scope, r) {
       ...e.automatic.removed.map((x) => `− ${tag(x.tag_id)}`),
       ...e.automatic.replaced.map((x) => `${tag(x.from)} → ${tag(x.to)}${by(x.rule_id)}`),
     ];
-    const kept = e.overrides_kept.map((o) => o.kind === "manual" ? `manual ${tag(o.tag_id)} stays` : o.kind === "cleared" ? "group left empty stays" : `removed ${tag(o.tag_id)} stays removed`);
-    return h("li", {}, h("b", {}, e.vendor || "Unknown Vendor"), " ", e.invoice_id || "", h("span", { class: "muted" }, ` · ${e.date ? fmtDate(e.date) : "no date"}`),
+    const kept = e.overrides_kept.map((o) => o.kind === "manual" ? tr`manual ${tag(o.tag_id)} stays` : o.kind === "cleared" ? tr("group left empty stays") : tr`removed ${tag(o.tag_id)} stays removed`);
+    return h("li", {}, h("b", {}, e.vendor || tr("Unknown Vendor")), " ", e.invoice_id || "", h("span", { class: "muted" }, ` · ${e.date ? fmtDate(e.date) : tr("no date")}`),
       changes.length ? h("div", { class: "small" }, changes.join(" · ")) : null,
-      kept.length ? h("div", { class: "small muted" }, "Manual: " + kept.join(" · ")) : null,
-      e.undecided_rules.length ? h("div", { class: "small muted" }, `PDF text ${textLabels[e.text_status] || e.text_status}: ${e.undecided_rules.map((id) => rule(id) || "a rule").join(", ")} undecided`) : null);
+      kept.length ? h("div", { class: "small muted" }, tr`Manual: ${kept.join(" · ")}`) : null,
+      e.undecided_rules.length ? h("div", { class: "small muted" }, tr`PDF text ${textLabels[e.text_status] || e.text_status}: ${e.undecided_rules.map((id) => rule(id) || tr("a rule")).join(", ")} undecided`) : null);
   };
-  const list = r.listed.length ? [h("ul", { style: "max-height:320px;overflow:auto" }, r.listed.map(entry)), r.unlisted ? h("div", { class: "hint" }, `And ${n(r.unlisted)} more.`) : null] : null;
-  modal("Re-evaluate invoice tags?", [h("ul", {}, summary.map((l) => h("li", {}, l))), list],
-    r.changed ? [{ label: "Apply", class: "primary", onclick: async () => {
+  const list = r.listed.length ? [h("ul", { style: "max-height:320px;overflow:auto" }, r.listed.map(entry)), r.unlisted ? h("div", { class: "hint" }, tr`And ${n(r.unlisted)} more.`) : null] : null;
+  modal(tr("Re-evaluate invoice tags?"), [h("ul", {}, summary.map((l) => h("li", {}, l))), list],
+    r.changed ? [{ label: tr("Apply"), class: "primary", onclick: async () => {
       const done = await api("POST", "/api/tagging-rules/reevaluate", { ...scope, token: r.token });
-      toast(`Tags re-evaluated on ${n(done.changed)}`);
+      toast(tr`Tags re-evaluated on ${n(done.changed)}`);
       await reload("docs", "tags"); render();
     } }] : [], true);
 }
@@ -3781,11 +3784,11 @@ function pageHead(title, sub, ...actions) {
 }
 
 // ---------- inbox ----------
-const INBOX_ALL_SOURCES = { key: "all", label: "All sources" };
-const INBOX_EMAIL_SOURCE = { key: "email", label: "Email" };
-const INBOX_UPLOAD_SOURCE = { key: "manual_upload", label: "Manual upload" };
-const INBOX_UNAVAILABLE_SOURCE = { key: "unavailable_integration", label: "Unavailable integration" };
-const INBOX_OTHER_SOURCE = { key: "other", label: "Other source" };
+const INBOX_ALL_SOURCES = { key: "all", label: tr("All sources") };
+const INBOX_EMAIL_SOURCE = { key: "email", label: tr("Email") };
+const INBOX_UPLOAD_SOURCE = { key: "manual_upload", label: tr("Manual upload") };
+const INBOX_UNAVAILABLE_SOURCE = { key: "unavailable_integration", label: tr("Unavailable integration") };
+const INBOX_OTHER_SOURCE = { key: "other", label: tr("Other source") };
 let inboxView = { org: null, selected: null, reviewing: false, listTop: 0, sourceKey: "all", others: false };
 
 function inboxIntegrationSources(integrations) {
@@ -3839,17 +3842,17 @@ async function acceptInboxInvoice(d, review) {
     // The open form is saved first. A failed save says why and keeps the invoice in the Inbox.
     if (review?.save && !(await review.save())) return;
     if (!review && S.ui.inboxInvoiceDrafts.has(key)) {
-      toast("Open the invoice and save its details before accepting.", true);
+      toast(tr("Open the invoice and save its details before accepting."), true);
       return;
     }
     const payment = paymentDrafts.get(key);
     if (payment?.busy || Object.keys(payment?.changes || {}).length) {
-      toast("Save the payment details before accepting.", true);
+      toast(tr("Save the payment details before accepting."), true);
       return;
     }
     const result = await api("POST", "/api/documents/status", { ids: [d.id], status: "accepted" });
     if (result?.asked?.length) {
-      toast("BillCraft may already have this invoice. Open it and compare the documents first.", true);
+      toast(tr("BillCraft may already have this invoice. Open it and compare the documents first."), true);
       S.ui.inboxInvoiceDrafts.delete(key);
       await reload("docs", "state");
       render();
@@ -3863,7 +3866,7 @@ async function acceptInboxInvoice(d, review) {
   }
   S.ui.inboxInvoiceDrafts.delete(key);
   paymentDrafts.delete(key);
-  toast("Accepted");
+  toast(tr("Accepted"));
   await reload("docs", "state");
   render();
 }
@@ -3879,30 +3882,30 @@ function priceNote(d) {
   const found = d.price_notice;
   if (!found) return null;
   const amount = (value) => money({ amount: value, currency: found.currency });
-  return `${amount(found.total)} is ${found.percent} % higher than the last ${found.count} invoices of this vendor. Usually it is ${amount(found.usual)}, so this is ${amount(found.difference)} more.`;
+  return tr`${amount(found.total)} is ${found.percent} % higher than the last ${found.count} invoices of this vendor. Usually it is ${amount(found.usual)}, so this is ${amount(found.difference)} more.`;
 }
 
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
 function mailCheckNote(d) {
   const check = d.email?.check;
   // Only the Inbox is checked.
-  if (check?.verdict === "waiting") return d.status === "pending" ? h("span", { class: "small muted" }, "Checking if it is an invoice…") : null;
-  if (check?.verdict === "uncertain") return h("span", { class: "small" }, "Not sure if it is an invoice. ", check.reason, check.remembered ? ` ${check.remembered}` : null);
+  if (check?.verdict === "waiting") return d.status === "pending" ? h("span", { class: "small muted" }, tr("Checking if it is an invoice…")) : null;
+  if (check?.verdict === "uncertain") return h("span", { class: "small" }, trParts`Not sure if it is an invoice. ${check.reason}`, check.remembered ? ` ${check.remembered}` : null);
   if (notAnInvoice(d)) return h("span", { class: "small" }, check.reason);
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);
-  const iban = otherIban(vendor, check?.ibans) ? `Shows another IBAN than ${vendorIbans(vendor).length > 1 ? "those" : "the one"} saved for ${vendor.name}.` : null;
+  const iban = otherIban(vendor, check?.ibans) ? vendorIbans(vendor).length > 1 ? tr`Shows another IBAN than those saved for ${vendor.name}.` : tr`Shows another IBAN than the one saved for ${vendor.name}.` : null;
   return iban || check?.remembered ? h("span", { class: "small" }, [check?.remembered, iban].filter(Boolean).join(" ")) : null;
 }
 
 function readMailsAgain(integration) {
   const since = h("input", { type: "date" });
-  modal("Read emails again", [
-    h("p", {}, "The next run reads the emails since this date again, also from before the start date of the integration. PDFs that are already saved are not added twice. PDFs that you deleted for good come back. New invoices from vendors with Auto Accept are accepted and exported as usual."),
-    field("Since", since),
-    h("p", { class: "small muted" }, "Leave it empty to read all emails since the start date."),
-  ], [{ label: "Read again", class: "primary", onclick: async () => {
+  modal(tr("Read emails again"), [
+    h("p", {}, tr("The next run reads the emails since this date again, also from before the start date of the integration. PDFs that are already saved are not added twice. PDFs that you deleted for good come back. New invoices from vendors with Auto Accept are accepted and exported as usual.")),
+    field(tr("Since"), since),
+    h("p", { class: "small muted" }, tr("Leave it empty to read all emails since the start date.")),
+  ], [{ label: tr("Read again"), class: "primary", onclick: async () => {
     await api("POST", `/api/integrations/${integration.id}/read-again`, { since: since.value });
-    toast("The next run reads these emails again");
+    toast(tr("The next run reads these emails again"));
     await reload("integrations");
     render();
   } }]);
@@ -3912,10 +3915,10 @@ function readMailsAgain(integration) {
 function missedMailList() {
   if (!S.missedMails?.length) return null;
   const why = {
-    file: ({ name }) => `BillCraft can't read the attached file “${name}”.`,
-    image: () => "Its image is too small for a scan or belongs to the text.",
-    link: () => "It has a link to an invoice. BillCraft does not open links from emails.",
-    text: () => "The invoice may be in the text of the email.",
+    file: ({ name }) => tr`BillCraft can't read the attached file “${name}”.`,
+    image: () => tr("Its image is too small for a scan or belongs to the text."),
+    link: () => tr("It has a link to an invoice. BillCraft does not open links from emails."),
+    text: () => tr("The invoice may be in the text of the email."),
   };
   const dismiss = async (mail) => {
     await api("POST", `/api/missed-mails/${mail.id}/dismiss`);
@@ -3923,13 +3926,13 @@ function missedMailList() {
     render();
   };
   return h("details", { class: "card missed-mails", open: inboxView.missedOpen, ontoggle: (e) => { inboxView.missedOpen = e.target.open; } },
-    h("summary", {}, `Emails without an invoice file (${S.missedMails.length})`),
-    h("p", { class: "small muted" }, "These emails point to an invoice, but BillCraft found no file that it can read. Open the email in your mail program and add the invoice with Upload scan."),
+    h("summary", {}, tr`Emails without an invoice file (${S.missedMails.length})`),
+    h("p", { class: "small muted" }, tr("These emails point to an invoice, but BillCraft found no file that it can read. Open the email in your mail program and add the invoice with Upload scan.")),
     S.missedMails.map((mail) => h("div", { class: "row" },
       h("div", { class: "missed-mail" },
-        h("div", {}, h("b", {}, mail.from_name || mail.from_address || "Unknown sender"), ` · ${mail.subject || "No subject"}`),
+        h("div", {}, h("b", {}, mail.from_name || mail.from_address || tr("Unknown sender")), ` · ${mail.subject || tr("No subject")}`),
         h("div", { class: "small muted" }, [fmtDate(mail.date), mail.from_name && mail.from_address, why[mail.reason.kind](mail.reason)].filter(Boolean).join(" · "))),
-      only("editor", h("button", { type: "button", class: "btn sm", "aria-label": `Dismiss ${mail.subject || "email"}`, onclick: () => dismiss(mail).catch(fail) }, "Dismiss")))));
+      only("editor", h("button", { type: "button", class: "btn sm", "aria-label": tr`Dismiss ${mail.subject || "email"}`, onclick: () => dismiss(mail).catch(fail) }, tr("Dismiss"))))));
 }
 
 function inboxPage() {
@@ -3982,7 +3985,7 @@ function inboxPage() {
     try {
       const result = await api("POST", "/api/documents/upload?mode=scan", upload);
       if (currentOrg !== org) return;
-      toast(result.duplicate ? "This scan was already uploaded." : "Scan uploaded.");
+      toast(result.duplicate ? tr("This scan was already uploaded.") : tr("Scan uploaded."));
       await reload("docs", "vendors", "state");
       if (currentOrg !== org) return;
       if (!result.duplicate && inboxView.org === org) inboxView.uploadedId = result.id;
@@ -4007,11 +4010,11 @@ function inboxPage() {
       $(".inbox-source-filter")?.focus({ preventScroll: true });
     },
   });
-  const heading = pageHead("Inbox", null,
-    h("label", { class: "inbox-source-control" }, h("span", {}, "Source"), sourceFilter),
-    only("editor", h("button", { class: "btn", onclick: () => scanInput.click() }, "Upload scan")),
-    showUploaded ? h("button", { class: "btn", onclick: () => openInvoice(uploaded, sources.get(uploaded.id).key) }, "Review uploaded scan") : null,
-    only("editor", h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast("Connect an email integration first", true); return; } startRun("force", ids); } }, "Run email integrations")));
+  const heading = pageHead(tr("Inbox"), null,
+    h("label", { class: "inbox-source-control" }, h("span", {}, tr("Source")), sourceFilter),
+    only("editor", h("button", { class: "btn", onclick: () => scanInput.click() }, tr("Upload scan"))),
+    showUploaded ? h("button", { class: "btn", onclick: () => openInvoice(uploaded, sources.get(uploaded.id).key) }, tr("Review uploaded scan")) : null,
+    only("editor", h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast(tr("Connect an email integration first"), true); return; } startRun("force", ids); } }, tr("Run email integrations"))));
   $("h1", heading).tabIndex = -1;
   main.append(heading);
   const body = h("div", { class: "page-body inbox-body" });
@@ -4020,8 +4023,8 @@ function inboxPage() {
   if (missed) body.append(missed);
   if (!pending.length) {
     const hasEmail = S.integrations.some((i) => i.kind === "email");
-    body.append(h("div", { class: "card empty" }, h("h3", {}, "Inbox is empty"), h("div", {}, hasEmail ? "Run your email integrations to check for new documents." : "Connect an email integration to collect documents from your inbox."),
-      hasEmail || !can("admin") ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, "Add email integration"))));
+    body.append(h("div", { class: "card empty" }, h("h3", {}, tr("Inbox is empty")), h("div", {}, hasEmail ? tr("Run your email integrations to check for new documents.") : tr("Connect an email integration to collect documents from your inbox.")),
+      hasEmail || !can("admin") ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, tr("Add email integration")))));
     return main;
   }
   if (others.length || inboxView.others) {
@@ -4031,17 +4034,17 @@ function inboxPage() {
       render();
       $(".inbox-views .on")?.focus({ preventScroll: true });
     } }, `${label} (${count})`);
-    body.append(h("div", { class: "seg inbox-views", role: "group", "aria-label": "Inbox view" },
-      view(false, "To review", fromSource.length - others.length), view(true, "Probably not an invoice", others.length)));
+    body.append(h("div", { class: "seg inbox-views", role: "group", "aria-label": tr("Inbox view") },
+      view(false, tr("To review"), fromSource.length - others.length), view(true, tr("Probably not an invoice"), others.length)));
   }
   if (!visible.length) {
-    body.append(h("div", { class: "card empty" }, h("h3", {}, inboxView.others ? "No PDFs here" : others.length ? "No invoices to review" : "No invoices from this source")));
+    body.append(h("div", { class: "card empty" }, h("h3", {}, inboxView.others ? tr("No PDFs here") : others.length ? tr("No invoices to review") : tr("No invoices from this source"))));
     return main;
   }
   const groups = Object.create(null);
   for (const d of visible) (groups[d.vendor_id || "unassigned"] ||= []).push(d);
   const split = h("div", { class: "inbox-split" });
-  const left = h("section", { class: "inbox-list", "aria-label": "Pending invoices", tabindex: 0, "data-org": currentOrg,
+  const left = h("section", { class: "inbox-list", "aria-label": tr("Pending invoices"), tabindex: 0, "data-org": currentOrg,
     onscroll: () => {
       if (left.clientHeight && left.dataset.org === inboxView.org) inboxView.listTop = left.scrollTop;
     } });
@@ -4057,15 +4060,15 @@ function inboxPage() {
     if (selected === d && selectedReview.retainDraft?.() === false) return;
     const { remembered } = await api("POST", `/api/documents/${d.id}/is-invoice`) || {};
     const vendor = S.vendors.find((v) => v.id === d.vendor_id);
-    toast([notAnInvoice(d) ? "Moved to the invoices to review." : "Saved as an invoice.",
-      remembered && vendor ? `BillCraft remembers this for ${vendor.name}.` : null].filter(Boolean).join(" "));
+    toast([notAnInvoice(d) ? tr("Moved to the invoices to review.") : tr("Saved as an invoice."),
+      remembered && vendor ? tr`BillCraft remembers this for ${vendor.name}.` : null].filter(Boolean).join(" "));
     await reload("docs", "state", "vendors");
     render();
   };
   split.append(left); body.append(split);
   for (const [vid, docs] of Object.entries(groups)) {
     const vendor = S.vendors.find((v) => v.id === vid);
-    const name = vendor?.name || "Unassigned";
+    const name = vendor?.name || tr("Unassigned");
     const hasEmail = docs.some((d) => sources.get(d.id).key === INBOX_EMAIL_SOURCE.key);
     const setMode = (mode, label) => {
       const autoAccept = mode === "auto_accepted";
@@ -4073,35 +4076,27 @@ function inboxPage() {
       const apply = async () => {
         if (currentOrg !== org) return;
         const result = await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: mode });
-        const waiting = !result?.waiting ? "" : result.waiting === 1
-          ? ". 1 PDF stays in the Inbox, because it is not clear that it is an invoice"
-          : `. ${result.waiting} PDFs stay in the Inbox, because it is not clear that they are invoices`;
-        const held = !result?.other_iban ? "" : result.other_iban === 1
-          ? ". 1 invoice stays in the Inbox, because its IBAN is not saved for the vendor"
-          : `. ${result.other_iban} invoices stay in the Inbox, because their IBAN is not saved for the vendor`;
-        const twice = !result?.same_invoice ? "" : result.same_invoice === 1
-          ? ". 1 invoice stays in the Inbox, because it may have arrived twice"
-          : `. ${result.same_invoice} invoices stay in the Inbox, because they may have arrived twice`;
-        const dear = !result?.higher_price ? "" : result.higher_price === 1
-          ? ". 1 invoice stays in the Inbox, because it is much higher than usual"
-          : `. ${result.higher_price} invoices stay in the Inbox, because they are much higher than usual`;
-        toast(autoAccept ? `${name}: invoices are accepted automatically from now on${waiting}${held}${twice}${dear}` : `${name} will be ignored`);
+        const waiting = !result?.waiting ? "" : trn(result.waiting, ". 1 PDF stays in the Inbox, because it is not clear that it is an invoice", ". {0} PDFs stay in the Inbox, because it is not clear that they are invoices", result.waiting);
+        const held = !result?.other_iban ? "" : trn(result.other_iban, ". 1 invoice stays in the Inbox, because its IBAN is not saved for the vendor", ". {0} invoices stay in the Inbox, because their IBAN is not saved for the vendor", result.other_iban);
+        const twice = !result?.same_invoice ? "" : trn(result.same_invoice, ". 1 invoice stays in the Inbox, because it may have arrived twice", ". {0} invoices stay in the Inbox, because they may have arrived twice", result.same_invoice);
+        const dear = !result?.higher_price ? "" : trn(result.higher_price, ". 1 invoice stays in the Inbox, because it is much higher than usual", ". {0} invoices stay in the Inbox, because they are much higher than usual", result.higher_price);
+        toast(autoAccept ? tr`${name}: invoices are accepted automatically from now on${waiting}${held}${twice}${dear}` : tr`${name} will be ignored`);
         await reload("docs", "vendors", "state");
         render();
       };
       const hidden = pending.some((d) => d.vendor_id === vendor.id && !visible.includes(d));
       if (inboxView.sourceKey === "all" && !hidden) return apply();
       const scope = autoAccept
-        ? `This will accept all pending invoices for ${name}, including those not shown here. PDFs from emails that BillCraft is not sure about stay in the Inbox, and so do invoices with another IBAN than the saved one. Future email invoices from ${name} will be accepted automatically.`
-        : `This will ignore all pending documents for ${name}, including those not shown here. Future emails from ${name} will be ignored.`;
-      confirmBox(label, scope + (autoAccept ? " Accepted invoices are queued for automatic export where configured." : ""), label, apply);
+        ? tr`This will accept all pending invoices for ${name}, including those not shown here. PDFs from emails that BillCraft is not sure about stay in the Inbox, and so do invoices with another IBAN than the saved one. Future email invoices from ${name} will be accepted automatically.`
+        : tr`This will ignore all pending documents for ${name}, including those not shown here. Future emails from ${name} will be ignored.`;
+      confirmBox(label, scope + (autoAccept ? ` ${tr("Accepted invoices are queued for automatic export where configured.")}` : ""), label, apply);
     };
     const block = h("div", { class: "vendor-block" });
-    const vendorActions = vendor && hasEmail && can("editor") ? h("button", { type: "button", class: "icon-btn vendor-menu", title: `Rules for ${name}`, "aria-label": `Rules for ${name}`, "aria-haspopup": "true", onclick: (e) => {
+    const vendorActions = vendor && hasEmail && can("editor") ? h("button", { type: "button", class: "icon-btn vendor-menu", title: tr`Rules for ${name}`, "aria-label": tr`Rules for ${name}`, "aria-haspopup": "true", onclick: (e) => {
       e.stopPropagation();
       const item = (label, mode, danger) => h("button", { type: "button", class: "mi" + (danger ? " danger" : ""), onclick: () => { close(); return setMode(mode, label); } }, label);
       const close = popup(e.currentTarget, [h("div", { class: "mh" }, name),
-        inboxView.others ? null : item("Enable Auto Accept", "auto_accepted"), item("Always Ignore", "ignored", true)]);
+        inboxView.others ? null : item(tr("Enable Auto Accept"), "auto_accepted"), item(tr("Always Ignore"), "ignored", true)]);
     } }, "⋯") : null;
     for (const d of docs) {
       const on = selected === d;
@@ -4109,32 +4104,32 @@ function inboxPage() {
       const number = d.invoice_id || d.metadata?.file_name;
       block.append(h("div", { class: "row inbox-row" + (on ? " selected" : ""), onclick: open },
         h("button", { type: "button", class: "inbox-open", "aria-current": on ? "true" : null, onclick: (e) => { e.stopPropagation(); open(); } },
-          h("span", { class: "inbox-line" }, h("b", {}, vendor?.name || d.vendor || d.email?.from_name || "Unknown vendor"), h("span", { class: "inbox-amount" }, money(d))),
+          h("span", { class: "inbox-line" }, h("b", {}, vendor?.name || d.vendor || d.email?.from_name || tr("Unknown vendor")), h("span", { class: "inbox-amount" }, money(d))),
           vendor || !d.email?.subject ? null : h("span", { class: "small" }, d.email.subject),
           h("span", { class: "small muted" }, [number, fmtDate(d.date), sources.get(d.id).label, !vendor && d.email?.from_address].filter(Boolean).join(" · ")),
-          sameInvoiceIds(d).length ? h("span", { class: "small" }, "May be the same invoice as another document.") : null,
+          sameInvoiceIds(d).length ? h("span", { class: "small" }, tr("May be the same invoice as another document.")) : null,
           priceNote(d) ? h("span", { class: "small" }, priceNote(d)) : null,
           mailCheckNote(d)),
         d === docs[0] ? vendorActions : null,
         // An open invoice has these buttons in its form.
-        reviewing || !can("editor") ? null : [inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, "It is an invoice") : null,
-          h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, "Ignore"),
-          inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null); } }, "Accept")]));
+        reviewing || !can("editor") ? null : [inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, tr("It is an invoice")) : null,
+          h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, tr("Ignore")),
+          inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null); } }, tr("Accept"))]));
     }
     left.append(block);
   }
   if (reviewing) {
-    const close = h("button", { type: "button", class: "btn sm inbox-back", "aria-label": "Back to Inbox", onclick: () => {
+    const close = h("button", { type: "button", class: "btn sm inbox-back", "aria-label": tr("Back to Inbox"), onclick: () => {
       if (!selectedReview.retainDraft()) return;
       inboxView.reviewing = false;
       render();
-    } }, "Close");
+    } }, tr("Close"));
     const pane = docPane(selected, {
       close,
-      before: [h("button", { class: "btn", onclick: () => ignore(selected) }, "Ignore"),
-        inboxView.others ? h("button", { class: "btn", onclick: () => isInvoice(selected) }, "It is an invoice") : null],
-      confirm: selected.email?.check?.verdict === "uncertain" ? h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, "It is an invoice") : null,
-      accept: h("button", { class: "btn primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, "Accept"),
+      before: [h("button", { class: "btn", onclick: () => ignore(selected) }, tr("Ignore")),
+        inboxView.others ? h("button", { class: "btn", onclick: () => isInvoice(selected) }, tr("It is an invoice")) : null],
+      confirm: selected.email?.check?.verdict === "uncertain" ? h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, tr("It is an invoice")) : null,
+      accept: h("button", { class: "btn primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, tr("Accept")),
     }, selectedReview, sources.get(selected.id).label);
     pane.setAttribute("aria-label", "Invoice review");
     split.append(h("section", { class: "inbox-review", "data-invoice": selected.id, "data-org": currentOrg }, pane));
@@ -4147,40 +4142,40 @@ async function startRun(mode, only) {
   S.ui.vncHidden = false;
   try {
     await api("POST", "/api/run", { mode, only: only || null });
-    toast(mode === "ready" ? "Collecting from integrations that are ready" : "Collecting started");
+    toast(mode === "ready" ? tr("Collecting from integrations that are ready") : tr("Collecting started"));
     await reload("state", "run");
     if (!(only && only.length === 1 && parts()[0] === "integration")) location.hash = "#/collect";
     render();
   } catch (e) { fail(e); }
 }
 const STATUS_TEXT = {
-  sign_in: ["amber pulse", "Waiting for you to sign in"], checking: ["green pulse", "Checking sign-in"], collecting: ["green pulse", "Collecting invoices"],
-  options: ["green pulse", "Loading choices"], choosing: ["amber pulse", "Waiting for you to choose"],
-  queued: ["", "Up next"], done: ["green", "Done"], failed: ["red", "Failed"], stopped: ["", "Stopped"], skipped: ["", "Skipped"],
+  sign_in: ["amber pulse", tr("Waiting for you to sign in")], checking: ["green pulse", tr("Checking sign-in")], collecting: ["green pulse", tr("Collecting invoices")],
+  options: ["green pulse", tr("Loading choices")], choosing: ["amber pulse", tr("Waiting for you to choose")],
+  queued: ["", tr("Up next")], done: ["green", tr("Done")], failed: ["red", tr("Failed")], stopped: ["", tr("Stopped")], skipped: ["", tr("Skipped")],
 };
 function itemText(it) {
-  if (it.status === "choosing" && it.prompt) return `Waiting for you to choose a value for ${it.prompt.title}`;
-  if (it.status === "collecting") return it.found ? `${it.found} ${it.found === 1 ? "invoice" : "invoices"} found` : "Collecting invoices";
+  if (it.status === "choosing" && it.prompt) return tr`Waiting for you to choose a value for ${it.prompt.title}`;
+  if (it.status === "collecting") return it.found ? trn(it.found, "{0} invoice found", "{0} invoices found", it.found) : tr("Collecting invoices");
   if (it.status === "done" && it.reason) return it.reason;
-  if (it.status === "done") return it.new ? `${it.new} new ${it.new === 1 ? "invoice" : "invoices"}` : "No new invoices";
-  if (it.status === "failed") return it.reason ? "Failed: " + it.reason : "Failed";
-  if (it.status === "skipped") return it.reason || "Skipped";
+  if (it.status === "done") return it.new ? trn(it.new, "{0} new invoice", "{0} new invoices", it.new) : tr("No new invoices");
+  if (it.status === "failed") return it.reason ? tr`Failed: ${it.reason}` : tr("Failed");
+  if (it.status === "skipped") return it.reason || tr("Skipped");
   return (STATUS_TEXT[it.status] || ["", it.status])[1];
 }
 
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
-  overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
-  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], higher_price: ["Higher than usual", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_total: ["No total", "amber"], missing_invoice: ["Missing invoice", "amber"],
-  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], erp_key: ["ERP key expires", "red"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"], backup: ["Backup", "red"],
+  overdue: [tr("Overdue"), "red"], partly_paid: [tr("Partly paid"), "amber"], not_due: [tr("Not due yet"), ""], no_due_date: [tr("Unpaid without a due date"), "amber"],
+  overpaid: [tr("Overpaid"), "amber"], payment_unknown: [tr("Payment unknown"), "amber"], type_question: [tr("Invoice or credit note?"), "amber"], same_invoice: [tr("Same invoice twice?"), "amber"], higher_price: [tr("Higher than usual"), "amber"], missing_tag: [tr("Missing tag"), "amber"], missing_pdf: [tr("Missing PDF"), "red"], missing_total: [tr("No total"), "amber"], missing_invoice: [tr("Missing invoice"), "amber"],
+  export_failed: [tr("Export failed"), "red"], monthly_export: [tr("Monthly export"), "amber"], erp_sync: [tr("ERP record"), "amber"], vendor_sync: [tr("Vendor in the ERP"), "amber"], erp_key: [tr("ERP key expires"), "red"], bank_data: [tr("Bank data"), "amber"], collection: [tr("Collecting"), "red"], plugin_missing: [tr("Plugin not installed"), "red"], backup: [tr("Backup"), "red"],
 };
-const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
+const ISSUE_SHOW = [["open", tr("Open")], ["acknowledged", tr("Acknowledged")], ["ignored", tr("Ignored")], ["", tr("All")]];
 
 function attentionPage() {
   const org = currentOrg;
   if (S.ui.attention?.org !== org) S.ui.attention = { org, kind: "", tag: "", month: "", show: "open", data: null };
   const view = S.ui.attention;
-  const body = h("div", { class: "page-body" }, h("p", { class: "muted" }, "Loading…"));
+  const body = h("div", { class: "page-body" }, h("p", { class: "muted" }, tr("Loading…")));
   const active = () => org === currentOrg && body.isConnected;
   const show = (data) => { view.data = data; body.replaceChildren(...issueList(data, view, { redraw: () => show(view.data), decide, reload: load })); };
   const load = async () => {
@@ -4191,7 +4186,7 @@ function attentionPage() {
       const wanted = data.issues.find((issue) => issue.id === openedEntry("issues"));
       if (wanted) view.show = wanted.state;
       show(data);
-      showOpened("issues", body, "This issue is already solved");
+      showOpened("issues", body, tr("This issue is already solved"));
     } catch (error) { if (active()) body.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
   };
   const decide = async (issue, action, reason = "") => {
@@ -4211,18 +4206,17 @@ function attentionPage() {
       await load();
     } catch (error) { fail(error); } finally { event.target.disabled = false; }
   };
-  return h("main", { class: "main" }, pageHead("Open Issues", "Unpaid invoices, missing data and failures that need a person.",
-    only("editor", bookingExportButtons()), only("editor", h("button", { class: "btn", title: "New documents are checked by themselves. This checks the ones from before.", onclick: checkOlder }, "Check older documents for credit notes"))), body);
+  return h("main", { class: "main" }, pageHead(tr("Open Issues"), tr("Unpaid invoices, missing data and failures that need a person."),
+    only("editor", bookingExportButtons()), only("editor", h("button", { class: "btn", title: tr("New documents are checked by themselves. This checks the ones from before."), onclick: checkOlder }, tr("Check older documents for credit notes")))), body);
 }
 
 // Administrators also find these next to the settings of the destination.
 const bookingExportButtons = () => S.destinations.filter((d) => d.booking && d.enabled)
-  .map((d) => h("button", { class: "btn", onclick: () => bookingDialog(d) }, `Export month to ${d.name || d.type}`));
+  .map((d) => h("button", { class: "btn", onclick: () => bookingDialog(d) }, tr`Export month to ${d.name || d.type}`));
 
 function typeCheckSummary({ checked, questions, unread }) {
-  const count = (number) => `${number} ${number === 1 ? "document" : "documents"}`;
-  return [checked ? `${count(checked)} checked, ${questions} may be ${questions === 1 ? "a credit note" : "credit notes"}` : "There is nothing left to check",
-    unread ? `${count(unread)} could not be read completely` : null].filter(Boolean).join(". ");
+  return [checked ? `${trn(checked, "{0} document checked", "{0} documents checked", checked)}, ${trn(questions, "{0} may be a credit note", "{0} may be credit notes", questions)}` : tr("There is nothing left to check"),
+    unread ? trn(unread, "{0} document could not be read completely", "{0} documents could not be read completely", unread) : null].filter(Boolean).join(". ");
 }
 
 function issueList(data, view, { redraw, decide, reload }) {
@@ -4235,27 +4229,26 @@ function issueList(data, view, { redraw, decide, reload }) {
   };
   const kinds = Object.keys(ISSUE_KINDS).filter((kind) => issues.some((issue) => issue.kind === kind));
   const filters = h("div", { class: "row", style: "flex-wrap:wrap;margin-bottom:12px" },
-    choose("show", "State", ISSUE_SHOW),
-    choose("kind", "Kind", [["", "Every kind"], ...kinds.map((kind) => [kind, ISSUE_KINDS[kind][0]])]),
-    choose("tag", "Tag", [["", "Every tag"], ...[...tags].sort((a, b) => a[1].localeCompare(b[1]))]),
-    choose("month", "Booking month", [["", "Every booking month"], ...months.map((month) => [month, month])]));
+    choose("show", tr("State"), ISSUE_SHOW),
+    choose("kind", tr("Kind"), [["", tr("Every kind")], ...kinds.map((kind) => [kind, ISSUE_KINDS[kind][0]])]),
+    choose("tag", tr("Tag"), [["", tr("Every tag")], ...[...tags].sort((a, b) => a[1].localeCompare(b[1]))]),
+    choose("month", tr("Booking month"), [["", tr("Every booking month")], ...months.map((month) => [month, month])]));
   const shown = issues.filter((issue) => (!view.show || issue.state === view.show) && (!view.kind || issue.kind === view.kind)
     && (!view.tag || issue.tags.some((tag) => tag.id === view.tag)) && (!view.month || issue.months.includes(view.month)));
-  const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
   const groups = Object.entries(ISSUE_KINDS).map(([kind, [label, color]]) => {
     const rows = shown.filter((issue) => issue.kind === kind);
     return rows.length ? h("section", { style: "margin-bottom:16px" }, h("div", { class: "section-title" }, label, " ", h("span", { class: `badge ${color}` }, rows.length),
-        kind === "missing_total" && can("editor") ? h("button", { class: "btn sm", style: "margin-left:8px", onclick: () => fillTotals(reload) }, "Fill in totals") : null),
+        kind === "missing_total" && can("editor") ? h("button", { class: "btn sm", style: "margin-left:8px", onclick: () => fillTotals(reload) }, tr("Fill in totals")) : null),
       h("div", { class: "rows" }, rows.map((issue) => issueRow(issue, decide)))) : null;
   });
   return [
-    payments ? h("p", {}, `${count(payments.settled, "invoice is", "invoices are")} paid, ${payments.open} open, and ${payments.unknown} unknown.`,
-      payments.not_in_erp ? h("span", { class: "muted" }, ` ${count(payments.not_in_erp, "invoice has", "invoices have")} no ERP record, so nothing is known about a payment.`) : null)
-      : h("p", { class: "muted" }, "Payments are unknown, because no ERP bank account is selected. ", only("admin", h("a", { href: "#/settings/erp-bank" }, "Open bank data"))),
-    data.bank_data_old ? h("p", { class: "notice" }, "The bank data is not recent, so newer payments may be missing here.") : null,
+    payments ? h("p", {}, trn(payments.settled, "{0} invoice is paid, {1} open, and {2} unknown.", "{0} invoices are paid, {1} open, and {2} unknown.", payments.settled, payments.open, payments.unknown),
+      payments.not_in_erp ? h("span", { class: "muted" }, " ", trn(payments.not_in_erp, "{0} invoice has no ERP record, so nothing is known about a payment.", "{0} invoices have no ERP record, so nothing is known about a payment.", payments.not_in_erp)) : null)
+      : h("p", { class: "muted" }, trParts`Payments are unknown, because no ERP bank account is selected. ${only("admin", h("a", { href: "#/settings/erp-bank" }, tr("Open bank data")))}`),
+    data.bank_data_old ? h("p", { class: "notice" }, tr("The bank data is not recent, so newer payments may be missing here.")) : null,
     totals.length ? h("div", { class: "chips", style: "margin-bottom:12px" }, totals.map((total) => h("span", { class: "pill" }, `${ISSUE_KINDS[total.kind][0]}: ${exactMoney(total.amount)} (${total.count})`))) : null,
     filters,
-    shown.length ? null : h("div", { class: "card empty" }, h("h3", {}, issues.length ? "Nothing matches these filters" : "Nothing needs your attention")),
+    shown.length ? null : h("div", { class: "card empty" }, h("h3", {}, issues.length ? tr("Nothing matches these filters") : tr("Nothing needs your attention"))),
     ...groups,
   ].filter(Boolean);
 }
@@ -4266,86 +4259,86 @@ async function fillTotals(saved) {
   const list = await api("GET", "/api/documents/missing-totals").catch((error) => { fail(error); });
   if (!list || org !== currentOrg) return;
   const entries = list.rows.map((row) => {
-    const name = [row.vendor || "Unknown Vendor", row.number].filter(Boolean).join(" ");
+    const name = [row.vendor || tr("Unknown Vendor"), row.number].filter(Boolean).join(" ");
     const entry = { id: row.id, name,
       amount: () => entry.total.value.trim().replace(/^(-?\d+),(\d{1,2})$/, "$1.$2"),
       valid: () => /^-?\d+(\.\d+)?$/.test(entry.amount()) && /^[A-Z]{3}$/.test(entry.currency.value.trim().toUpperCase()) };
     // What a person types is meant to be saved.
     const typed = () => { entry.tick.checked = Boolean(entry.valid()); };
-    entry.total = inp(/^\d+(\.\d)?$/.test(row.total || "") ? Number(row.total).toFixed(2) : row.total || "", { "aria-label": `Total of ${name}`, inputmode: "decimal", placeholder: "0.00", style: "width:110px", oninput: typed });
-    entry.currency = inp(row.currency || "", { "aria-label": `Currency of ${name}`, maxlength: 3, placeholder: "EUR", style: "width:64px", oninput: typed });
-    entry.tick = h("input", { type: "checkbox", "aria-label": `Save the total of ${name}`, checked: Boolean(entry.valid()) });
+    entry.total = inp(/^\d+(\.\d)?$/.test(row.total || "") ? Number(row.total).toFixed(2) : row.total || "", { "aria-label": tr`Total of ${name}`, inputmode: "decimal", placeholder: "0.00", style: "width:110px", oninput: typed });
+    entry.currency = inp(row.currency || "", { "aria-label": tr`Currency of ${name}`, maxlength: 3, placeholder: tr("EUR"), style: "width:64px", oninput: typed });
+    entry.tick = h("input", { type: "checkbox", "aria-label": tr`Save the total of ${name}`, checked: Boolean(entry.valid()) });
     const source = row.evidence;
     entry.element = h("tr", {}, h("td", {}, entry.tick),
-      h("td", {}, h("b", {}, row.vendor || "Unknown Vendor"), h("div", { class: "small" }, [row.number, fmtDate(row.date), row.type === "refund" ? "Credit note" : null].filter(Boolean).join(" · "))),
+      h("td", {}, h("b", {}, row.vendor || tr("Unknown Vendor")), h("div", { class: "small" }, [row.number, fmtDate(row.date), row.type === "refund" ? tr("Credit note") : null].filter(Boolean).join(" · "))),
       h("td", {}, h("div", { class: "row" }, entry.total, entry.currency), row.problem ? h("div", { class: "small" }, row.problem) : null),
       h("td", {}, source ? h("div", { class: "muted small payment-quote" }, source.quote.replace(/\s+/g, " ")) : null,
-        row.ocr ? h("div", { class: "small" }, "Read from a scan") : null,
-        source ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource({ id: row.id }, source, org, null, "Invoice source") }, `Page ${source.page}`)
-          : h("a", { class: "btn sm", href: `/api/documents/${encodeURIComponent(row.id)}/pdf`, target: "_blank", rel: "noreferrer" }, "Open PDF")));
+        row.ocr ? h("div", { class: "small" }, tr("Read from a scan")) : null,
+        source ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource({ id: row.id }, source, org, null, tr("Invoice source")) }, tr`Page ${source.page}`)
+          : h("a", { class: "btn sm", href: `/api/documents/${encodeURIComponent(row.id)}/pdf`, target: "_blank", rel: "noreferrer" }, tr("Open PDF"))));
     return entry;
   });
-  modal("Fill in totals", [
-    h("p", {}, "This is what BillCraft read in the PDFs. Compare each total with its line and correct or untick what is wrong. Only ticked invoices are saved."),
-    list.count > entries.length ? h("p", { class: "muted small" }, `The first ${entries.length} of ${list.count} invoices. Open this list again for the rest.`) : null,
+  modal(tr("Fill in totals"), [
+    h("p", {}, tr("This is what BillCraft read in the PDFs. Compare each total with its line and correct or untick what is wrong. Only ticked invoices are saved.")),
+    list.count > entries.length ? h("p", { class: "muted small" }, tr`The first ${entries.length} of ${list.count} invoices. Open this list again for the rest.`) : null,
     h("div", { class: "payment-table-scroll" }, h("table", { class: "payment-table totals-table" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Save"), h("th", {}, "Invoice"), h("th", {}, "Total"), h("th", {}, "In the PDF"))),
+      h("thead", {}, h("tr", {}, h("th", {}, tr("Save")), h("th", {}, tr("Invoice")), h("th", {}, tr("Total")), h("th", {}, tr("In the PDF")))),
       h("tbody", {}, entries.map((entry) => entry.element)))),
-  ], [{ label: "Save ticked totals", class: "primary", onclick: async () => {
+  ], [{ label: tr("Save ticked totals"), class: "primary", onclick: async () => {
     const ticked = entries.filter((entry) => entry.tick.checked);
-    if (!ticked.length) throw new Error("Tick the invoices to save");
+    if (!ticked.length) throw new Error(tr("Tick the invoices to save"));
     const wrong = ticked.find((entry) => !entry.valid());
-    if (wrong) throw new Error(`${wrong.name} needs a total such as 12.50 and a currency such as EUR`);
+    if (wrong) throw new Error(tr`${wrong.name} needs a total such as 12.50 and a currency such as EUR`);
     const totals = ticked.map((entry) => ({ id: entry.id, total: entry.amount(), currency: entry.currency.value.trim().toUpperCase() }));
     const done = await api("POST", "/api/documents/missing-totals", { totals });
-    toast(`${done.saved} ${done.saved === 1 ? "total" : "totals"} saved`);
+    toast(trn(done.saved, "{0} total saved", "{0} totals saved", done.saved));
     await reload("docs");
     await saved();
   } }], true);
 }
 
 function issueRow(issue, decide) {
-  const invoice = issue.document ? [h("b", {}, issue.vendor || "Unknown Vendor"), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : issue.kind === "missing_invoice" ? h("b", {}, issue.vendor) : null;
+  const invoice = issue.document ? [h("b", {}, issue.vendor || tr("Unknown Vendor")), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : issue.kind === "missing_invoice" ? h("b", {}, issue.vendor) : null;
   const last = issue.decisions.at(-1);
   const link = (label, href) => only("admin", h("a", { class: "btn sm", href }, label));
   const target = () => {
     if (issue.document) return h("button", { class: "btn sm", onclick: () => {
       S.ui.selected = issue.document; S.ui.scope = null;
       goToInvoices({ search: issue.invoice_number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
-    } }, "Open invoice");
+    } }, tr("Open invoice"));
     if (issue.kind === "monthly_export") {
       const dest = S.destinations.find((dest) => dest.id === issue.destination);
-      return dest && can("editor") ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, "Open month") : null;
+      return dest && can("editor") ? h("button", { class: "btn sm", onclick: () => bookingDialog(dest, issue.months[0]) }, tr("Open month")) : null;
     }
     if (issue.kind === "missing_invoice") {
       const vendor = S.vendors.find((entry) => entry.id === issue.vendor_id);
-      return vendor && can("editor") ? h("button", { class: "btn sm", title: "Change how often invoices are expected, or turn the warning off", onclick: () => vendorForm({ vendor }) }, "Edit vendor") : null;
+      return vendor && can("editor") ? h("button", { class: "btn sm", title: tr("Change how often invoices are expected, or turn the warning off"), onclick: () => vendorForm({ vendor }) }, tr("Edit vendor")) : null;
     }
-    if (issue.kind === "plugin_missing") return link("Find plugin", pluginSearchPath(...issue.plugin));
-    if (issue.kind === "erp_key") return link("Open ERP connection", pluginSetupPath(issue.plugin[1]));
-    if (issue.kind === "backup") return link("Open backups", "#/settings/backup");
-    if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
-    return issue.kind === "bank_data" ? link("Open bank data", "#/settings/erp-bank") : null;
+    if (issue.kind === "plugin_missing") return link(tr("Find plugin"), pluginSearchPath(...issue.plugin));
+    if (issue.kind === "erp_key") return link(tr("Open ERP connection"), pluginSetupPath(issue.plugin[1]));
+    if (issue.kind === "backup") return link(tr("Open backups"), "#/settings/backup");
+    if (issue.kind === "collection") return link(tr("Open integration"), "#/integration/" + issue.integration);
+    return issue.kind === "bank_data" ? link(tr("Open bank data"), "#/settings/erp-bank") : null;
   };
   const ignore = () => {
-    const reason = inp("", { maxlength: 500, placeholder: "For example: paid in cash" });
-    modal("Ignore this issue", [h("p", {}, "It stays ignored until something about it changes."), field("Reason", reason)],
-      [{ label: "Ignore", class: "primary", onclick: async () => { if (!reason.value.trim()) throw new Error("Say why this can be ignored"); await decide(issue, "ignored", reason.value.trim()); } }]);
+    const reason = inp("", { maxlength: 500, placeholder: tr("For example: paid in cash") });
+    modal(tr("Ignore this issue"), [h("p", {}, tr("It stays ignored until something about it changes.")), field(tr("Reason"), reason)],
+      [{ label: tr("Ignore"), class: "primary", onclick: async () => { if (!reason.value.trim()) throw new Error(tr("Say why this can be ignored")); await decide(issue, "ignored", reason.value.trim()); } }]);
   };
   return h("div", { class: "rowi", "data-entry": issue.id }, h("div", { class: "t" },
     invoice ? h("div", {}, invoice) : null,
     h("div", { class: invoice ? "small" : "" }, issue.doubt ? ERP_PAYMENT_DOUBT[issue.doubt] || issue.detail : issue.detail),
-    issue.amount || issue.due ? h("div", { class: "small" }, [issue.amount ? `${exactMoney(issue.amount)} ${issue.kind === "overpaid" ? "difference" : "open"}` : null, issue.due ? `due ${fmtDate(issue.due)}` : null].filter(Boolean).join(" · ")) : null,
+    issue.amount || issue.due ? h("div", { class: "small" }, [issue.amount ? issue.kind === "overpaid" ? tr`${exactMoney(issue.amount)} difference` : tr`${exactMoney(issue.amount)} open` : null, issue.due ? tr`due ${fmtDate(issue.due)}` : null].filter(Boolean).join(" · ")) : null,
     issue.tags.length ? h("div", { class: "chips" }, issue.tags.map((tag) => h("span", { class: "pill" }, tag.name))) : null,
-    last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? "Ignored" : "Acknowledged"} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
-    last && !last.applies ? h("div", { class: "d" }, `Open again, because something changed since ${fmtTime(last.at)}.`) : null),
-  issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
-  issue.kind === "erp_sync" ? link("Open ERP Sync", // The invoice itself may be gone.
+    last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? tr("Ignored") : tr("Acknowledged")} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
+    last && !last.applies ? h("div", { class: "d" }, tr`Open again, because something changed since ${fmtTime(last.at)}.`) : null),
+  issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : null,
+  issue.kind === "erp_sync" ? link(tr("Open ERP Sync"), // The invoice itself may be gone.
     `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document || issue.id.slice(issue.kind.length + 1))}`) : null,
-  issue.kind === "vendor_sync" ? link("Open vendors", "#/settings/erp-vendors") : null,
+  issue.kind === "vendor_sync" ? link(tr("Open vendors"), "#/settings/erp-vendors") : null,
   target(),
-  !can("editor") ? null : issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, "Acknowledge"), h("button", { class: "btn sm", onclick: ignore }, "Ignore…")]
-    : h("button", { class: "btn sm", onclick: () => decide(issue, "open") }, "Reopen"));
+  !can("editor") ? null : issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, tr("Acknowledge")), h("button", { class: "btn sm", onclick: ignore }, tr("Ignore…"))]
+    : h("button", { class: "btn sm", onclick: () => decide(issue, "open") }, tr("Reopen")));
 }
 
 /** The part of a run that belongs to the selected organization. An automatic run covers all of them. */
@@ -4377,7 +4370,7 @@ async function startRunIn(org, id) {
     if (org !== currentOrg) {
       await switchOrg(org, false);
       render();
-      toast(`Switched to ${S.state.organization}`);
+      toast(tr`Switched to ${S.state.organization}`);
     }
     await startRun("force", [id]);
   } catch (e) { fail(e); }
@@ -4391,11 +4384,11 @@ function otherSignIns(listed) {
     // The organizations only know how the run before this one ended.
     const now = active.find((it) => it.integration_id === entry.id && it.status !== "queued");
     if (!(now ? waitsForSignIn(now) : entry.needs_sign_in) || listed.some((it) => it.integration_id === entry.id && waitsForSignIn(it))) return [];
-    return [h("div", { class: "row" }, h("span", {}, h("b", {}, org.name), `: ${entry.name} needs you to sign in.`), h("span", { class: "spacer" }),
-      now?.status === "sign_in" ? h("button", { class: "btn sm", onclick: () => { S.ui.collectAll = true; S.ui.liveFor = entry.id; render(); } }, "Sign in")
-        : S.run?.running ? null : h("button", { class: "btn sm", title: `Switches to ${org.name}`, onclick: () => startRunIn(org.id, entry.id) }, "Sign in"))];
+    return [h("div", { class: "row" }, h("span", {}, trParts`${h("b", {}, org.name)}: ${entry.name} needs you to sign in.`), h("span", { class: "spacer" }),
+      now?.status === "sign_in" ? h("button", { class: "btn sm", onclick: () => { S.ui.collectAll = true; S.ui.liveFor = entry.id; render(); } }, tr("Sign in"))
+        : S.run?.running ? null : h("button", { class: "btn sm", title: tr`Switches to ${org.name}`, onclick: () => startRunIn(org.id, entry.id) }, tr("Sign in")))];
   }));
-  return rows.length ? h("div", { class: "notice", role: "group", "aria-label": "Sign-ins for other organizations", style: "display:grid;gap:8px" }, rows) : null;
+  return rows.length ? h("div", { class: "notice", role: "group", "aria-label": tr("Sign-ins for other organizations"), style: "display:grid;gap:8px" }, rows) : null;
 }
 
 const isFinished = (it) => !["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(it.status);
@@ -4414,46 +4407,46 @@ function collectPage() {
   const run = own || earlier?.[0];
   const main = h("main", { class: "main" });
   const scope = (value, label) => h("button", { class: all === value ? "on" : "", "aria-pressed": String(all === value), onclick: () => { S.ui.collectAll = value; render(); $(".collect-scope .on")?.focus(); } }, label);
-  main.append(pageHead("Collect", !can("admin") ? "Collects new invoices in the background. If an integration needs a sign-in, an administrator has to do it." : running ? "Sign-ins show up here when an integration needs you. You can leave this view, collecting continues." : "Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background.",
-    choice ? h("div", { class: "seg collect-scope", role: "group", "aria-label": "Organizations" }, scope(false, S.state.organization), scope(true, "All organizations")) : null,
-    running && (can("admin") || can("editor") && run.org_id) ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop all") : null));
+  main.append(pageHead(tr("Collect"), !can("admin") ? tr("Collects new invoices in the background. If an integration needs a sign-in, an administrator has to do it.") : running ? tr("Sign-ins show up here when an integration needs you. You can leave this view, collecting continues.") : tr("Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background."),
+    choice ? h("div", { class: "seg collect-scope", role: "group", "aria-label": tr("Organizations") }, scope(false, S.state.organization), scope(true, tr("All organizations"))) : null,
+    running && (can("admin") || can("editor") && run.org_id) ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast(tr("Stopping…")); } }, tr("Stop all")) : null));
   const body = h("div", { class: "page-body" });
   main.append(body);
   body.append(...[otherSignIns(all ? run?.items || [] : [])].filter(Boolean));
   if (data.running && !running) {
     const other = S.orgs.find((org) => org.id === data.run?.org_id);
-    body.append(h("p", { class: "notice", role: "status" }, `BillCraft is collecting for ${other ? other.name : "another organization"}.${can("editor") ? " You can start here when it is done." : ""}`));
+    body.append(h("p", { class: "notice", role: "status" }, tr`BillCraft is collecting for ${other ? other.name : tr("another organization")}.${can("editor") ? tr(" You can start here when it is done.") : ""}`));
   }
   if (!data.running && can("editor")) {
-    if (all) body.append(h("p", { class: "muted small" }, `These buttons collect for ${S.state.organization} only.`));
+    if (all) body.append(h("p", { class: "muted small" }, tr`These buttons collect for ${S.state.organization} only.`));
     body.append(h("div", { class: "cards", style: "margin-bottom:16px" },
-      modeCard("Run all", "Skips integrations that already collected today.", "smart", true),
-      only("admin", modeCard("Only ready ones", "You won’t be asked to sign in, handy when you are short on time.", "ready")),
-      modeCard("Run every integration", "Runs every integration, even ones that are up to date.", "force")));
+      modeCard(tr("Run all"), tr("Skips integrations that already collected today."), "smart", true),
+      only("admin", modeCard(tr("Only ready ones"), tr("You won’t be asked to sign in, handy when you are short on time."), "ready")),
+      modeCard(tr("Run every integration"), tr("Runs every integration, even ones that are up to date."), "force")));
   }
-  if (!run && !earlier && !earlierRuns.failed) { body.append(h("div", { class: "muted", role: "status" }, "Loading…")); return main; }
+  if (!run && !earlier && !earlierRuns.failed) { body.append(h("div", { class: "muted", role: "status" }, tr("Loading…"))); return main; }
   if (!S.integrations.length && !run) {
-    body.append(h("div", { class: "card empty" }, h("h3", {}, can("admin") ? "Add your first integration" : "No integrations yet"), h("div", {}, can("admin") ? "Start syncing your email account, or add a web portal." : "An administrator can add them.")));
+    body.append(h("div", { class: "card empty" }, h("h3", {}, can("admin") ? tr("Add your first integration") : tr("No integrations yet")), h("div", {}, can("admin") ? tr("Start syncing your email account, or add a web portal.") : tr("An administrator can add them."))));
     return main;
   }
-  if (!run) { body.append(h("div", { class: "muted" }, earlierRuns.failed ? "The earlier runs could not be loaded" : "Never run")); return main; }
+  if (!run) { body.append(h("div", { class: "muted" }, earlierRuns.failed ? tr("The earlier runs could not be loaded") : tr("Never run"))); return main; }
   const items = run.items || [];
   const finished = items.filter(isFinished).length;
   const newCount = items.reduce((a, i) => a + i.new, 0);
-  const headline = run.mode === "options" ? (running ? "Loading choices" : items[0]?.status === "done" ? items[0].reason || "Choices loaded" : "Loading choices: " + (items[0]?.reason || items[0]?.status || "not finished")) : run.mode === "sign-in" ? (running ? "Testing the sign-in" : items.every((i) => i.status === "done") ? "Sign-in works" : "Sign-in test: " + (items[0]?.reason || "not finished")) : running ? `Collecting from ${items.filter((i) => i.status !== "skipped").length} integrations` : newCount ? `${newCount} new ${newCount === 1 ? "invoice" : "invoices"} collected` : items.some((i) => i.status === "failed" || i.reason === "Needs sign-in") ? "Needs your attention" : "You are up to date";
+  const headline = run.mode === "options" ? (running ? tr("Loading choices") : items[0]?.status === "done" ? items[0].reason || tr("Choices loaded") : tr`Loading choices: ${items[0]?.reason || STATES[items[0]?.status] || tr("not finished")}`) : run.mode === "sign-in" ? (running ? tr("Testing the sign-in") : items.every((i) => i.status === "done") ? tr("Sign-in works") : tr`Sign-in test: ${items[0]?.reason || tr("not finished")}`) : running ? tr`Collecting from ${items.filter((i) => i.status !== "skipped").length} integrations` : newCount ? trn(newCount, "{0} new invoice collected", "{0} new invoices collected", newCount) : items.some((i) => i.status === "failed" || i.reason === "Needs sign-in") ? tr("Needs your attention") : tr("You are up to date");
   body.append(h("div", { class: "card" },
-    h("div", { class: "row" }, h("b", {}, headline), h("span", { class: "spacer" }), h("span", { class: "muted small" }, `${running ? "Started" : "Last run"} ${fmtTime(run.started_at)}${run.trigger ? ` · ${run.trigger === "schedule" ? "automatic" : "started by hand"}` : ""}`)),
+    h("div", { class: "row" }, h("b", {}, headline), h("span", { class: "spacer" }), h("span", { class: "muted small" }, `${running ? tr("Started") : tr("Last run")} ${fmtTime(run.started_at)}${run.trigger ? ` · ${run.trigger === "schedule" ? tr("automatic") : tr("started by hand")}` : ""}`)),
     h("div", { class: "progress" }, h("div", { style: `width:${items.length ? (finished / items.length) * 100 : 0}%` })),
-    h("div", { class: "muted small" }, `${finished} of ${items.length} done`)));
+    h("div", { class: "muted small" }, tr`${finished} of ${items.length} done`)));
   if (!all && !data.running && items.length && items.every((i) => i.status === "skipped" && i.reason === "Up to date")) {
-    body.append(h("div", { class: "card" }, h("h2", {}, "Everything is up to date"), h("div", { class: "desc" }, "Every integration collected invoices within the last day. Run them anyway to check for new ones."), only("editor", h("button", { class: "btn primary", onclick: () => startRun("force") }, "Run anyway"))));
+    body.append(h("div", { class: "card" }, h("h2", {}, tr("Everything is up to date")), h("div", { class: "desc" }, tr("Every integration collected invoices within the last day. Run them anyway to check for new ones.")), only("editor", h("button", { class: "btn primary", onclick: () => startRun("force") }, tr("Run anyway")))));
   }
   const live = (data.live || []).filter((id) => items.some((i) => i.integration_id === id));
   const signIn = items.find((i) => i.status === "sign_in");
   const watch = S.ui.liveFor && live.includes(S.ui.liveFor) ? S.ui.liveFor : signIn && live.includes(signIn.integration_id) ? signIn.integration_id : null;
   if (watch) body.append(liveView(watch, items.find((i) => i.integration_id === watch)));
   else if (S.state.vnc && running && live.length && !S.ui.vncHidden) body.append(vncView(live[0], items.find((i) => i.integration_id === live[0])));
-  for (const [title, sts] of [["Needs you", ["sign_in", "choosing"]], ["In progress", ["checking", "options", "collecting"]], ["Up next", ["queued"]], ["Done", ["done", "failed", "stopped"]], ["Skipped", ["skipped"]]]) {
+  for (const [title, sts] of [[tr("Needs you"), ["sign_in", "choosing"]], [tr("In progress"), ["checking", "options", "collecting"]], [tr("Up next"), ["queued"]], [tr("Done"), ["done", "failed", "stopped"]], [tr("Skipped"), ["skipped"]]]) {
     const g = items.filter((i) => sts.includes(i.status));
     if (!g.length) continue;
     body.append(h("div", { class: "group-title" }, title));
@@ -4468,22 +4461,22 @@ const openLogs = new Set();
 function runItem(it, hasLive, running, all) {
   const [dot] = STATUS_TEXT[it.status] || [""];
   const shown = openLogs.has(it.integration_id);
-  const logBox = h("div", { class: "log mono", "data-log": it.integration_id, style: (shown ? "" : "display:none;") + "margin-top:-4px;margin-bottom:8px" }, (it.log || []).join("\n") || "Nothing yet");
+  const logBox = h("div", { class: "log mono", "data-log": it.integration_id, style: (shown ? "" : "display:none;") + "margin-top:-4px;margin-bottom:8px" }, (it.log || []).join("\n") || tr("Nothing yet"));
   // An integration that was deleted since then has no organization, and nothing to start.
   const org = S.integrations.some((i) => i.id === it.integration_id) ? currentOrg : S.orgs.find((o) => o.collectors?.some((i) => i.id === it.integration_id))?.id;
   return h("div", {},
     h("div", { class: "run-item" }, h("span", { class: "dot " + dot }), h("div", { style: "flex:1" }, h("b", {}, it.name), all && it.org_name ? h("span", { class: "pill", style: "margin-left:8px" }, it.org_name) : null, h("div", { class: "small muted" }, itemText(it))),
-      hasLive ? h("button", { class: "btn sm" + (it.status === "sign_in" ? " primary" : ""), onclick: () => { S.ui.liveFor = it.integration_id; render(); } }, it.status === "sign_in" ? "Sign in" : "Watch") : null,
-      it.status === "choosing" && it.prompt ? h("button", { class: "btn sm primary", onclick: () => choiceDialog(it, true) }, "Choose") : null,
-      it.reason === "Needs sign-in" && org && !running && can("admin") ? h("button", { class: "btn sm primary", onclick: () => startRunIn(org, it.integration_id) }, "Sign in") : null,
-      it.status === "failed" && org && !running && can("editor") ? h("button", { class: "btn sm", onclick: () => startRunIn(org, it.integration_id) }, "Try again") : null,
-      it.log && h("button", { class: "btn sm ghost", onclick: () => { if (openLogs.has(it.integration_id)) openLogs.delete(it.integration_id); else openLogs.add(it.integration_id); logBox.style.display = openLogs.has(it.integration_id) ? "block" : "none"; } }, "Details")),
+      hasLive ? h("button", { class: "btn sm" + (it.status === "sign_in" ? " primary" : ""), onclick: () => { S.ui.liveFor = it.integration_id; render(); } }, it.status === "sign_in" ? tr("Sign in") : tr("Watch")) : null,
+      it.status === "choosing" && it.prompt ? h("button", { class: "btn sm primary", onclick: () => choiceDialog(it, true) }, tr("Choose")) : null,
+      it.reason === "Needs sign-in" && org && !running && can("admin") ? h("button", { class: "btn sm primary", onclick: () => startRunIn(org, it.integration_id) }, tr("Sign in")) : null,
+      it.status === "failed" && org && !running && can("editor") ? h("button", { class: "btn sm", onclick: () => startRunIn(org, it.integration_id) }, tr("Try again")) : null,
+      it.log && h("button", { class: "btn sm ghost", onclick: () => { if (openLogs.has(it.integration_id)) openLogs.delete(it.integration_id); else openLogs.add(it.integration_id); logBox.style.display = openLogs.has(it.integration_id) ? "block" : "none"; } }, tr("Details"))),
     logBox);
 }
 
 function liveView(id, item) {
   if (S.state?.vnc) return vncView(id, item);
-  const img = h("img", { alt: "Browser", title: "Click to click in the page" });
+  const img = h("img", { alt: tr("Browser"), title: tr("Click to click in the page") });
   const refresh = () => { img.src = instancePath(`/api/live/${id}/screen?t=${Date.now()}`); };
   const again = (ms) => { clearTimeout(window.__lv); window.__lv = setTimeout(() => { if (document.body.contains(img)) refresh(); }, ms); };
   img.onload = () => again(900);
@@ -4491,17 +4484,17 @@ function liveView(id, item) {
   const pos = (e) => { const r = img.getBoundingClientRect(); return { x: (e.clientX - r.left) * (1280 / r.width), y: (e.clientY - r.top) * (900 / r.height) }; };
   img.addEventListener("click", async (e) => { try { await api("POST", `/api/live/${id}/input`, { kind: "click", ...pos(e) }); again(300); } catch (er) { fail(er); } });
   img.addEventListener("wheel", (e) => { e.preventDefault(); api("POST", `/api/live/${id}/input`, { kind: "scroll", ...pos(e), text: String(e.deltaY * 2) }).catch(() => {}); }, { passive: false });
-  const text = inp("", { placeholder: "Type here, then Send (goes into the field you clicked)", style: "flex:1;min-width:200px" });
+  const text = inp("", { placeholder: tr("Type here, then Send (goes into the field you clicked)"), style: "flex:1;min-width:200px" });
   const send = async (kind, t) => { try { await api("POST", `/api/live/${id}/input`, { kind, text: t }); again(300); } catch (e) { fail(e); } };
   text.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (text.value) { send("text", text.value); text.value = ""; } else send("key", "Enter"); } });
   refresh();
   return h("div", { class: "live" },
-    h("div", { class: "bar" }, h("b", {}, item ? item.name : "Browser"), h("span", { class: "muted small" }, item?.status === "sign_in" ? "Sign in below. Saved passwords and one-time codes are filled in automatically." : "Live view of the browser"), h("span", { class: "spacer" }),
+    h("div", { class: "bar" }, h("b", {}, item ? item.name : tr("Browser")), h("span", { class: "muted small" }, item?.status === "sign_in" ? tr("Sign in below. Saved passwords and one-time codes are filled in automatically.") : tr("Live view of the browser")), h("span", { class: "spacer" }),
       ...pageButtons(id),
-      h("button", { class: "btn sm primary", onclick: async () => { await api("POST", `/api/live/${id}/signed-in`); toast("Checking sign-in…"); } }, "I'm signed in"),
-      h("button", { class: "btn sm ghost", onclick: () => { S.ui.liveFor = null; render(); } }, "Hide")),
+      h("button", { class: "btn sm primary", onclick: async () => { await api("POST", `/api/live/${id}/signed-in`); toast(tr("Checking sign-in…")); } }, tr("I'm signed in")),
+      h("button", { class: "btn sm ghost", onclick: () => { S.ui.liveFor = null; render(); } }, tr("Hide"))),
     img,
-    h("div", { class: "bar" }, text, h("button", { class: "btn sm", onclick: () => { if (text.value) { send("text", text.value); text.value = ""; } } }, "Send"),
+    h("div", { class: "bar" }, text, h("button", { class: "btn sm", onclick: () => { if (text.value) { send("text", text.value); text.value = ""; } } }, tr("Send")),
       ...["Enter", "Tab", "Backspace"].map((k) => h("button", { class: "btn sm", onclick: () => send("key", k) }, k))));
 }
 
@@ -4510,22 +4503,22 @@ function liveView(id, item) {
 function vncView(id, item) {
   const src = "/vnc/vnc_lite.html?scale=true&path=" + encodeURIComponent(instancePath("/vnc/ws").slice(1));
   return h("div", { class: "live" },
-    h("div", { class: "bar" }, h("b", {}, item ? item.name : "Browser"),
-      h("span", { class: "muted small" }, item?.status === "sign_in" ? "Sign in in the browser below. Saved passwords and one-time codes are filled in automatically." : "The browser on the server, live"),
+    h("div", { class: "bar" }, h("b", {}, item ? item.name : tr("Browser")),
+      h("span", { class: "muted small" }, item?.status === "sign_in" ? tr("Sign in in the browser below. Saved passwords and one-time codes are filled in automatically.") : tr("The browser on the server, live")),
       h("span", { class: "spacer" }),
-      h("a", { class: "btn sm", href: src, target: "_blank" }, "Open in new tab"),
+      h("a", { class: "btn sm", href: src, target: "_blank" }, tr("Open in new tab")),
       ...(id ? pageButtons(id) : []),
-      id ? h("button", { class: "btn sm primary", onclick: async () => { await api("POST", `/api/live/${id}/signed-in`); toast("Checking sign-in…"); } }, "I'm signed in") : null,
-      h("button", { class: "btn sm ghost", onclick: () => { S.ui.liveFor = null; S.ui.vncHidden = true; render(); } }, "Hide")),
-    h("iframe", { class: "vnc-frame", src, title: "Live browser", allow: "clipboard-read; clipboard-write" }));
+      id ? h("button", { class: "btn sm primary", onclick: async () => { await api("POST", `/api/live/${id}/signed-in`); toast(tr("Checking sign-in…")); } }, tr("I'm signed in")) : null,
+      h("button", { class: "btn sm ghost", onclick: () => { S.ui.liveFor = null; S.ui.vncHidden = true; render(); } }, tr("Hide"))),
+    h("iframe", { class: "vnc-frame", src, title: tr("Live browser"), allow: "clipboard-read; clipboard-write" }));
 }
 
 // Buttons for the live browser: load the page again, or forget this site's cookies and sign-in.
 function pageButtons(id) {
   const act = async (kind, msg) => { try { await api("POST", `/api/live/${id}/input`, { kind }); toast(msg); } catch (e) { fail(e); } };
   return [
-    h("button", { class: "btn sm", title: "Load the page again", onclick: () => act("reload", "Page refreshed") }, "↻ Refresh page"),
-    h("button", { class: "btn sm", title: "Forget this browser's cookies and the site's stored data, then reload", onclick: () => confirmBox("Clear cookies", "Sign this browser out by forgetting its cookies and the site's stored data? The page loads again afterwards.", "Clear cookies", () => act("clear-cookies", "Cookies cleared")) }, "Clear cookies"),
+    h("button", { class: "btn sm", title: tr("Load the page again"), onclick: () => act("reload", tr("Page refreshed")) }, tr("↻ Refresh page")),
+    h("button", { class: "btn sm", title: tr("Forget this browser's cookies and the site's stored data, then reload"), onclick: () => confirmBox(tr("Clear cookies"), tr("Sign this browser out by forgetting its cookies and the site's stored data? The page loads again afterwards."), tr("Clear cookies"), () => act("clear-cookies", tr("Cookies cleared"))) }, tr("Clear cookies")),
   ];
 }
 
@@ -4533,21 +4526,21 @@ async function testSignIn(id) {
   try {
     S.ui.vncHidden = false;
     await api("POST", `/api/integrations/${id}/test-sign-in`);
-    toast("Testing the sign-in…");
+    toast(tr("Testing the sign-in…"));
     await reload("state", "run");
     render();
   } catch (e) { fail(e); }
 }
 
 function runHistory(runs) {
-  const wrap = h("div", { style: "margin-top:24px" }, h("div", { class: "group-title" }, "Earlier runs"));
-  if (!runs) wrap.append(h("div", { class: "muted", role: "status" }, earlierRuns.failed ? "The earlier runs could not be loaded" : "Loading…"));
-  else if (!runs.length) wrap.append(h("div", { class: "muted" }, "Never run"));
+  const wrap = h("div", { style: "margin-top:24px" }, h("div", { class: "group-title" }, tr("Earlier runs")));
+  if (!runs) wrap.append(h("div", { class: "muted", role: "status" }, earlierRuns.failed ? tr("The earlier runs could not be loaded") : tr("Loading…")));
+  else if (!runs.length) wrap.append(h("div", { class: "muted" }, tr("Never run")));
   else {
-    const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Started"), h("th", {}, "How"), h("th", {}, "Integrations"), h("th", { style: "text-align:right" }, "New invoices"))));
+    const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, tr("Started")), h("th", {}, tr("How")), h("th", {}, tr("Integrations")), h("th", { style: "text-align:right" }, tr("New invoices")))));
     const tb = h("tbody");
-    for (const r of runs.slice(0, 15)) tb.append(h("tr", {}, h("td", { style: "white-space:nowrap" }, fmtTime(r.started_at)), h("td", { class: "muted" }, r.trigger ? [r.trigger === "schedule" ? "Automatic" : "By hand", " · "] : null, { smart: "Run all", ready: "Only ready", force: "Every integration" }[r.mode] || r.mode),
-      h("td", { class: "small" }, r.items.map((i) => `${i.name}: ${i.status === "done" ? i.new + " new" : i.reason || i.status}`).join(" · ") || "Nothing to run"), h("td", { class: "num" }, r.new_documents)));
+    for (const r of runs.slice(0, 15)) tb.append(h("tr", {}, h("td", { style: "white-space:nowrap" }, fmtTime(r.started_at)), h("td", { class: "muted" }, r.trigger ? [r.trigger === "schedule" ? tr("Automatic") : tr("By hand"), " · "] : null, { smart: tr("Run all"), ready: tr("Only ready"), force: tr("Every integration") }[r.mode] || r.mode),
+      h("td", { class: "small" }, r.items.map((i) => `${i.name}: ${i.status === "done" ? tr`${i.new} new` : i.reason || STATES[i.status] || i.status}`).join(" · ") || tr("Nothing to run")), h("td", { class: "num" }, r.new_documents)));
     tbl.append(tb);
     wrap.append(h("div", { class: "card", style: "padding:0" }, tbl));
   }
@@ -4558,22 +4551,22 @@ function runHistory(runs) {
 function deletedPage() {
   const del = S.docs.filter((d) => d.deleted_at).sort((a, b) => b.deleted_at.localeCompare(a.deleted_at));
   const main = h("main", { class: "main" });
-  main.append(pageHead("Recently Deleted", "Documents you delete will appear here",
-    del.length && can("editor") ? h("button", { class: "btn danger", onclick: () => confirmBox("Permanently Delete Documents", `Delete ${del.length} documents for good?`, "Delete Permanently", async () => { await api("POST", "/api/documents/purge", { ids: del.map((d) => d.id) }); await reload("docs", "state"); render(); }) }, "Empty") : null));
+  main.append(pageHead(tr("Recently Deleted"), tr("Documents you delete will appear here"),
+    del.length && can("editor") ? h("button", { class: "btn danger", onclick: () => confirmBox(tr("Permanently Delete Documents"), tr`Delete ${del.length} documents for good?`, tr("Delete Permanently"), async () => { await api("POST", "/api/documents/purge", { ids: del.map((d) => d.id) }); await reload("docs", "state"); render(); }) }, tr("Empty")) : null));
   const body = h("div", { class: "page-body" });
   main.append(body);
-  if (!del.length) { body.append(h("div", { class: "card empty" }, h("h3", {}, "No deleted documents"), h("div", {}, "Documents you delete will appear here"))); return main; }
-  const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Date"), h("th", {}, "Vendor"), h("th", {}, "Invoice ID"), h("th", { style: "text-align:right" }, "Amount"), h("th", {}, "Deleted"), h("th", {}, ""))));
+  if (!del.length) { body.append(h("div", { class: "card empty" }, h("h3", {}, tr("No deleted documents")), h("div", {}, tr("Documents you delete will appear here")))); return main; }
+  const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, tr("Date")), h("th", {}, tr("Vendor")), h("th", {}, tr("Invoice ID")), h("th", { style: "text-align:right" }, tr("Amount")), h("th", {}, tr("Deleted")), h("th", {}, ""))));
   const tb = h("tbody");
   for (const d of del) tb.append(h("tr", {}, h("td", {}, fmtDate(d.date)), h("td", {}, d.vendor), h("td", { class: "mono" }, d.invoice_id || d.metadata?.file_name || ""), h("td", { class: "num" }, money(d)), h("td", { class: "muted" }, ago(d.deleted_at)),
     h("td", {}, only("editor", h("div", { class: "row", style: "justify-content:flex-end" },
-      h("button", { class: "btn sm", onclick: async () => { await api("POST", "/api/documents/restore", { ids: [d.id] }); toast("Restored"); await reload("docs", "state"); render(); } }, "Restore"),
+      h("button", { class: "btn sm", onclick: async () => { await api("POST", "/api/documents/restore", { ids: [d.id] }); toast(tr("Restored")); await reload("docs", "state"); render(); } }, tr("Restore")),
       h("button", { class: "btn sm ghost danger", onclick: async () => {
         try {
           await api("POST", "/api/documents/purge", { ids: [d.id] });
           await reload("docs", "state"); render();
         } catch (error) { fail(error); }
-      } }, "Delete Permanently"))), S.state?.erpConnection && can("editor") ? erpLines(d.id) : null)));
+      } }, tr("Delete Permanently")))), S.state?.erpConnection && can("editor") ? erpLines(d.id) : null)));
   tbl.append(tb);
   body.append(h("div", { class: "card", style: "padding:0" }, tbl));
   return main;
@@ -4582,22 +4575,22 @@ function deletedPage() {
 // ---------- organizations ----------
 function orgsPage() {
   const grid = h("div", { class: "cards", style: "grid-template-columns:repeat(auto-fill,minmax(360px,1fr))" }, S.orgs.map((o) => h("div", { class: "org-card" },
-    h("h3", {}, o.name), h("div", { class: "muted" }, `${o.invoices} ${o.invoices === 1 ? "invoice" : "invoices"} · ${o.integrations} ${o.integrations === 1 ? "integration" : "integrations"}`),
+    h("h3", {}, o.name), h("div", { class: "muted" }, `${invoicesText(o.invoices)} · ${trn(o.integrations, "{0} integration", "{0} integrations", o.integrations)}`),
     h("div", { class: "row", style: "margin-top:16px" },
-      h("button", { class: "btn " + (o.id === currentOrg ? "primary" : ""), onclick: () => switchOrg(o.id) }, o.id === currentOrg ? "Selected" : "Select Organization"),
-      h("button", { class: "btn", onclick: async () => { if (o.id !== currentOrg) { currentOrg = o.id; localStorage.setItem("billcraft-org", o.id); await reload(); } location.hash = "#/settings/general"; } }, "Settings")))));
+      h("button", { class: "btn " + (o.id === currentOrg ? "primary" : ""), onclick: () => switchOrg(o.id) }, o.id === currentOrg ? tr("Selected") : tr("Select Organization")),
+      h("button", { class: "btn", onclick: async () => { if (o.id !== currentOrg) { currentOrg = o.id; localStorage.setItem("billcraft-org", o.id); await reload(); } location.hash = "#/settings/general"; } }, tr("Settings"))))));
   return h("div", { class: "page", style: "height:100vh" },
-    h("div", { class: "page-head" }, h("div", { class: "row" }, h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico")), h("h1", {}, "Overview"))),
+    h("div", { class: "page-head" }, h("div", { class: "row" }, h("a", { class: "icon-btn", href: "#/invoices", title: tr("Back") }, icon("back", "ico")), h("h1", {}, tr("Overview")))),
     h("div", { class: "page-body", style: "padding-bottom:90px" }, grid),
-    h("div", { class: "bottom-bar" }, h("button", { class: "btn primary", onclick: newOrgDialog }, icon("plus"), "Create New Organization")));
+    h("div", { class: "bottom-bar" }, h("button", { class: "btn primary", onclick: newOrgDialog }, icon("plus"), tr("Create New Organization"))));
 }
 function newOrgDialog() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
-  const name = inp("", { placeholder: "My Company" }), vat = inp("", { placeholder: "optional" }), start = h("input", { type: "date" });
-  modal("New Organization", [field("Company Name", name), field("VAT Number (optional)", vat, "It is used to detect if an invoice includes your VAT number."), field("Start Date", start, "Only invoices from this date and newer will be downloaded.")],
-    [{ label: "Create Organization", class: "primary", onclick: async () => {
+  const name = inp("", { placeholder: tr("My Company") }), vat = inp("", { placeholder: tr("optional") }), start = h("input", { type: "date" });
+  modal(tr("New Organization"), [field(tr("Company Name"), name), field(tr("VAT Number (optional)"), vat, tr("It is used to detect if an invoice includes your VAT number.")), field(tr("Start Date"), start, tr("Only invoices from this date and newer will be downloaded."))],
+    [{ label: tr("Create Organization"), class: "primary", onclick: async () => {
       const o = await api("POST", "/api/orgs", { name: name.value, vat_number: vat.value, skip_before: start.value });
-      toast("Organization created"); await switchOrg(o.id);
+      toast(tr("Organization created")); await switchOrg(o.id);
     } }]);
 }
 
@@ -4608,63 +4601,63 @@ function settingsRoute(page = "general", arg, extra) {
   if (page === "exporter-plugins") return ["plugins", "exporter", arg];
   return [page, arg, extra];
 }
-const SETTINGS_TITLES = { people: "People", notifications: "Notifications", plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-vendors": "ERP Vendors", "erp-bank": "ERP Bank Data" };
+const SETTINGS_TITLES = { people: tr("People"), notifications: tr("Notifications"), plugins: tr("Plugins"), erp: "ERP", "erp-mappings": tr("ERP Mappings"), "erp-sync": tr("ERP Sync"), "erp-vendors": tr("ERP Vendors"), "erp-bank": tr("ERP Bank Data") };
 
 function settingsShell(page, arg, extra) {
   const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p);
   const side = h("aside", { class: "side" },
-    h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
+    h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: tr("Back") }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
-      h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), sideNavLink("#/settings/plugins", icon("box"), "Plugins", ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("notifications", "alert", "Notifications"), link("people", "users", "People"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
-      h("div", { class: "side-head" }, "ERP"),
-      link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-vendors", "users", "Vendors"), link("erp-bank", "building", "Bank Data"),
-      h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
+      h("div", { class: "side-head" }, tr("General")),
+      link("general", "sliders", tr("Settings")), sideNavLink("#/settings/plugins", icon("box"), tr("Plugins"), ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", tr("Tags")), link("export", "upload", tr("Export")), link("notifications", "alert", tr("Notifications")), link("people", "users", tr("People")), link("server", "server", tr("Server")), link("backup", "download", tr("Backup & Restore")),
+      h("div", { class: "side-head" }, tr("ERP")),
+      link("erp-mappings", "tag", tr("Mappings")), link("erp-sync", "upload", tr("Sync")), link("erp-vendors", "users", tr("Vendors")), link("erp-bank", "building", tr("Bank Data")),
+      h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
       destinationNav()),
-    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, "Version " + (S.state?.version || "")))));
+    h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, tr`Version ${S.state?.version || ""}`))));
   const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": () => erpPage("erp-mappings", erpMappings, decode(arg || "")), "erp-sync": () => erpPage("erp-sync", erpSync, decode(arg || "")), "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
-  const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, "Plugins"), " / ", setupName || "Not installed")
-    : h("h1", {}, SETTINGS_TITLES[page] || "Settings");
+  const title = page === "plugin" ? h("h1", {}, h("a", { class: "crumb", href: "#/settings/plugins" }, tr("Plugins")), " / ", setupName || tr("Not installed"))
+    : h("h1", {}, SETTINGS_TITLES[page] || tr("Settings"));
   const content = (pages[page] || generalSettings)();
   return h("div", { class: "shell" }, side, h("main", { class: "page" }, h("div", { class: "page-head" }, title, page === "plugins" ? pluginActions() : content.headActions), content));
 }
 
 const ERP_OPERATIONS = {
-  capabilities: "List supported operations", health: "Check the connection", upsert_invoice: "Create and update drafts",
-  upsert_credit_note: "Create and update draft credit notes",
-  lookup_invoice_write: "Confirm sent drafts", attach_original: "Upload original PDFs", find_invoices: "Find duplicates",
-  read_invoice: "Read invoice status", search_records: "Search vendors, tag targets and bank accounts", resolve_vendor: "Check vendor mappings",
-  resolve_tags: "Check tag mappings", booked_transactions: "Read booked transactions", confirmed_allocations: "Read confirmed payments",
-  coverage: "Report bank data coverage", read_changes: "Wait for changes and requests", read_upload: "Fetch a PDF uploaded in the ERP",
-  answer_requests: "Report the results of requests", send_overview: "Send the open work, if you turn it on",
-  read_vendors: "Read linked vendors, if you turn on their sync", list_vendors: "List vendors without a link", update_vendor: "Change linked vendors, but not their bank details",
-  list_companies: "List the companies that the account can use, when you ask for them",
+  capabilities: tr("List supported operations"), health: tr("Check the connection"), upsert_invoice: tr("Create and update drafts"),
+  upsert_credit_note: tr("Create and update draft credit notes"),
+  lookup_invoice_write: tr("Confirm sent drafts"), attach_original: tr("Upload original PDFs"), find_invoices: tr("Find duplicates"),
+  read_invoice: tr("Read invoice status"), search_records: tr("Search vendors, tag targets and bank accounts"), resolve_vendor: tr("Check vendor mappings"),
+  resolve_tags: tr("Check tag mappings"), booked_transactions: tr("Read booked transactions"), confirmed_allocations: tr("Read confirmed payments"),
+  coverage: tr("Report bank data coverage"), read_changes: tr("Wait for changes and requests"), read_upload: tr("Fetch a PDF uploaded in the ERP"),
+  answer_requests: tr("Report the results of requests"), send_overview: tr("Send the open work, if you turn it on"),
+  read_vendors: tr("Read linked vendors, if you turn on their sync"), list_vendors: tr("List vendors without a link"), update_vendor: tr("Change linked vendors, but not their bank details"),
+  list_companies: tr("List the companies that the account can use, when you ask for them"),
 };
 const ERP_STATUS = {
-  approval_required: "The plugin changed. Review its requests and approve them again. Until then, BillCraft does not use the connection.",
+  approval_required: tr("The plugin changed. Review its requests and approve them again. Until then, BillCraft does not use the connection."),
 };
 const ERP_OUTCOMES = {
-  connected: "Connected.",
-  not_verified: "The adapter answered without contacting the ERP, so the address and credential are not verified.",
-  credential_rejected: "The ERP rejected the credential.",
-  company_refused: "The credential works, but its account cannot use this company.",
-  not_allowed: "The ERP refused the request. Either the account cannot use this company, or it lacks a right.",
-  unreachable: "Could not connect to the ERP. Check the address, the network and the certificate. The certificate must come from a public certificate authority.",
-  timed_out: "The ERP did not answer in time.",
-  rate_limited: "The ERP is limiting requests. Try again later.",
-  erp_error: "The ERP was reached but reported an error. Check its logs.",
-  endpoint_missing: "The ERP does not have the requested endpoint. Check that the BillCraft module is installed there.",
-  unexpected_response: "The address gave an unexpected response. Check that it leads directly to the ERP.",
-  adapter_error: "The adapter could not complete the request. Check for an adapter update.",
+  connected: tr("Connected."),
+  not_verified: tr("The adapter answered without contacting the ERP, so the address and credential are not verified."),
+  credential_rejected: tr("The ERP rejected the credential."),
+  company_refused: tr("The credential works, but its account cannot use this company."),
+  not_allowed: tr("The ERP refused the request. Either the account cannot use this company, or it lacks a right."),
+  unreachable: tr("Could not connect to the ERP. Check the address, the network and the certificate. The certificate must come from a public certificate authority."),
+  timed_out: tr("The ERP did not answer in time."),
+  rate_limited: tr("The ERP is limiting requests. Try again later."),
+  erp_error: tr("The ERP was reached but reported an error. Check its logs."),
+  endpoint_missing: tr("The ERP does not have the requested endpoint. Check that the BillCraft module is installed there."),
+  unexpected_response: tr("The address gave an unexpected response. Check that it leads directly to the ERP."),
+  adapter_error: tr("The adapter could not complete the request. Check for an adapter update."),
 };
-const ERP_HEALTH = { ready: "Ready", degraded: "Working with problems", unavailable: "Unavailable" };
+const ERP_HEALTH = { ready: tr("Ready"), degraded: tr("Working with problems"), unavailable: tr("Unavailable") };
 
 // What the known ERP plugins expect as the company.
 const ERP_COMPANY_HINTS = {
-  "odoo-community": "Odoo expects the number of the company, not its name.",
-  erpnext: "ERPNext expects the exact name of the company, not its abbreviation.",
+  "odoo-community": tr("Odoo expects the number of the company, not its name."),
+  erpnext: tr("ERPNext expects the exact name of the company, not its abbreviation."),
 };
 
 // BillCraft warns this long before a key expires, like the open issues.
@@ -4673,8 +4666,8 @@ function erpKeyDate(expires, keyLabel) {
   if (!expires) return null;
   const left = new Date(expires) - Date.now();
   return h("p", { class: left <= ERP_KEY_WARNING ? "notice" : "small muted" }, left <= 0
-    ? `The ${keyLabel} expired on ${fmtDate(expires)}. Create a new one in the ERP and save it here.`
-    : `The ${keyLabel} expires on ${fmtDate(expires)}.${left <= ERP_KEY_WARNING ? " Create a new one in the ERP and save it here before then." : ""}`);
+    ? tr`The ${keyLabel} expired on ${fmtDate(expires)}. Create a new one in the ERP and save it here.`
+    : tr`The ${keyLabel} expires on ${fmtDate(expires)}.${left <= ERP_KEY_WARNING ? tr(" Create a new one in the ERP and save it here before then.") : ""}`);
 }
 
 // The result says when the key expires, unless the page does already.
@@ -4682,33 +4675,33 @@ function erpTestResult(saved, packageId, company, keyLabel) {
   // Older versions stored every 403 as a rejected credential.
   const test = saved.outcome === "credential_rejected" && saved.http_status === 403 ? { ...saved, outcome: "not_allowed" } : saved;
   const wrongCompany = company?.trim() && ["company_refused", "not_allowed"].includes(test.outcome)
-    ? ` You entered “${company.trim()}”. ${ERP_COMPANY_HINTS[packageId] ?? "Check how the ERP identifies the company."}` : null;
+    ? tr` You entered “${company.trim()}”. ${ERP_COMPANY_HINTS[packageId] ?? tr("Check how the ERP identifies the company.")}` : null;
   const supported = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && test.operations?.includes(id));
   const missing = Object.keys(ERP_OPERATIONS).filter((id) => id !== "capabilities" && !test.operations?.includes(id));
-  const list = (ids) => ids.map((id) => ERP_OPERATIONS[id]).join(", ") || "None";
+  const list = (ids) => ids.map((id) => ERP_OPERATIONS[id]).join(", ") || tr("None");
   // A working credential says nothing about the state of the ERP behind it.
   const troubled = !!test.health && test.health.state !== "ready";
   return [
     h("p", { class: test.outcome === "connected" && !troubled ? null : "notice small" },
-      test.outcome === "connected" && troubled ? "The credential works, but the ERP reports a problem." : ERP_OUTCOMES[test.outcome], test.http_status ? ` (HTTP ${test.http_status})` : null, wrongCompany),
-    h("p", { class: "small muted" }, `Last tested ${fmtTime(test.tested_at)}`),
-    test.health ? h("p", {}, `Health: ${ERP_HEALTH[test.health.state]} · ${test.health.provider_version}`)
-      : test.operations && !test.operations.includes("health") ? h("p", {}, "Health: not supported by this adapter") : null,
+      test.outcome === "connected" && troubled ? tr("The credential works, but the ERP reports a problem.") : ERP_OUTCOMES[test.outcome], test.http_status ? tr` (HTTP ${test.http_status})` : null, wrongCompany),
+    h("p", { class: "small muted" }, tr`Last tested ${fmtTime(test.tested_at)}`),
+    test.health ? h("p", {}, tr`Health: ${ERP_HEALTH[test.health.state]} · ${test.health.provider_version}`)
+      : test.operations && !test.operations.includes("health") ? h("p", {}, tr("Health: not supported by this adapter")) : null,
     keyLabel ? erpKeyDate(test.health?.credential_expires_at, keyLabel) : null,
-    test.operations ? h("details", {}, h("summary", {}, "Supported features"), h("p", {}, h("b", {}, "Supported: "), list(supported)), h("p", {}, h("b", {}, "Not supported: "), list(missing))) : null,
+    test.operations ? h("details", {}, h("summary", {}, tr("Supported features")), h("p", {}, h("b", {}, tr("Supported: ")), list(supported)), h("p", {}, h("b", {}, tr("Not supported: ")), list(missing))) : null,
   ];
 }
 
 // Whether the live connection works, as one phrase, and whether it needs attention.
 function erpLiveState({ status, heard_at }) {
-  const heard = `Last change or request: ${heard_at ? fmtTime(heard_at * 1000) : "none yet"}`;
+  const heard = tr`Last change or request: ${heard_at ? fmtTime(heard_at * 1000) : tr("none yet")}`;
   const failure = status?.outcome && ERP_OUTCOMES[status.outcome] + (status.http_status ? ` (HTTP ${status.http_status})` : "");
   const [text, trouble] = {
-    connected: () => ["Connected."],
-    connecting: () => ["Connecting…"],
-    module_outdated: () => ["The BillCraft module in the ERP does not support the live connection yet. Update it there. Scheduled reads continue.", true],
-    occupied: () => ["Another BillCraft already uses the live connection for this company. This one connects when the other one stops. Scheduled reads continue.", true],
-    interrupted: () => [`Interrupted. ${failure || "BillCraft could not save what the ERP sent."} BillCraft tries again by itself, and scheduled reads continue.`, true],
+    connected: () => [tr("Connected.")],
+    connecting: () => [tr("Connecting…")],
+    module_outdated: () => [tr("The BillCraft module in the ERP does not support the live connection yet. Update it there. Scheduled reads continue."), true],
+    occupied: () => [tr("Another BillCraft already uses the live connection for this company. This one connects when the other one stops. Scheduled reads continue."), true],
+    interrupted: () => [tr`Interrupted. ${failure || tr("BillCraft could not save what the ERP sent.")} BillCraft tries again by itself, and scheduled reads continue.`, true],
   }[status?.condition ?? "connecting"]();
   return [h("p", { class: trouble ? "notice" : null }, text), h("p", { class: "small muted" }, heard)];
 }
@@ -4716,13 +4709,13 @@ function erpLiveState({ status, heard_at }) {
 // Whether people in the ERP see what is open here, and the address for the links there.
 function erpOverviewSetting(overview, save, typed) {
   const suggested = () => location.origin + instancePath("/").replace(/\/$/, "");
-  const toggle = checkbox("Show open work in the ERP", overview.enabled,
-    "The BillCraft page in the ERP then lists invoices waiting for review, ERP records that need a decision, and open issues. Everybody who can read this company's vendor bills there sees vendors, numbers, dates and amounts. Bank details and error messages stay here.", true);
+  const toggle = checkbox(tr("Show open work in the ERP"), overview.enabled,
+    tr("The BillCraft page in the ERP then lists invoices waiting for review, ERP records that need a decision, and open issues. Everybody who can read this company's vendor bills there sees vendors, numbers, dates and amounts. Bank details and error messages stay here."), true);
   toggle.input.onchange = (event) => save(!overview.enabled, overview.enabled ? overview.address : overview.address ?? suggested(),
-    overview.enabled ? "BillCraft tells the ERP to remove the open work" : "BillCraft sends the open work to the ERP")(event);
-  const address = overview.enabled ? inp(typed ?? overview.address ?? "", { type: "url", placeholder: suggested(), "aria-label": "Address for links" }) : null;
+    overview.enabled ? tr("BillCraft tells the ERP to remove the open work") : tr("BillCraft sends the open work to the ERP"))(event);
+  const address = overview.enabled ? inp(typed ?? overview.address ?? "", { type: "url", placeholder: suggested(), "aria-label": tr("Address for links") }) : null;
   let sent;
-  if (address) address.onchange = (event) => { sent = address.value; return save(true, address.value.trim(), address.value.trim() ? "The links use this address" : "The entries have no links")(event); };
+  if (address) address.onchange = (event) => { sent = address.value; return save(true, address.value.trim(), address.value.trim() ? tr("The links use this address") : tr("The entries have no links"))(event); };
   const typedNow = () => address && address.value !== sent && address.value.trim() !== (overview.address ?? "") ? address.value : undefined;
   // A redrawn page keeps what somebody typed, but then the browser reports no change.
   if (address) {
@@ -4732,21 +4725,21 @@ function erpOverviewSetting(overview, save, typed) {
   const state = h("div", {});
   const follow = ({ enabled, delivery } = {}) => {
     const failure = delivery?.outcome && ERP_OUTCOMES[delivery.outcome] + (delivery.http_status ? ` (HTTP ${delivery.http_status})` : "");
-    state.replaceChildren(...[!enabled ? delivery?.condition === "failed" && overview.address !== null && h("p", { class: "notice" }, `BillCraft could not tell the ERP yet that this is off, so it may still show earlier entries. ${failure} BillCraft tries again by itself.`) : {
-      sent: () => h("p", { class: "small muted" }, `Last sent: ${fmtTime(delivery.at * 1000)}`),
-      module_outdated: () => h("p", { class: "notice" }, "The BillCraft module in the ERP has no page for the open work yet. Update it there."),
-      failed: () => h("p", { class: "notice" }, `The open work could not be sent. ${failure} BillCraft tries again by itself.`),
+    state.replaceChildren(...[!enabled ? delivery?.condition === "failed" && overview.address !== null && h("p", { class: "notice" }, tr`BillCraft could not tell the ERP yet that this is off, so it may still show earlier entries. ${failure} BillCraft tries again by itself.`) : {
+      sent: () => h("p", { class: "small muted" }, tr`Last sent: ${fmtTime(delivery.at * 1000)}`),
+      module_outdated: () => h("p", { class: "notice" }, tr("The BillCraft module in the ERP has no page for the open work yet. Update it there.")),
+      failed: () => h("p", { class: "notice" }, tr`The open work could not be sent. ${failure} BillCraft tries again by itself.`),
     }[delivery?.condition]?.()].filter(Boolean));
   };
   follow(overview);
   return Object.assign(h("div", {}, toggle,
-    address ? field("Address for links", address, `Where people open BillCraft in their browser. Leave it empty to show the entries without links.${typedNow() !== undefined ? " This address is not saved yet. Select it and press Enter to save it." : ""}`) : null, state), { follow, typed: typedNow });
+    address ? field(tr("Address for links"), address, tr`Where people open BillCraft in their browser. Leave it empty to show the entries without links.${typedNow() !== undefined ? tr(" This address is not saved yet. Select it and press Enter to save it.") : ""}`) : null, state), { follow, typed: typedNow });
 }
 
 // Opens the setup page of the organization's ERP plugin, or the ERP plugins if none is connected.
 function erpSettings() {
   const org = currentOrg;
-  const wrap = h("div", { class: "content" }, h("p", { class: "muted" }, "Loading…"));
+  const wrap = h("div", { class: "content" }, h("p", { class: "muted" }, tr("Loading…")));
   api("GET", "/api/erp-connection").then(({ connection: current, parked }) => {
     if (org !== currentOrg || !wrap.isConnected) return;
     const connection = current ?? parked[0];
@@ -4759,16 +4752,16 @@ function erpSettings() {
 const erpCopies = () => S.state?.erpCopies ?? [];
 // The address for one of the ERPs that get copies, or for the main ERP without one.
 const erpPath = (path, erp) => erp ? `${path}?connection=${encodeURIComponent(erp.id)}` : path;
-const erpLabel = (label, erp) => erpCopies().length ? `${label} in ${(erp ?? S.state.erp)?.name || "the ERP"}` : label;
+const erpLabel = (label, erp) => erpCopies().length ? tr`${label} in ${(erp ?? S.state.erp)?.name || tr("the ERP")}` : label;
 // What each ERP has of an invoice.
 const erpLines = (id) => [null, ...erpCopies()].flatMap((erp) => [erpLinkLine(id, erp), erpTransferLine(id, erp)]);
 
 function erpPicker(erp, pick) {
   const copies = erpCopies();
   if (!copies.length) return null;
-  const picker = sel(erp?.id ?? "", [["", S.state.erp?.name || "Main ERP"], ...copies.map(({ id, name }) => [id, `${name} (copies)`])], { "aria-label": "ERP" });
+  const picker = sel(erp?.id ?? "", [["", S.state.erp?.name || tr("Main ERP")], ...copies.map(({ id, name }) => [id, `${name} (copies)`])], { "aria-label": tr("ERP") });
   picker.onchange = () => pick(copies.find(({ id }) => id === picker.value) ?? null);
-  return h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, "ERP"), picker);
+  return h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, tr("ERP")), picker);
 }
 
 // The address of a settings page about one ERP.
@@ -4792,12 +4785,12 @@ const erpConnectionOf = (overview, packageId) => [overview.connection, ...overvi
 
 // Each request that an ERP plugin may send, as its purpose and destination.
 const erpRequests = (adapter, origin) => (adapter?.endpoints ?? []).map((endpoint) => [ERP_OPERATIONS[endpoint.operation],
-  `${endpoint.method} ${origin.replace(/\/$/, "")}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`]);
+  `${endpoint.method} ${origin.replace(/\/$/, "")}${endpoint.path}${endpoint.queryFields?.length ? tr` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`]);
 
 // The setup page of an ERP plugin.
 function erpSetup(packageId, plugin) {
   const org = currentOrg;
-  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
+  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, tr("Loading…")));
   wrap.headActions = h("div");
   // What the person entered in the form on screen but has not saved.
   let unsaved = () => ({});
@@ -4838,10 +4831,10 @@ function erpSetup(packageId, plugin) {
         if (target?.type === "checkbox") target.checked = !target.checked;
       } finally { if (target) target.disabled = false; }
     };
-    const origin = inp(kept.settings?.origin ?? connection?.origin.replace(/\/$/, ""), { "aria-label": "ERP address", placeholder: "https://erp.example.com" });
-    const company = inp(kept.settings?.company ?? connection?.company, { "aria-label": "Company" });
-    const keyLabel = adapter?.authorization === "token" ? "API key and secret" : "API key";
-    const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, value: kept.credential, placeholder: connection?.credential_saved ? "Saved. Enter a new one to replace it." : "" });
+    const origin = inp(kept.settings?.origin ?? connection?.origin.replace(/\/$/, ""), { "aria-label": tr("ERP address"), placeholder: "https://erp.example.com" });
+    const company = inp(kept.settings?.company ?? connection?.company, { "aria-label": tr("Company") });
+    const keyLabel = adapter?.authorization === "token" ? tr("API key and secret") : tr("API key");
+    const credential = h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, value: kept.credential, placeholder: connection?.credential_saved ? tr("Saved. Enter a new one to replace it.") : "" });
     // Fills in the ID, so that nobody has to know it. Typing stays possible.
     const companyChoice = h("div", { class: "setup-test" }), companyNote = h("p", { class: "small muted", role: "status" });
     const asked = () => JSON.stringify([origin.value, credential.value]);
@@ -4850,7 +4843,7 @@ function erpSetup(packageId, plugin) {
     const matchPicker = () => { if (picker) picker.value = listed.some(({ id }) => id === company.value.trim()) ? company.value.trim() : ""; };
     const choices = (found) => {
       listed = found;
-      picker = sel("", [["", "Choose a company"], ...found.map(({ id, label }) => [id, label === id ? label : `${label} (${id})`])], { "aria-label": "Companies in the ERP" });
+      picker = sel("", [["", tr("Choose a company")], ...found.map(({ id, label }) => [id, label === id ? label : `${label} (${id})`])], { "aria-label": tr("Companies in the ERP") });
       picker.onchange = () => { if (picker.value) { company.value = picker.value; companyNote.textContent = ""; showLast(); } };
       matchPicker();
       companyChoice.replaceChildren(picker);
@@ -4858,22 +4851,22 @@ function erpSetup(packageId, plugin) {
     const loadCompanies = h("button", { class: "btn", type: "button", onclick: async () => {
       if (org !== currentOrg) return;
       const sent = asked();
-      loadCompanies.disabled = true; companyNote.textContent = "Loading companies…"; dropChoices();
+      loadCompanies.disabled = true; companyNote.textContent = tr("Loading companies…"); dropChoices();
       try {
         const found = await api("POST", "/api/erp-connection/companies", { package: packageId, package_revision: adapter.package_revision, origin: origin.value, credential: credential.value.trim() || null });
         // The answer belongs to the address and key that it was asked with.
-        if (sent !== asked()) { companyNote.textContent = "The address or key changed. Load the companies again."; return; }
+        if (sent !== asked()) { companyNote.textContent = tr("The address or key changed. Load the companies again."); return; }
         if (found.length === 1 && !company.value.trim()) { company.value = found[0].id; showLast(); }
-        companyNote.textContent = !found.length ? "The account cannot use any company. Give it access to one in the ERP."
-          : company.value.trim() && !found.some(({ id }) => id === company.value.trim()) ? `“${company.value.trim()}” is not one of these companies. Choose one.` : "";
+        companyNote.textContent = !found.length ? tr("The account cannot use any company. Give it access to one in the ERP.")
+          : company.value.trim() && !found.some(({ id }) => id === company.value.trim()) ? tr`“${company.value.trim()}” is not one of these companies. Choose one.` : "";
         if (found.length) choices(found);
       } catch (error) {
-        if (sent !== asked()) { companyNote.textContent = "The address or key changed. Load the companies again."; return; }
+        if (sent !== asked()) { companyNote.textContent = tr("The address or key changed. Load the companies again."); return; }
         const missing = error.data?.outcome === "endpoint_missing" || error.data?.http_status === 417;
-        companyNote.textContent = missing ? "The ERP does not offer this list. Check the address, and install or update the BillCraft module there. You can also enter the company yourself." : erpFailure(error);
+        companyNote.textContent = missing ? tr("The ERP does not offer this list. Check the address, and install or update the BillCraft module there. You can also enter the company yourself.") : erpFailure(error);
       }
       finally { loadCompanies.disabled = false; wrap.saveForm?.update(); }
-    } }, "Load companies");
+    } }, tr("Load companies"));
     const canList = adapter?.endpoints?.some((endpoint) => endpoint.operation === "list_companies");
     const movedAddress = () => origin.value.trim().replace(/\/$/, "") !== connection.origin.replace(/\/$/, "");
     const edited = () => !connection || company.value.trim() !== connection.company || movedAddress();
@@ -4891,24 +4884,24 @@ function erpSetup(packageId, plugin) {
         if (edited()) overview = await api("PUT", "/api/erp-connection", { revision: connection?.revision ?? null, package: packageId, origin: sent.origin, company: sent.company });
         if (sent.credential.trim()) overview = await api("PUT", "/api/erp-connection/credential", { revision: (overview ? erpConnectionOf(overview, packageId) : connection).revision, credential: sent.credential });
         const saved = erpConnectionOf(overview, packageId);
-        draw(overview, saved.status === "enabled" ? "Saved"
-          : !saved.credential_saved ? `Saved. Enter the ${keyLabel} next.`
-          : saved.status === "approval_required" ? "Saved, but the connection is not in use. Approve it below to use it."
-          : enabled ? "Saved. Turn the connection on again to use it."
-          : "Saved, but the connection is still off. Select Turn on to use it.", rest(true));
+        draw(overview, saved.status === "enabled" ? tr("Saved")
+          : !saved.credential_saved ? tr`Saved. Enter the ${keyLabel} next.`
+          : saved.status === "approval_required" ? tr("Saved, but the connection is not in use. Approve it below to use it.")
+          : enabled ? tr("Saved. Turn the connection on again to use it.")
+          : tr("Saved, but the connection is still off. Select Turn on to use it."), rest(true));
       } catch (error) {
         // The settings can be saved even if the credential was refused.
-        if (overview) draw(overview, `The settings were saved, but not the ${keyLabel}: ${error.message}`, rest(false));
+        if (overview) draw(overview, tr`The settings were saved, but not the ${keyLabel}: ${error.message}`, rest(false));
         else if (org === currentOrg) status.textContent = error.message;
       }
     };
     const save = () => {
       if (!(connection && movedAddress())) return store();
-      confirmBox("Connect another ERP", `BillCraft treats another address as a new ERP. It deletes the saved key and mappings of ${adapter.name}, and turns this connection off.`, "Continue", () => store());
+      confirmBox(tr("Connect another ERP"), tr`BillCraft treats another address as a new ERP. It deletes the saved key and mappings of ${adapter.name}, and turns this connection off.`, tr("Continue"), () => store());
     };
     // Later steps use the saved settings, so they must match what the person sees.
     const afterSaving = (action) => (event) => {
-      if (edited() || credential.value.trim()) { status.textContent = "Save the connection first."; return; }
+      if (edited() || credential.value.trim()) { status.textContent = tr("Save the connection first."); return; }
       return action(event);
     };
     const result = h("div", { class: "setup-test" });
@@ -4923,12 +4916,12 @@ function erpSetup(packageId, plugin) {
     origin.oninput = credential.oninput = () => { dropChoices(); companyNote.textContent = ""; showLast(); };
     showLast();
     const test = async () => {
-      if (org !== currentOrg) throw new Error("The organization changed, so nothing was tested.");
+      if (org !== currentOrg) throw new Error(tr("The organization changed, so nothing was tested."));
       // BillCraft remembers only the test of a connection that is on.
       if (enabled && !changed()) {
         const overview = await api("POST", "/api/erp-connection/test", { revision: connection.revision });
-        draw(overview, "Test finished", unsaved());
-        return "Test finished";
+        draw(overview, tr("Test finished"), unsaved());
+        return tr("Test finished");
       }
       const values = () => ({ origin: origin.value, company: company.value, credential: credential.value.trim() || null });
       const sent = values();
@@ -4937,8 +4930,8 @@ function erpSetup(packageId, plugin) {
         if (!changed()) lastTried.details = tried;
         result.replaceChildren(...erpTestResult(tried, packageId, sent.company, (changed() || !connection?.credential_expires_at) && keyLabel).filter(Boolean));
       }
-      if (tried.outcome !== "connected") throw new Error("The test failed.");
-      if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
+      if (tried.outcome !== "connected") throw new Error(tr("The test failed."));
+      if (tried.health && tried.health.state !== "ready") throw new Error(tr("The credential works, but the ERP reports a problem."));
       return ERP_OUTCOMES.connected;
     };
     const bar = adapter && saveBar(wrap, {
@@ -4955,7 +4948,7 @@ function erpSetup(packageId, plugin) {
       const own = now && erpConnectionOf(now, packageId);
       if (!live.isConnected || org !== currentOrg) return;
       // Turned off elsewhere, or by a rejected credential.
-      if (now && own?.revision !== connection.revision) return draw(now, "The connection was changed", unsaved());
+      if (now && own?.revision !== connection.revision) return draw(now, tr("The connection was changed"), unsaved());
       if (own?.live) {
         live.replaceChildren(...erpLiveState(own.live));
         share?.follow(own.live.overview);
@@ -4963,18 +4956,18 @@ function erpSetup(packageId, plugin) {
       setTimeout(follow, 5000);
     };
     if (live) setTimeout(follow, connection.live.status?.condition === "connected" ? 5000 : 1500);
-    const uploads = live ? checkbox("Accept PDFs uploaded in the ERP", connection.live.uploads,
-      "People who enter vendor bills in the ERP can send PDFs to this organization's Inbox. BillCraft fetches them and reports the result. Nothing is accepted without your review.", true) : null;
+    const uploads = live ? checkbox(tr("Accept PDFs uploaded in the ERP"), connection.live.uploads,
+      tr("People who enter vendor bills in the ERP can send PDFs to this organization's Inbox. BillCraft fetches them and reports the result. Nothing is accepted without your review."), true) : null;
     if (uploads) uploads.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, uploads: !connection.live.uploads },
-      connection.live.uploads ? "Uploads from the ERP are off" : "Uploads from the ERP are on")(event);
-    const linking = live ? checkbox("Let people link invoices in the ERP", connection.live.links,
-      "The BillCraft page in the ERP then lists accepted invoices without an ERP record, with vendor, number, dates and total, next to ERP invoices that may be the same. People with the right to change the company's vendor bills link them there. BillCraft creates nothing in the ERP, and never links by itself.", true) : null;
+      connection.live.uploads ? tr("Uploads from the ERP are off") : tr("Uploads from the ERP are on"))(event);
+    const linking = live ? checkbox(tr("Let people link invoices in the ERP"), connection.live.links,
+      tr("The BillCraft page in the ERP then lists accepted invoices without an ERP record, with vendor, number, dates and total, next to ERP invoices that may be the same. People with the right to change the company's vendor bills link them there. BillCraft creates nothing in the ERP, and never links by itself."), true) : null;
     if (linking) linking.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, links: !connection.live.links },
-      connection.live.links ? "Links from the ERP are off" : "Links from the ERP are on")(event);
-    const vendors = live && connection.live.vendors != null ? checkbox("Sync vendors with the ERP", connection.live.vendors,
-      "Name, address, tax IDs, email and website of linked vendors then stay the same on both sides. Changed bank details always wait for a person. Nothing changes until you start the sync of a vendor under ERP Vendors. People with the right to change vendors in the ERP see the details of all vendors of this organization there, including bank details.", true) : null;
+      connection.live.links ? tr("Links from the ERP are off") : tr("Links from the ERP are on"))(event);
+    const vendors = live && connection.live.vendors != null ? checkbox(tr("Sync vendors with the ERP"), connection.live.vendors,
+      tr("Name, address, tax IDs, email and website of linked vendors then stay the same on both sides. Changed bank details always wait for a person. Nothing changes until you start the sync of a vendor under ERP Vendors. People with the right to change vendors in the ERP see the details of all vendors of this organization there, including bank details."), true) : null;
     if (vendors) vendors.input.onchange = (event) => send("PUT", "/requests", { revision: connection.revision, vendors: !connection.live.vendors },
-      connection.live.vendors ? "The vendor sync is off" : "The vendor sync is on. Start it under ERP Vendors")(event);
+      connection.live.vendors ? tr("The vendor sync is off") : tr("The vendor sync is on. Start it under ERP Vendors"))(event);
     const share = live && connection.live.overview ? erpOverviewSetting(connection.live.overview, (enabled, address, done) => (event) =>
       redrawing ? undefined : send("PUT", "/overview", { revision: connection.revision, enabled, address }, done)(event), kept?.links) : null;
     links = () => share?.typed();
@@ -4984,70 +4977,70 @@ function erpSetup(packageId, plugin) {
     // Before the approval, every request must be visible.
     const folded = enabled && requests.length > 4 ? requests.splice(3) : [];
     // Without the plugin, unattended sync still queues invoices, so it must be possible to turn it off.
-    const unattended = connection && (adapter || connection.unattended) ? checkbox("Send accepted invoices automatically", connection.unattended,
-      !adapter && isCurrent ? "While this is on, accepted invoices wait for the plugin and can be sent once it is installed and approved. You need the plugin to turn this on again."
-        : !isCurrent && !copies && connection.unattended ? "This applies again once this ERP is on. Until then, accepted invoices do not wait for it."
-        : connection.unattended || connection.can_sync_unattended ? "Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review."
-        : enabled ? "This plugin cannot update drafts and read them back, so you send drafts yourself." : "Available after you turn the connection on.", true) : null;
+    const unattended = connection && (adapter || connection.unattended) ? checkbox(tr("Send accepted invoices automatically"), connection.unattended,
+      !adapter && isCurrent ? tr("While this is on, accepted invoices wait for the plugin and can be sent once it is installed and approved. You need the plugin to turn this on again.")
+        : !isCurrent && !copies && connection.unattended ? tr("This applies again once this ERP is on. Until then, accepted invoices do not wait for it.")
+        : connection.unattended || connection.can_sync_unattended ? tr("Unattended sync sends invoices accepted from now on as drafts, and updates drafts that nobody edited in the ERP. Possible duplicates wait for your review.")
+        : enabled ? tr("This plugin cannot update drafts and read them back, so you send drafts yourself.") : tr("Available after you turn the connection on."), true) : null;
     if (unattended) {
       unattended.input.disabled = !connection.unattended && !(enabled && connection.can_sync_unattended);
       unattended.input.onchange = (event) => send("PUT", "/unattended", { revision: connection.revision, unattended: !connection.unattended },
-        connection.unattended ? "Unattended sync is off" : "Unattended sync is on")(event);
+        connection.unattended ? tr("Unattended sync is off") : tr("Unattended sync is on"))(event);
     }
     const sendCopies = (event) => {
-      const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, copies: true }, `${adapter.name} gets copies`);
+      const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, copies: true }, tr`${adapter.name} gets copies`);
       if (copies) return start(event);
-      confirmBox(`Use ${adapter.name} for copies`, `${nameOf(current)} stays the main ERP. ${adapter.name} also gets drafts of accepted invoices, updates of these drafts and the PDFs, with its own mappings. BillCraft reads no payments, bank data or vendor changes from it. Nothing is sent until you turn on “Send accepted invoices automatically” or send invoices yourself.`,
-        "Use for copies", () => start());
+      confirmBox(tr`Use ${adapter.name} for copies`, tr`${nameOf(current)} stays the main ERP. ${adapter.name} also gets drafts of accepted invoices, updates of these drafts and the PDFs, with its own mappings. BillCraft reads no payments, bank data or vendor changes from it. Nothing is sent until you turn on “Send accepted invoices automatically” or send invoices yourself.`,
+        tr("Use for copies"), () => start());
     };
     const turnOn = (event) => {
       const start = send("PUT", "/enabled", { enabled: true, revision: connection?.revision, package_revision: adapter.package_revision, turns_off: replaced?.id ?? null }, replaced
-        ? `${adapter.name} is on, and ${nameOf(replaced)} is off` : "The connection is on");
+        ? tr`${adapter.name} is on, and ${nameOf(replaced)} is off` : tr("The connection is on"));
       if (!replaced) return start(event);
       const name = nameOf(replaced);
-      confirmBox(`Switch to ${adapter.name}`, [
-        isOn(replaced) ? `An organization has one main ERP, so this turns ${name} off.` : `${name} is off already.`,
-        `It keeps its settings, key, mappings and linked invoices, and you can switch back.`,
-        `Invoices that wait for ${name} now, and those accepted before you switch back, are not sent there automatically. After switching back, send them under ERP Sync → Preview existing invoices.`,
-        replaced.live?.vendors ? "Its vendor sync also has to be started again for each vendor." : null,
+      confirmBox(tr`Switch to ${adapter.name}`, [
+        isOn(replaced) ? tr`An organization has one main ERP, so this turns ${name} off.` : tr`${name} is off already.`,
+        tr("It keeps its settings, key, mappings and linked invoices, and you can switch back."),
+        tr`Invoices that wait for ${name} now, and those accepted before you switch back, are not sent there automatically. After switching back, send them under ERP Sync → Preview existing invoices.`,
+        replaced.live?.vendors ? tr("Its vendor sync also has to be started again for each vendor.") : null,
       ].filter(Boolean).join(" "),
-        `Switch to ${adapter.name}`, () => start());
+        tr`Switch to ${adapter.name}`, () => start());
     };
     wrap.replaceChildren(...setupLayout({
       name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
-      meta: [`Organization: ${S.state?.organization || "this organization"}`, "ERP", adapter ? `Version ${displayVersion(adapter.version)}` : null],
-      state: enabled ? [copies ? "On as second ERP" : "On", "on"] : review ? ["Needs approval", "warn"] : connection ? ["Off", ""] : ["Not set up", ""],
-      action: enabled || review || copies ? button(enabled || review ? "Turn off" : "Stop copies", send("PUT", "/enabled", { enabled: false, revision: connection.revision }, "The connection is off")) : null,
+      meta: [tr`Organization: ${S.state?.organization || tr("this organization")}`, "ERP", adapter ? tr`Version ${displayVersion(adapter.version)}` : null],
+      state: enabled ? [copies ? tr("On as second ERP") : tr("On"), "on"] : review ? [tr("Needs approval"), "warn"] : connection ? [tr("Off"), ""] : [tr("Not set up"), ""],
+      action: enabled || review || copies ? button(enabled || review ? tr("Turn off") : tr("Stop copies"), send("PUT", "/enabled", { enabled: false, revision: connection.revision }, tr("The connection is off"))) : null,
       status,
     },
-    connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, "Install it again to use the connection. The settings stay.")) : null,
+    connection?.status === "adapter_missing" ? h("div", { class: "row" }, pluginMissing("erp", packageId, tr("Install it again to use the connection. The settings stay."))) : null,
     connection && !enabled && ERP_STATUS[connection.status] ? h("p", { class: "notice" }, ERP_STATUS[connection.status]) : null,
-    copies && !enabled && !review ? h("p", { class: "notice" }, "The copies are paused. If you stopped them, a transfer to this ERP was still open. Turn the copies on again, wait for the transfer or decide about it in the invoice details, and then stop them.") : null,
-    other.map((saved) => h("p", { class: "notice" }, isOn(saved) ? `${nameOf(saved)} is on in this organization. ${saved.copies ? "It gets copies of the invoices." : copies ? `It is the main ERP, and ${adapter?.name || packageId} gets copies of the invoices.`
-      : `You can set up ${adapter?.name || packageId} without changing it. Then either use it for copies of the invoices, or switch to it, which turns ${nameOf(saved)} off.`}`
-      : `${nameOf(saved)} is also set up in this organization, but off. Its settings stay.`)),
+    copies && !enabled && !review ? h("p", { class: "notice" }, tr("The copies are paused. If you stopped them, a transfer to this ERP was still open. Turn the copies on again, wait for the transfer or decide about it in the invoice details, and then stop them.")) : null,
+    other.map((saved) => h("p", { class: "notice" }, isOn(saved) ? tr`${nameOf(saved)} is on in this organization. ${saved.copies ? tr("It gets copies of the invoices.") : copies ? tr`It is the main ERP, and ${adapter?.name || packageId} gets copies of the invoices.`
+      : tr`You can set up ${adapter?.name || packageId} without changing it. Then either use it for copies of the invoices, or switch to it, which turns ${nameOf(saved)} off.`}`
+      : tr`${nameOf(saved)} is also set up in this organization, but off. Its settings stay.`)),
     adapter ? setupSection("connection",
-      field("ERP address", origin, "The address where you open the ERP, starting with https://."),
-      field(keyLabel, secretField(credential), `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
+      field(tr("ERP address"), origin, tr("The address where you open the ERP, starting with https://.")),
+      field(keyLabel, secretField(credential), tr`${adapter.authorization === "token" ? tr("Enter it as key:secret, without “token”.") : tr("Enter it without “Bearer”.")} Use an ERP account with access to this company only.`),
       erpKeyDate(connection?.credential_expires_at, keyLabel),
-      field("Company", h("div", {}, h("div", { class: "row" }, company, canList ? loadCompanies : null), companyNote, companyChoice),
-        `${ERP_COMPANY_HINTS[packageId] ?? "The company's ID or name, as the ERP identifies it."}${canList ? " Load companies shows the ones that the account can use, and fills this in." : ""}`),
+      field(tr("Company"), h("div", {}, h("div", { class: "row" }, company, canList ? loadCompanies : null), companyNote, companyChoice),
+        `${ERP_COMPANY_HINTS[packageId] ?? tr("The company's ID or name, as the ERP identifies it.")}${canList ? tr(" Load companies shows the ones that the account can use, and fills this in.") : ""}`),
       h("div", { class: "row" },
-        connection?.credential_saved ? button(`Remove ${keyLabel}`, send("PUT", "/credential", { revision: connection.revision, credential: null }, `The ${keyLabel} was removed and the connection is off`)) : null),
+        connection?.credential_saved ? button(tr`Remove ${keyLabel}`, send("PUT", "/credential", { revision: connection.revision, credential: null }, tr`The ${keyLabel} was removed and the connection is off`)) : null),
       bar.testRow, result) : null,
     adapter ? setupSection("requests", setupRequests(requests),
-      folded.length ? h("details", {}, h("summary", {}, `Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
+      folded.length ? h("details", {}, h("summary", {}, tr`Show ${folded.length} more requests`), setupRequests(folded)) : null) : null,
     unattended ? setupSection("options", unattended,
-      adapter && (isCurrent || copies) && h("div", { class: "row" }, h("a", { class: "btn", href: erpHash("erp-mappings", copies && connection) }, "Map vendors and tags"), h("a", { class: "btn", href: erpHash("erp-sync", copies && connection) }, "Open ERP Sync"), isCurrent && h("a", { class: "btn", href: "#/settings/erp-bank" }, "Open bank data"))) : null,
+      adapter && (isCurrent || copies) && h("div", { class: "row" }, h("a", { class: "btn", href: erpHash("erp-mappings", copies && connection) }, tr("Map vendors and tags")), h("a", { class: "btn", href: erpHash("erp-sync", copies && connection) }, tr("Open ERP Sync")), isCurrent && h("a", { class: "btn", href: "#/settings/erp-bank" }, tr("Open bank data")))) : null,
     live ? setupSection("live", live, uploads, linking, vendors, share) : null,
     adapter && (!enabled || copies) ? setupSection("enable", h("div", { class: "row" },
-      copies && !enabled ? button(review ? "Approve and turn on for copies" : "Turn on for copies", afterSaving(sendCopies), "primary") : null,
-      button(copies ? "Switch to this ERP" : review ? "Approve and turn on" : "Turn on", afterSaving(turnOn), copies ? "" : "primary"),
-      connection && current && !isCurrent && !copies ? button("Use for copies", afterSaving(sendCopies)) : null)) : null,
-    setupSection("remove", h("p", { class: "muted" }, "Records in the ERP stay unchanged."), h("div", { class: "row" },
-      connection ? button("Remove connection", () => confirmBox("Remove ERP connection", `Remove the connection of ${adapter?.name || packageId}, its key and its mappings? Records in the ERP stay unchanged.`, "Remove",
-        () => send("DELETE", "", { revision: connection.revision }, "Connection removed")()), "danger") : null,
-      plugin ? button("Delete plugin", () => deletePlugin(plugin), "danger") : h("a", { class: "btn", href: "#/settings/plugins/erp" }, "Browse ERP plugins")))));
+      copies && !enabled ? button(review ? tr("Approve and turn on for copies") : tr("Turn on for copies"), afterSaving(sendCopies), "primary") : null,
+      button(copies ? tr("Switch to this ERP") : review ? tr("Approve and turn on") : tr("Turn on"), afterSaving(turnOn), copies ? "" : "primary"),
+      connection && current && !isCurrent && !copies ? button(tr("Use for copies"), afterSaving(sendCopies)) : null)) : null,
+    setupSection("remove", h("p", { class: "muted" }, tr("Records in the ERP stay unchanged.")), h("div", { class: "row" },
+      connection ? button(tr("Remove connection"), () => confirmBox(tr("Remove ERP connection"), tr`Remove the connection of ${adapter?.name || packageId}, its key and its mappings? Records in the ERP stay unchanged.`, tr("Remove"),
+        () => send("DELETE", "", { revision: connection.revision }, tr("Connection removed"))()), "danger") : null,
+      plugin ? button(tr("Delete plugin"), () => deletePlugin(plugin), "danger") : h("a", { class: "btn", href: "#/settings/plugins/erp" }, tr("Browse ERP plugins"))))));
   };
   api("GET", "/api/erp-connection").then((overview) => draw(overview), (error) => {
     if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message));
@@ -5063,20 +5056,20 @@ const erpRecord = (record) => h("span", {}, record.url ? h("a", { href: record.u
 // What the ERP says about a vendor or tag, as one phrase.
 function erpResolution(found) {
   return ({
-    mapped: () => `Mapped to ${found.record.label}`,
-    unmapped: () => "Not mapped to an ERP record",
-    deleted: () => `“${found.label}” no longer exists in the ERP`,
-    regrouped: () => "The tag's group was deleted. Confirm the ERP record again",
-    suggested: () => `The ERP suggests “${found.record.label}”. Confirm it or choose another record`,
-    ambiguous: () => `${found.records.length} ERP records match. Choose one`,
-    unsupported: () => "The ERP adapter cannot check this",
+    mapped: () => tr`Mapped to ${found.record.label}`,
+    unmapped: () => tr("Not mapped to an ERP record"),
+    deleted: () => tr`“${found.label}” no longer exists in the ERP`,
+    regrouped: () => tr("The tag's group was deleted. Confirm the ERP record again"),
+    suggested: () => tr`The ERP suggests “${found.record.label}”. Confirm it or choose another record`,
+    ambiguous: () => tr`${found.records.length} ERP records match. Choose one`,
+    unsupported: () => tr("The ERP adapter cannot check this"),
   })[found.status]();
 }
 
 function erpMappings(erp, picker) {
   const org = currentOrg;
   const status = h("p", { class: "small", role: "status" }, "");
-  const list = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const list = h("div", {}, h("p", { class: "muted" }, tr("Loading…")));
   let listing = null, found = { vendors: {}, tags: {} }, checking = 0;
   const show = (reply, message = "") => {
     if (org !== currentOrg) return;
@@ -5093,20 +5086,20 @@ function erpMappings(erp, picker) {
     for (let at = 0; at < vendors.length; at += 20) parts.push({ vendors: vendors.slice(at, at + 20), tags: [] });
     try {
       for (const [index, part] of parts.entries()) {
-        status.textContent = `Checking in the ERP… ${index + 1} of ${parts.length}`;
+        status.textContent = tr`Checking in the ERP… ${index + 1} of ${parts.length}`;
         const reply = await api("POST", "/api/erp-mappings/check", { revision: listing.revision, ...part });
         if (org !== currentOrg || run !== checking) return;
         Object.assign(found.vendors, reply.vendors); Object.assign(found.tags, reply.tags);
         draw();
       }
-      status.textContent = withVendors ? "Mappings checked" : "";
+      status.textContent = withVendors ? tr("Mappings checked") : "";
     } catch (error) { if (run === checking) failed(error); }
   };
   // Drafts that were sent without the tag can receive it now.
   const offerUpdates = async () => {
     const sync = await api("GET", erpPath("/api/erp-sync", erp)).catch(() => null);
     const count = sync?.unattended ? 0 : sync?.links.filter((link) => link.can_send && link.changes.some((change) => change.field === "tags")).length;
-    if (count && org === currentOrg) status.replaceChildren(`${count} ${count === 1 ? "draft was" : "drafts were"} sent with other tags. `, h("a", { href: erpHash("erp-sync", erp) }, "Review and update"));
+    if (count && org === currentOrg) status.replaceChildren(trn(count, "{0} draft was sent with other tags.", "{0} drafts were sent with other tags.", count), " ", h("a", { href: erpHash("erp-sync", erp) }, tr("Review and update")));
   };
   const save = async (kind, item, target) => {
     const reply = await api("PUT", "/api/erp-mappings", { revision: listing.revision, subject: kind, id: item.id, target })
@@ -5114,11 +5107,11 @@ function erpMappings(erp, picker) {
     // A check that is still running may answer for the previous record.
     checking++;
     delete found[kind + "s"][item.id];
-    show(reply, target ? `${item.name} is mapped` : `${item.name} is no longer mapped`);
+    show(reply, target ? tr`${item.name} is mapped` : tr`${item.name} is no longer mapped`);
     if (target && kind === "tag") offerUpdates();
   };
   const choose = (kind, item, resolution) => {
-    const text = inp(item.name, { "aria-label": "Search the ERP", placeholder: "Leave empty to list all" });
+    const text = inp(item.name, { "aria-label": tr("Search the ERP"), placeholder: tr("Leave empty to list all") });
     const results = h("div", { class: "rows", style: "margin-top:10px" });
     const note = h("p", { class: "small muted", role: "status" });
     let close, searches = 0;
@@ -5127,33 +5120,33 @@ function erpMappings(erp, picker) {
       target.disabled = true;
       try { await save(kind, item, record.id); close(); } catch (error) { note.textContent = error.message; target.disabled = false; }
     };
-    const offer = (records) => results.replaceChildren(...records.map((record) => h("div", { class: "rowi" }, h("div", { class: "t" }, erpRecord(record)), h("button", { class: "btn sm", onclick: pick(record) }, "Choose"))));
+    const offer = (records) => results.replaceChildren(...records.map((record) => h("div", { class: "rowi" }, h("div", { class: "t" }, erpRecord(record)), h("button", { class: "btn sm", onclick: pick(record) }, tr("Choose")))));
     const search = async () => {
       const run = ++searches;
-      note.textContent = "Searching…";
+      note.textContent = tr("Searching…");
       try {
         const reply = await api("POST", "/api/erp-mappings/search", { revision: listing.revision, subject: kind, text: text.value });
         if (run !== searches) return;
         offer(reply.items);
-        note.textContent = !reply.items.length ? "Nothing found. Try a shorter text." : reply.more ? "There are more matches. Enter a longer text to narrow them down." : "";
+        note.textContent = !reply.items.length ? tr("Nothing found. Try a shorter text.") : reply.more ? tr("There are more matches. Enter a longer text to narrow them down.") : "";
       } catch (error) { if (run === searches) note.textContent = erpFailure(error); }
     };
     text.addEventListener?.("keydown", (event) => { if (event.key === "Enter") search(); });
     const matching = resolution?.status === "ambiguous" ? resolution.records : resolution?.status === "suggested" ? [resolution.record] : [];
     offer(matching);
-    if (matching.length) note.textContent = "The ERP links these records to the tag. You can also search for another one.";
-    close = modal(`ERP record for ${item.name}`, [
-      field(kind === "vendor" ? "Search ERP vendors" : "Search ERP records for tags", h("div", { class: "row", style: "flex-wrap:nowrap" }, text, h("button", { class: "btn", onclick: search }, "Search"))),
+    if (matching.length) note.textContent = tr("The ERP links these records to the tag. You can also search for another one.");
+    close = modal(tr`ERP record for ${item.name}`, [
+      field(kind === "vendor" ? tr("Search ERP vendors") : tr("Search ERP records for tags"), h("div", { class: "row", style: "flex-wrap:nowrap" }, text, h("button", { class: "btn", onclick: search }, tr("Search")))),
       note, results], []);
     if (!matching.length) search();
   };
   const exclude = (tag) => async (event) => {
     const input = event.target;
     input.disabled = true;
-    try { show(await api("PUT", "/api/erp-mappings/exclusion", { tag: tag.id, excluded: input.checked, ...(erp && { connection: erp.id }) }), "Saved"); }
+    try { show(await api("PUT", "/api/erp-mappings/exclusion", { tag: tag.id, excluded: input.checked, ...(erp && { connection: erp.id }) }), tr("Saved")); }
     catch (error) { input.checked = tag.excluded; input.disabled = false; failed(error); }
   };
-  const REQUIRED = { optional: "Invoices are sent without this tag unless it is mapped", warning: "Warns unless it is mapped", error: "Blocks its invoices unless it is mapped" };
+  const REQUIRED = { optional: tr("Invoices are sent without this tag unless it is mapped"), warning: tr("Warns unless it is mapped"), error: tr("Blocks its invoices unless it is mapped") };
   const draw = () => {
     const connected = !!listing.revision;
     const state = (kind, item) => {
@@ -5164,29 +5157,29 @@ function erpMappings(erp, picker) {
     };
     const row = (kind) => (item) => {
       const resolution = state(kind, item);
-      const about = kind === "tag" ? `${item.group ? `${item.group} · ` : ""}${item.excluded ? "Its invoices stay out of the ERP" : REQUIRED[item.requirement]}` : null;
+      const about = kind === "tag" ? `${item.group ? `${item.group} · ` : ""}${item.excluded ? tr("Its invoices stay out of the ERP") : REQUIRED[item.requirement]}` : null;
       return h("div", { class: "rowi" },
         h("div", { class: "t" }, h("div", {}, h("b", {}, item.name)),
-          h("div", { class: "d" }, resolution.status === "mapped" ? ["Mapped to ", erpRecord(resolution.record)] : erpResolution(resolution)),
+          h("div", { class: "d" }, resolution.status === "mapped" ? [tr("Mapped to "), erpRecord(resolution.record)] : erpResolution(resolution)),
           about ? h("div", { class: "d" }, about) : null),
-        kind === "tag" ? h("label", { class: "small" }, h("input", { type: "checkbox", checked: item.excluded, "aria-label": `Exclude invoices tagged ${item.name}`, onchange: exclude(item) }), " Exclude") : null,
-        connected ? h("button", { class: "btn sm", "aria-label": `Choose the ERP record for ${item.name}`, onclick: () => choose(kind, item, resolution) }, item.target ? "Change" : "Choose") : null,
-        connected && item.target ? h("button", { class: "btn sm ghost", "aria-label": `Remove the mapping of ${item.name}`, onclick: () => save(kind, item, null).catch(failed) }, "Remove") : null);
+        kind === "tag" ? h("label", { class: "small" }, trParts`${h("input", { type: "checkbox", checked: item.excluded, "aria-label": tr`Exclude invoices tagged ${item.name}`, onchange: exclude(item) })} Exclude`) : null,
+        connected ? h("button", { class: "btn sm", "aria-label": tr`Choose the ERP record for ${item.name}`, onclick: () => choose(kind, item, resolution) }, item.target ? tr("Change") : tr("Choose")) : null,
+        connected && item.target ? h("button", { class: "btn sm ghost", "aria-label": tr`Remove the mapping of ${item.name}`, onclick: () => save(kind, item, null).catch(failed) }, tr("Remove")) : null);
     };
     const sections = (kind, items, empty) => {
-      const groups = [["Several ERP records match", ["ambiguous"]], ["Needs attention", ["deleted", "regrouped", "suggested", "unsupported"]], ["Not mapped", ["unmapped"]], ["Mapped", ["mapped"]]];
+      const groups = [[tr("Several ERP records match"), ["ambiguous"]], [tr("Needs attention"), ["deleted", "regrouped", "suggested", "unsupported"]], [tr("Not mapped"), ["unmapped"]], [tr("Mapped"), ["mapped"]]];
       const parts = groups.map(([title, states]) => [title, items.filter((item) => states.includes(state(kind, item).status))]).filter(([, rows]) => rows.length);
       return parts.length ? parts.map(([title, rows]) => [h("h3", {}, `${title} (${rows.length})`), h("div", { class: "rows" }, rows.map(row(kind)))]) : h("p", { class: "muted" }, empty);
     };
     list.replaceChildren(...[
-      connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, `${listing.erp} · Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => check(true) }, "Check mappings"))
-        : h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to map vendors and tags."),
-      h("h2", {}, "Tags"),
-      h("p", { class: "muted small" }, "Exclude keeps all invoices with the tag out of the ERP, for example Private. Exports are not affected."),
-      sections("tag", listing.tags, "No tags yet."),
-      h("h2", {}, "Vendors"),
-      h("p", { class: "muted small" }, "An invoice can only be sent if its vendor is mapped."),
-      sections("vendor", listing.vendors, "No vendors yet."),
+      connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, tr`${listing.erp} · Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => check(true) }, tr("Check mappings")))
+        : h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to map vendors and tags.`),
+      h("h2", {}, tr("Tags")),
+      h("p", { class: "muted small" }, tr("Exclude keeps all invoices with the tag out of the ERP, for example Private. Exports are not affected.")),
+      sections("tag", listing.tags, tr("No tags yet.")),
+      h("h2", {}, tr("Vendors")),
+      h("p", { class: "muted small" }, tr("An invoice can only be sent if its vendor is mapped.")),
+      sections("vendor", listing.vendors, tr("No vendors yet.")),
     ].flat(Infinity).filter(Boolean));
   };
   api("GET", erpPath("/api/erp-mappings", erp)).then((reply) => {
@@ -5194,53 +5187,53 @@ function erpMappings(erp, picker) {
     if (org === currentOrg && reply.revision && reply.tags.length) return check(false);
   }, (error) => { if (org === currentOrg) list.replaceChildren(h("p", { class: "notice" }, error.message)); });
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, "Choose which ERP record each vendor and tag belongs to. BillCraft saves the record's ID, so you can rename either side."), picker, status, list);
+    h("p", { class: "muted" }, tr("Choose which ERP record each vendor and tag belongs to. BillCraft saves the record's ID, so you can rename either side.")), picker, status, list);
 }
 
 const ERP_PREVIEW = {
-  blocked: ["Blocked", "red"], warning: ["Ready with warnings", "amber"], ready: ["Ready", "green"],
-  in_erp: ["Already in the ERP", ""], excluded: ["Excluded", ""],
+  blocked: [tr("Blocked"), "red"], warning: [tr("Ready with warnings"), "amber"], ready: [tr("Ready"), "green"],
+  in_erp: [tr("Already in the ERP"), ""], excluded: [tr("Excluded"), ""],
 };
-const ERP_PAYMENT = { iban: "IBAN", reference: "payment reference" };
+const ERP_PAYMENT = { iban: "IBAN", reference: tr("payment reference") };
 
 // Why an invoice has its status in the preview.
 function erpFinding(found) {
-  const records = () => found.records.map((record, index) => [index ? ", " : "", record.url ? h("a", { href: record.url, target: "_blank", rel: "noreferrer" }, record.id) : record.id, ` (${record.kind === "credit_note" ? "credit note, " : ""}${record.state})`]);
+  const records = () => found.records.map((record, index) => [index ? ", " : "", record.url ? h("a", { href: record.url, target: "_blank", rel: "noreferrer" }, record.id) : record.id, ` (${record.kind === "credit_note" ? `${tr("credit note")}, ` : ""}${STATES[record.state] || record.state})`]);
   const tag = () => {
-    const effect = found.level === "blocked" ? "" : " The invoice is sent without this tag.";
+    const effect = found.level === "blocked" ? "" : tr(" The invoice is sent without this tag.");
     const matches = found.resolution.status === "ambiguous" ? ` (${found.resolution.records.map((record) => `${record.label} · ${record.id}`).join(", ")})` : "";
-    return `Tag ${found.tag}${found.group ? ` in ${found.group}` : ""}: ${erpResolution(found.resolution)}${matches}.${effect}`;
+    return tr`Tag ${found.group ? `${found.group}: ${found.tag}` : found.tag}: ${erpResolution(found.resolution)}${matches}.${effect}`;
   };
   return ({
-    test_invoice: () => "This is a test invoice. The integration that made it does not allow exports or the ERP.",
-    excluded_by_tag: () => `Excluded by the tag ${found.tag}.`,
-    deleted: () => "The invoice is in Recently Deleted.",
-    not_accepted: () => "Accept the invoice in the Inbox first.",
-    unsupported_type: () => `${TYPE_LABELS[found.document_type] || found.document_type} is not supported. Only invoices and credit notes from suppliers can be sent.`,
-    credit_notes_unsupported: () => "The installed ERP connector cannot create credit notes. Update it and the BillCraft module in the ERP.",
-    negative_total: () => "An invoice with a negative total cannot be sent. If it is a credit note, change its type to Credit Note.",
-    type_question: () => "This may be a credit note. Open the invoice and answer the question.",
-    number_not_checked: () => "BillCraft still reads the PDF text to check whether this invoice is already here.",
-    same_invoice: () => "Another document seems to be the same invoice. Open the invoice and compare them.",
-    type_not_checked: () => "BillCraft still reads the PDF text to check whether this is a credit note.",
-    awaiting_text: () => "Tagging rules are still waiting for the PDF text.",
-    undecided_rules: () => found.exclusion ? `The PDF text could not be read completely, so a tagging rule could not decide whether to add ${found.exclusion}, which excludes invoices.`
-      : "The PDF text could not be read completely, so tagging rules may have missed a tag. Check the tags.",
-    missing_number: () => "The invoice number is missing.",
-    missing_date: () => "The invoice date is missing.",
-    missing_total: () => "The total is missing.",
-    missing_currency: () => "The currency is missing.",
-    unclear_tax_signs: () => "The tax of this credit note is negative. It is unclear whether that corrects an earlier tax. Enter the subtotal or the taxable base, so that BillCraft can tell.",
-    invalid_tax_or_subtotal: () => "The saved subtotal or tax details cannot be sent as exact ERP amounts. Check these values in the invoice.",
-    missing_vendor: () => "Choose a vendor for the invoice.",
-    missing_group: () => `A tag from ${found.group} is missing.`,
-    vendor: () => `Vendor: ${erpResolution(found.resolution)}.`,
+    test_invoice: () => tr("This is a test invoice. The integration that made it does not allow exports or the ERP."),
+    excluded_by_tag: () => tr`Excluded by the tag ${found.tag}.`,
+    deleted: () => tr("The invoice is in Recently Deleted."),
+    not_accepted: () => tr("Accept the invoice in the Inbox first."),
+    unsupported_type: () => tr`${TYPE_LABELS[found.document_type] || found.document_type} is not supported. Only invoices and credit notes from suppliers can be sent.`,
+    credit_notes_unsupported: () => tr("The installed ERP connector cannot create credit notes. Update it and the BillCraft module in the ERP."),
+    negative_total: () => tr("An invoice with a negative total cannot be sent. If it is a credit note, change its type to Credit Note."),
+    type_question: () => tr("This may be a credit note. Open the invoice and answer the question."),
+    number_not_checked: () => tr("BillCraft still reads the PDF text to check whether this invoice is already here."),
+    same_invoice: () => tr("Another document seems to be the same invoice. Open the invoice and compare them."),
+    type_not_checked: () => tr("BillCraft still reads the PDF text to check whether this is a credit note."),
+    awaiting_text: () => tr("Tagging rules are still waiting for the PDF text."),
+    undecided_rules: () => found.exclusion ? tr`The PDF text could not be read completely, so a tagging rule could not decide whether to add ${found.exclusion}, which excludes invoices.`
+      : tr("The PDF text could not be read completely, so tagging rules may have missed a tag. Check the tags."),
+    missing_number: () => tr("The invoice number is missing."),
+    missing_date: () => tr("The invoice date is missing."),
+    missing_total: () => tr("The total is missing."),
+    missing_currency: () => tr("The currency is missing."),
+    unclear_tax_signs: () => tr("The tax of this credit note is negative. It is unclear whether that corrects an earlier tax. Enter the subtotal or the taxable base, so that BillCraft can tell."),
+    invalid_tax_or_subtotal: () => tr("The saved subtotal or tax details cannot be sent as exact ERP amounts. Check these values in the invoice."),
+    missing_vendor: () => tr("Choose a vendor for the invoice."),
+    missing_group: () => tr`A tag from ${found.group} is missing.`,
+    vendor: () => tr`Vendor: ${erpResolution(found.resolution)}.`,
     tag,
-    in_erp: () => ["The ERP already has this invoice: ", records()],
-    same_number: () => ["The ERP has an invoice with this number from this vendor: ", records()],
-    duplicates_not_checked: () => "The ERP adapter cannot check for duplicates.",
-    ambiguous_payment: () => `Several values for the ${ERP_PAYMENT[found.field]}: ${found.values.join(", ")}. Review the payment details.`,
-    unreviewed_payment: () => `The ${ERP_PAYMENT[found.field]} ${found.value} was found but not reviewed.`,
+    in_erp: () => [tr("The ERP already has this invoice: "), records()],
+    same_number: () => [tr("The ERP has an invoice with this number from this vendor: "), records()],
+    duplicates_not_checked: () => tr("The ERP adapter cannot check for duplicates."),
+    ambiguous_payment: () => tr`Several values for the ${ERP_PAYMENT[found.field]}: ${found.values.join(", ")}. Review the payment details.`,
+    unreviewed_payment: () => tr`The ${ERP_PAYMENT[found.field]} ${found.value} was found but not reviewed.`,
   })[found.code]?.() ?? found.code;
 }
 
@@ -5248,7 +5241,7 @@ async function erpPreview(ids, erp = null) {
   const org = currentOrg;
   const { revision } = await api("GET", erpPath("/api/erp-mappings", erp));
   if (org !== currentOrg) return;
-  if (!revision) return needsSettings("Connect an ERP first", "#/settings/erp");
+  if (!revision) return needsSettings(tr("Connect an ERP first"), "#/settings/erp");
   const progress = h("p", { role: "status" }, "");
   const results = h("div", {});
   const rows = [];
@@ -5270,22 +5263,22 @@ async function erpPreview(ids, erp = null) {
         batch.forEach((token) => selected.delete(token));
         for (const row of rows.filter((row) => batch.includes(row.transfer_token))) {
           row.transfer_token = null;
-          row.transfer_issue = "Queued for the ERP. Open the invoice details for the status.";
+          row.transfer_issue = tr("Queued for the ERP. Open the invoice details for the status.");
         }
         if (org === currentOrg) {
           document.querySelectorAll(".erp-transfer").forEach((panel) => panel.dispatchEvent(new Event("erp-transfer-queued")));
         }
         draw();
       }
-      progress.textContent = `${queued} ${queued === 1 ? "invoice queued" : "invoices queued"} for the ERP.`;
+      progress.textContent = trn(queued, "{0} invoice queued for the ERP.", "{0} invoices queued for the ERP.", queued);
     } catch (error) {
       progress.className = "notice";
-      progress.textContent = `${queued ? `${queued} queued. ` : ""}${error.message}`;
+      progress.textContent = `${queued ? tr`${queued} queued. ` : ""}${error.message}`;
     } finally { sending = false; draw(); }
-  } }, "Send drafts to ERP");
+  } }, tr("Send drafts to ERP"));
   const linked = (row) => {
     selected.delete(row.transfer_token);
-    Object.assign(row, { status: "in_erp", linked: true, transfer_token: null, transfer_issue: "Linked. BillCraft changed nothing in the ERP." });
+    Object.assign(row, { status: "in_erp", linked: true, transfer_token: null, transfer_issue: tr("Linked. BillCraft changed nothing in the ERP.") });
     if (org === currentOrg) document.querySelectorAll(".erp-link").forEach((panel) => panel.dispatchEvent(new Event("erp-link-changed")));
     draw();
   };
@@ -5298,13 +5291,13 @@ async function erpPreview(ids, erp = null) {
       const group = rows.filter((row) => row.status === status);
       return group.length ? [h("h3", {}, `${label} (${group.length})`), h("div", { class: "rows" }, group.map((row) => h("div", { class: "rowi" },
         row.transfer_token ? h("input", { type: "checkbox", checked: selected.has(row.transfer_token), disabled: sending,
-          "aria-label": `Send ${row.vendor || "invoice"} ${row.invoice_number} to ERP`,
+          "aria-label": tr`Send ${row.vendor || "invoice"} ${row.invoice_number} to ERP`,
           onchange: (event) => {
             if (event.target.checked) selected.add(row.transfer_token);
             else selected.delete(row.transfer_token);
             update();
           } }) : null,
-        h("div", { class: "t" }, h("div", {}, h("b", {}, row.vendor || "Unknown Vendor"), ` ${row.invoice_number || ""} `, h("span", { class: "muted" }, fmtDate(row.date))),
+        h("div", { class: "t" }, h("div", {}, h("b", {}, row.vendor || tr("Unknown Vendor")), ` ${row.invoice_number || ""} `, h("span", { class: "muted" }, fmtDate(row.date))),
           row.findings.map((found) => h("div", { class: "d" }, erpFinding(found))),
           row.transfer_issue ? h("div", { class: "d" }, row.transfer_issue) : null, erpAttachButtons(row, revision, linked)),
         h("span", { class: `badge ${color}` }, label))))] : [];
@@ -5312,12 +5305,12 @@ async function erpPreview(ids, erp = null) {
     update();
   };
   const picker = erpPicker(erp, (other) => { progress.closest(".modal-back").remove(); erpPreview(ids, other).catch(fail); });
-  modal("ERP preview", [h("p", { class: "muted" }, "Review the selected invoices before sending them as drafts with their original PDFs."), picker, progress, results,
+  modal(tr("ERP preview"), [h("p", { class: "muted" }, tr("Review the selected invoices before sending them as drafts with their original PDFs.")), picker, progress, results,
     h("div", { class: "row" }, send,
-      only("admin", h("a", { href: erpHash("erp-mappings", erp), onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, "Open ERP mappings")))], [], true);
+      only("admin", h("a", { href: erpHash("erp-mappings", erp), onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, tr("Open ERP mappings"))))], [], true);
   try {
     for (let at = 0; at < ids.length; at += 10) {
-      progress.textContent = `Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
+      progress.textContent = tr`Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
       const reply = await api("POST", "/api/erp-preview", { revision, ids: ids.slice(at, at + 10) });
       if (org !== currentOrg || !progress.isConnected) return;
       rows.push(...reply.invoices);
@@ -5326,11 +5319,11 @@ async function erpPreview(ids, erp = null) {
     }
     checked = true;
     update();
-    progress.textContent = `${rows.length} ${rows.length === 1 ? "invoice was" : "invoices were"} checked.`;
+    progress.textContent = trn(rows.length, "{0} invoice was checked.", "{0} invoices were checked.", rows.length);
   } catch (error) {
     const left = ids.length - rows.length;
     progress.className = "notice";
-    progress.textContent = `The preview stopped: ${erpFailure(error)} ${left} ${left === 1 ? "invoice was" : "invoices were"} not checked.`;
+    progress.textContent = trn(left, "The preview stopped: {0} {1} invoice was not checked.", "The preview stopped: {0} {1} invoices were not checked.", erpFailure(error), left);
   }
 }
 
@@ -5339,38 +5332,38 @@ function erpAttachButtons(row, revision, done) {
   if (row.linked) return null;
   const records = row.findings.filter((found) => found.code === "same_number" || found.code === "in_erp").flatMap((found) => found.records).filter((record) => record.state !== "cancelled");
   return records.length ? h("div", { class: "row" }, records.map((record) => h("button", { class: "btn sm", onclick: () => confirmBox(
-    "Link ERP invoice", `Link ${row.vendor || "this invoice"} ${row.invoice_number || ""} to the ERP invoice ${record.id}? This changes nothing in the ERP and does not upload the PDF. You can compare both afterwards.`,
-    "Link", async () => {
+    tr("Link ERP invoice"), tr`Link ${row.vendor || tr("this invoice")} ${row.invoice_number || ""} to the ERP invoice ${record.id}? This changes nothing in the ERP and does not upload the PDF. You can compare both afterwards.`,
+    tr("Link"), async () => {
       await api("POST", "/api/erp-links", { revision, document: row.id, record: record.id }).catch((error) => { throw new Error(erpFailure(error)); });
       done(row);
-    }) }, `Link to ${record.id}`))) : null;
+    }) }, tr`Link to ${record.id}`))) : null;
 }
 
 const ERP_LINK_STATUS = {
-  in_sync: ["Draft up to date", "green"],
-  updating: ["Updating ERP draft", "amber"],
-  kept: ["ERP version kept", ""],
-  changes_not_sent: ["Changes not sent", "amber"],
-  blocked: ["Draft cannot be updated", "red"],
-  other_kind: ["Wrong type in the ERP", "red"],
-  edited: ["Edited in the ERP", "amber"],
-  posted: ["Posted", "green"],
-  correct_in_erp: ["Correct in the ERP", "red"],
-  cancelled: ["Cancelled in the ERP", "red"],
-  deleted: ["Deleted in the ERP", "red"],
+  in_sync: [tr("Draft up to date"), "green"],
+  updating: [tr("Updating ERP draft"), "amber"],
+  kept: [tr("ERP version kept"), ""],
+  changes_not_sent: [tr("Changes not sent"), "amber"],
+  blocked: [tr("Draft cannot be updated"), "red"],
+  other_kind: [tr("Wrong type in the ERP"), "red"],
+  edited: [tr("Edited in the ERP"), "amber"],
+  posted: [tr("Posted"), "green"],
+  correct_in_erp: [tr("Correct in the ERP"), "red"],
+  cancelled: [tr("Cancelled in the ERP"), "red"],
+  deleted: [tr("Deleted in the ERP"), "red"],
 };
 const ERP_ORPHAN = {
-  gone: "The invoice was permanently deleted in BillCraft.",
-  deleted: "The invoice is in Recently Deleted.",
-  ignored: "The invoice is ignored in BillCraft.",
-  not_accepted: "The invoice is back in the Inbox.",
-  excluded: "A tag now excludes the invoice from the ERP.",
+  gone: tr("The invoice was permanently deleted in BillCraft."),
+  deleted: tr("The invoice is in Recently Deleted."),
+  ignored: tr("The invoice is ignored in BillCraft."),
+  not_accepted: tr("The invoice is back in the Inbox."),
+  excluded: tr("A tag now excludes the invoice from the ERP."),
 };
-const ERP_KINDS = { invoice: "Invoice", credit_note: "Credit note" };
+const ERP_KINDS = { invoice: tr("Invoice"), credit_note: tr("Credit note") };
 const ERP_FIELDS = {
-  kind: "Type", credited_invoice: "Credited invoice",
-  vendor: "Vendor", tags: "Tags", invoice_number: "Invoice number", invoice_date: "Invoice date", posting_date: "Posting date", due_date: "Due date",
-  service_period: "Service period", total: "Total", subtotal: "Subtotal", taxes: "Taxes", payee: "Payee", iban: "IBAN", bic: "BIC", reference: "Payment reference", remittance: "Remittance text",
+  kind: tr("Type"), credited_invoice: tr("Credited invoice"),
+  vendor: tr("Vendor"), tags: tr("Tags"), invoice_number: tr("Invoice number"), invoice_date: tr("Invoice date"), posting_date: tr("Posting date"), due_date: tr("Due date"),
+  service_period: tr("Service period"), total: tr("Total"), subtotal: tr("Subtotal"), taxes: tr("Taxes"), payee: tr("Payee"), iban: "IBAN", bic: "BIC", reference: tr("Payment reference"), remittance: tr("Remittance text"),
 };
 
 function erpDifferences(title, rows) {
@@ -5386,26 +5379,26 @@ function erpLinkContent(link, act) {
   const button = (text, action) => h("button", { class: "btn sm", onclick: () => act(link, action) }, text);
   return [
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
-      link.url ? h("a", { href: link.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : h("span", { class: "muted" }, `ERP record ${link.record}`),
-      h("span", { class: "muted" }, link.checked_at ? `Checked ${new Date(link.checked_at * 1000).toLocaleString(locale)}` : "Not checked yet")),
-    link.linked ? h("div", { class: "muted" }, `Linked in the ERP${link.linked.person ? ` by ${link.linked.person}` : ""} on ${new Date(link.linked.at * 1000).toLocaleString(locale)}`) : null,
-    link.orphan ? h("div", {}, `${ERP_ORPHAN[link.orphan]} The ERP record stays unchanged. Decide in the ERP what happens to it.`) : null,
-    link.status === "edited" ? (link.edits.length ? erpDifferences(link.edits_from_sent ? "ERP version compared with what BillCraft sent" : "Changed in the ERP", link.edits)
-      : h("div", {}, "The draft changed in the ERP, but not in a value that BillCraft can compare.")) : null,
-    erpDifferences(link.status === "correct_in_erp" ? "BillCraft has other values. BillCraft never changes a posted invoice, so correct it in the ERP" : "Changes in BillCraft that the ERP does not have", link.changes),
-    link.can_overwrite ? erpDifferences("Overwrite would change in the ERP", link.overwrite) : null,
-    link.status === "other_kind" ? h("div", {}, "The type changed after the transfer, and BillCraft cannot change it in the ERP. Delete the draft in the ERP, choose Check now and send it again.") : null,
+      link.url ? h("a", { href: link.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : h("span", { class: "muted" }, tr`ERP record ${link.record}`),
+      h("span", { class: "muted" }, link.checked_at ? tr`Checked ${new Date(link.checked_at * 1000).toLocaleString(locale)}` : tr("Not checked yet"))),
+    link.linked ? h("div", { class: "muted" }, link.linked.person ? tr`Linked in the ERP by ${link.linked.person} on ${new Date(link.linked.at * 1000).toLocaleString(locale)}` : tr`Linked in the ERP on ${new Date(link.linked.at * 1000).toLocaleString(locale)}`) : null,
+    link.orphan ? h("div", {}, tr`${ERP_ORPHAN[link.orphan]} The ERP record stays unchanged. Decide in the ERP what happens to it.`) : null,
+    link.status === "edited" ? (link.edits.length ? erpDifferences(link.edits_from_sent ? tr("ERP version compared with what BillCraft sent") : tr("Changed in the ERP"), link.edits)
+      : h("div", {}, tr("The draft changed in the ERP, but not in a value that BillCraft can compare."))) : null,
+    erpDifferences(link.status === "correct_in_erp" ? tr("BillCraft has other values. BillCraft never changes a posted invoice, so correct it in the ERP") : tr("Changes in BillCraft that the ERP does not have"), link.changes),
+    link.can_overwrite ? erpDifferences(tr("Overwrite would change in the ERP"), link.overwrite) : null,
+    link.status === "other_kind" ? h("div", {}, tr("The type changed after the transfer, and BillCraft cannot change it in the ERP. Delete the draft in the ERP, choose Check now and send it again.")) : null,
     link.findings.map((found) => h("div", { class: "muted" }, erpFinding(found))),
     link.message ? h("div", { class: "muted" }, link.message) : null,
-    link.problem ? h("div", { class: "muted" }, `The last check failed: ${link.problem}`) : null,
+    link.problem ? h("div", { class: "muted" }, tr`The last check failed: ${link.problem}`) : null,
     h("div", { class: "row" },
-      link.can_send ? button("Send changes", "send") : null,
-      link.can_keep ? button("Keep ERP version", "keep") : null,
-      link.can_overwrite ? h("button", { class: "btn sm danger", onclick: () => confirmBox("Overwrite ERP draft",
-        link.overwrite.length ? "Replace the values in the ERP draft with those from BillCraft? Changes made in the ERP are lost." : "Send all values from BillCraft again? Changes made in the ERP that BillCraft cannot show may be lost.",
-        "Overwrite", () => act(link, "overwrite")) }, "Overwrite") : null,
-      link.can_check ? button("Check now", "check") : null,
-      link.attention ? button("Dismiss", "dismiss") : null),
+      link.can_send ? button(tr("Send changes"), "send") : null,
+      link.can_keep ? button(tr("Keep ERP version"), "keep") : null,
+      link.can_overwrite ? h("button", { class: "btn sm danger", onclick: () => confirmBox(tr("Overwrite ERP draft"),
+        link.overwrite.length ? tr("Replace the values in the ERP draft with those from BillCraft? Changes made in the ERP are lost.") : tr("Send all values from BillCraft again? Changes made in the ERP that BillCraft cannot show may be lost."),
+        tr("Overwrite"), () => act(link, "overwrite")) }, tr("Overwrite")) : null,
+      link.can_check ? button(tr("Check now"), "check") : null,
+      link.attention ? button(tr("Dismiss"), "dismiss") : null),
   ];
 }
 
@@ -5420,7 +5413,7 @@ function erpLinkLine(id, erp = null) {
     const state = JSON.stringify(link);
     if (state !== last) {
       last = state;
-      panel.replaceChildren(...(link ? [field(erpLabel("ERP record", erp), h("div", {}, erpLinkContent(link, act)))] : []));
+      panel.replaceChildren(...(link ? [field(erpLabel(tr("ERP record"), erp), h("div", {}, erpLinkContent(link, act)))] : []));
     }
     if (link?.status === "updating" || link && !link.checked_at) timer = setTimeout(refresh, 3000);
   };
@@ -5460,16 +5453,16 @@ function erpLinkLine(id, erp = null) {
 function erpSync(erp, picker, next) {
   const org = currentOrg;
   const status = h("p", { class: "small", role: "status" }, "");
-  const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
-  const start = h("input", { type: "date", "aria-label": "Only invoices from" });
+  const body = h("div", {}, h("p", { class: "muted" }, tr("Loading…")));
+  const start = h("input", { type: "date", "aria-label": tr("Only invoices from") });
   const chosen = new Set(), offered = new Set();
   let last, timer, request = 0;
   const active = () => org === currentOrg && body.isConnected;
-  const name = (row) => [h("b", {}, row.vendor || "Unknown Vendor"), ` ${row.invoice_number || ""} `, row.date ? h("span", { class: "muted" }, fmtDate(row.date)) : null];
+  const name = (row) => [h("b", {}, row.vendor || tr("Unknown Vendor")), ` ${row.invoice_number || ""} `, row.date ? h("span", { class: "muted" }, fmtDate(row.date)) : null];
   const open = (row) => h("button", { class: "btn sm", onclick: () => {
     S.ui.selected = row.document; S.ui.scope = null;
     goToInvoices({ search: row.invoice_number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
-  } }, "Open invoice");
+  } }, tr("Open invoice"));
   const run = async (work, done) => {
     clearTimeout(timer);
     const sequence = ++request;
@@ -5485,20 +5478,20 @@ function erpSync(erp, picker, next) {
       timer = setTimeout(refresh, 5000);
     }
   };
-  const act = (link, action) => run(() => api("POST", erpPath(`/api/erp-links/${encodeURIComponent(link.document)}`, erp), { action, version: link.version }), action === "check" ? "Checking the ERP record…" : "");
+  const act = (link, action) => run(() => api("POST", erpPath(`/api/erp-links/${encodeURIComponent(link.document)}`, erp), { action, version: link.version }), action === "check" ? tr("Checking the ERP record…") : "");
   const section = (title, rows) => rows.length ? [h("h2", {}, `${title} (${rows.length})`), h("div", { class: "rows" }, rows)] : null;
   const backfillRows = (sync, backfill) => {
     const failed = backfill.rows.filter((row) => row.message);
     const group = (status) => backfill.rows.filter((row) => row.preview?.status === status);
     const line = (row, label, color) => h("div", { class: "rowi" },
-      row.token ? h("input", { type: "checkbox", checked: chosen.has(row.token), "aria-label": `Send ${row.vendor || "invoice"} ${row.invoice_number} to ERP`,
+      row.token ? h("input", { type: "checkbox", checked: chosen.has(row.token), "aria-label": tr`Send ${row.vendor || "invoice"} ${row.invoice_number} to ERP`,
         onchange: (event) => { if (event.target.checked) chosen.add(row.token); else chosen.delete(row.token); count(); } }) : null,
       h("div", { class: "t" }, h("div", {}, name(row)), row.message ? h("div", { class: "d" }, row.message) : null,
         (row.preview?.findings || []).map((found) => h("div", { class: "d" }, erpFinding(found))),
         row.preview ? erpAttachButtons(row.preview, sync.revision, () => refresh()) : null),
       h("span", { class: `badge ${color}` }, label));
     return [
-      failed.length ? [h("h3", {}, `Not checked (${failed.length})`), h("div", { class: "rows" }, failed.map((row) => line(row, "Not checked", "red")))] : null,
+      failed.length ? [h("h3", {}, tr`Not checked (${failed.length})`), h("div", { class: "rows" }, failed.map((row) => line(row, tr("Not checked"), "red")))] : null,
       Object.entries(ERP_PREVIEW).map(([key, [label, color]]) => {
         const rows = group(key);
         return rows.length ? [h("h3", {}, `${label} (${rows.length})`), h("div", { class: "rows" }, rows.map((row) => line(row, label, color)))] : null;
@@ -5508,14 +5501,14 @@ function erpSync(erp, picker, next) {
   const send = h("button", { class: "btn primary", onclick: () => {
     const backfill = last.backfill;
     const tokens = backfill.rows.map((row) => row.token).filter((token) => token && chosen.has(token));
-    confirmBox("Send existing invoices", `Send ${tokens.length} ${tokens.length === 1 ? "invoice" : "invoices"} to the ERP as drafts with their original PDFs?`, "Send drafts",
+    confirmBox(tr("Send existing invoices"), trn(tokens.length, "Send {0} invoice to the ERP as a draft with its original PDF?", "Send {0} invoices to the ERP as drafts with their original PDFs?", tokens.length), tr("Send drafts"),
       () => run(() => api("POST", "/api/erp-backfill/send", { backfill: backfill.id, tokens }),
-        (reply) => `${reply.queued} queued for the ERP.${reply.changed ? ` ${reply.changed} changed and will be checked again.` : ""}`));
+        (reply) => tr`${reply.queued} queued for the ERP.${reply.changed ? tr` ${reply.changed} changed and will be checked again.` : ""}`));
   } });
   const count = () => {
     const total = last?.backfill?.rows.filter((row) => row.token && chosen.has(row.token)).length || 0;
     send.disabled = !total || !last.enabled;
-    send.replaceChildren(`Send ${total} selected`);
+    send.replaceChildren(tr`Send ${total} selected`);
   };
   const show = (sync) => {
     if (JSON.stringify(sync) !== JSON.stringify(last)) draw(sync);
@@ -5525,7 +5518,7 @@ function erpSync(erp, picker, next) {
   const draw = (sync) => {
     last = sync;
     if (!sync.revision) {
-      body.replaceChildren(h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to send invoices."));
+      body.replaceChildren(h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to send invoices.`));
       return;
     }
     const backfill = sync.backfill;
@@ -5539,30 +5532,30 @@ function erpSync(erp, picker, next) {
     count();
     const updates = sync.links.filter((link) => link.can_send);
     body.replaceChildren(...[
-      sync.enabled ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so nothing is checked or sent. ", h("a", { href: "#/settings/erp" }, "Open the ERP connection")),
+      sync.enabled ? null : h("p", { class: "notice" }, trParts`The ERP connection is disabled, so nothing is checked or sent. ${h("a", { href: "#/settings/erp" }, tr("Open the ERP connection"))}`),
       h("div", { class: "row" },
-        h("span", { class: "muted small" }, `Unattended sync is ${sync.unattended ? "on" : "off"} · ${sync.linked} linked · ${sync.active} in progress`), h("span", { class: "spacer" }),
+        h("span", { class: "muted small" }, `${sync.unattended ? tr("Unattended sync is on") : tr("Unattended sync is off")} · ${tr`${sync.linked} linked`} · ${tr`${sync.active} in progress`}`), h("span", { class: "spacer" }),
         updates.length > 1 ? h("button", { class: "btn", onclick: () => run(async () => {
           for (const link of updates) await api("POST", erpPath(`/api/erp-links/${encodeURIComponent(link.document)}`, erp), { action: "send", version: link.version });
-        }, "Changes queued for the ERP.") }, `Send all ${updates.length} changes`) : null,
-        sync.enabled ? h("button", { class: "btn", onclick: () => run(() => api("POST", "/api/erp-sync/check", { revision: sync.revision }), "Checking the linked invoices…") }, "Check now") : null),
-      section("Needs a decision", sync.links.map((link) => h("div", { class: "rowi", "data-entry": link.document }, h("div", { class: "t" }, h("div", {}, name(link)), erpLinkContent(link, act)), link.exists && !link.orphan ? open(link) : null))),
-      section("Stopped transfers", sync.transfers.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)), h("div", { class: "d" }, ERP_TRANSFER_PHASES[row.transfer.phase][0], row.transfer.error ? `: ${row.transfer.error}` : "")), open(row)))),
-      section("Waiting to be sent", sync.waiting.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)),
+        }, tr("Changes queued for the ERP.")) }, tr`Send all ${updates.length} changes`) : null,
+        sync.enabled ? h("button", { class: "btn", onclick: () => run(() => api("POST", "/api/erp-sync/check", { revision: sync.revision }), tr("Checking the linked invoices…")) }, tr("Check now")) : null),
+      section(tr("Needs a decision"), sync.links.map((link) => h("div", { class: "rowi", "data-entry": link.document }, h("div", { class: "t" }, h("div", {}, name(link)), erpLinkContent(link, act)), link.exists && !link.orphan ? open(link) : null))),
+      section(tr("Stopped transfers"), sync.transfers.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)), h("div", { class: "d" }, ERP_TRANSFER_PHASES[row.transfer.phase][0], row.transfer.error ? `: ${row.transfer.error}` : "")), open(row)))),
+      section(tr("Waiting to be sent"), sync.waiting.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)),
         row.findings.map((found) => h("div", { class: "d" }, erpFinding(found))), row.message ? h("div", { class: "d" }, row.message) : null),
-        h("span", { class: `badge ${row.held ? "amber" : ""}` }, row.held ? "Needs review" : "Waiting"),
-        row.held && sync.enabled ? h("button", { class: "btn sm", onclick: () => erpPreview([row.document], erp).catch(fail) }, "ERP preview") : open(row)))),
-      sync.links.length + sync.transfers.length + sync.waiting.length ? null : h("p", { class: "muted" }, "Nothing needs a decision."),
-      h("h2", {}, "Existing invoices"),
-      h("p", { class: "muted small" }, "Preview the accepted invoices that the ERP does not have yet. BillCraft sends nothing until you confirm, and you can close this page while it checks."),
+        h("span", { class: `badge ${row.held ? "amber" : ""}` }, row.held ? tr("Needs review") : tr("Waiting")),
+        row.held && sync.enabled ? h("button", { class: "btn sm", onclick: () => erpPreview([row.document], erp).catch(fail) }, tr("ERP preview")) : open(row)))),
+      sync.links.length + sync.transfers.length + sync.waiting.length ? null : h("p", { class: "muted" }, tr("Nothing needs a decision.")),
+      h("h2", {}, tr("Existing invoices")),
+      h("p", { class: "muted small" }, tr("Preview the accepted invoices that the ERP does not have yet. BillCraft sends nothing until you confirm, and you can close this page while it checks.")),
       backfill ? [
         h("div", { class: "row" },
-          h("span", {}, backfill.pending ? `Checking… ${backfill.pending} left` : `${backfill.rows.length} checked`, backfill.start ? ` · from ${fmtDate(backfill.start)}` : "", backfill.sent ? ` · ${backfill.sent} queued` : ""), h("span", { class: "spacer" }),
-          h("button", { class: "btn", onclick: () => run(() => api("DELETE", "/api/erp-backfill", { backfill: backfill.id }), "Preview closed. Queued invoices are still sent.") }, "Close preview"),
+          h("span", {}, backfill.pending ? tr`Checking… ${backfill.pending} left` : tr`${backfill.rows.length} checked`, backfill.start ? tr` · from ${fmtDate(backfill.start)}` : "", backfill.sent ? tr` · ${backfill.sent} queued` : ""), h("span", { class: "spacer" }),
+          h("button", { class: "btn", onclick: () => run(() => api("DELETE", "/api/erp-backfill", { backfill: backfill.id }), tr("Preview closed. Queued invoices are still sent.")) }, tr("Close preview")),
           backfill.rows.some((row) => row.token) ? send : null),
         backfillRows(sync, backfill),
-      ] : h("div", { class: "row" }, h("label", {}, "Only invoices from ", start),
-        h("button", { class: "btn", disabled: !sync.enabled, onclick: () => run(() => api("POST", "/api/erp-backfill", { revision: sync.revision, start: start.value || null }), "") }, "Preview existing invoices")),
+      ] : h("div", { class: "row" }, h("label", {}, trParts`Only invoices from ${start}`),
+        h("button", { class: "btn", disabled: !sync.enabled, onclick: () => run(() => api("POST", "/api/erp-backfill", { revision: sync.revision, start: start.value || null }), "") }, tr("Preview existing invoices"))),
     ].flat(Infinity).filter(Boolean));
   };
   const refresh = async () => {
@@ -5576,7 +5569,7 @@ function erpSync(erp, picker, next) {
       // The issue can be about the copy in another ERP.
       const opened = next && openedEntry("erp_records");
       if (opened && ![...sync.links, ...sync.transfers, ...sync.waiting].some((row) => row.document === opened)) { clearTimeout(timer); return next(); }
-      showOpened("erp_records", body, "This ERP record no longer needs a decision");
+      showOpened("erp_records", body, tr("This ERP record no longer needs a decision"));
     } catch (error) {
       if (!active() || sequence !== request) return;
       status.textContent = error.message;
@@ -5585,22 +5578,22 @@ function erpSync(erp, picker, next) {
   };
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, "BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking."), picker, status, body);
+    h("p", { class: "muted" }, tr("BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking.")), picker, status, body);
 }
 
 // ---------- vendors that are the same in the ERP ----------
-const ERP_VENDOR_FIELDS = { name: "Name", postal_address: "Address", vat_id: "VAT ID", tax_id: "Tax ID", contact_email: "Email", website: "Website", bank: "Bank details", other_banks: "Other bank accounts" };
+const ERP_VENDOR_FIELDS = { name: tr("Name"), postal_address: tr("Address"), vat_id: tr("VAT ID"), tax_id: tr("Tax ID"), contact_email: tr("Email"), website: tr("Website"), bank: tr("Bank details"), other_banks: tr("Other bank accounts") };
 const ERP_VENDOR_TROUBLE = {
-  shared: "Several BillCraft vendors are linked to this ERP vendor, so none of them is synced. Merge the vendors, or change a link.",
-  missing: "This vendor no longer exists in the ERP. BillCraft deletes nothing. Link another ERP vendor or remove the link.",
-  inactive: "This vendor is disabled in the ERP, so nothing is synced. BillCraft deletes nothing.",
+  shared: tr("Several BillCraft vendors are linked to this ERP vendor, so none of them is synced. Merge the vendors, or change a link."),
+  missing: tr("This vendor no longer exists in the ERP. BillCraft deletes nothing. Link another ERP vendor or remove the link."),
+  inactive: tr("This vendor is disabled in the ERP, so nothing is synced. BillCraft deletes nothing."),
 };
 const ERP_VENDOR_PROBLEMS = {
-  not_allowed: "The BillCraft account in the ERP may not change vendors. Give it this right there. BillCraft tries again every hour.",
-  refused: "The ERP did not save the change. Correct the value here, or enter it in the ERP.",
-  failed: "The ERP gave no usable answer. BillCraft tries again by itself.",
+  not_allowed: tr("The BillCraft account in the ERP may not change vendors. Give it this right there. BillCraft tries again every hour."),
+  refused: tr("The ERP did not save the change. Correct the value here, or enter it in the ERP."),
+  failed: tr("The ERP gave no usable answer. BillCraft tries again by itself."),
 };
-const ERP_VENDOR_REASONS = { vat_id: "same VAT ID", iban: "same IBAN" };
+const ERP_VENDOR_REASONS = { vat_id: tr("same VAT ID"), iban: tr("same IBAN") };
 const isBankField = (field) => ["bank", "other_banks"].includes(field);
 // Bank details arrive as “IBAN BIC”, and several accounts with a comma between them.
 function erpVendorValue(field, value) {
@@ -5616,14 +5609,14 @@ function erpVendorValue(field, value) {
 function erpVendorDetail(detail) {
   const { field: name, step } = detail;
   const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue(name, value));
-  const by_hand = { bank: "A person in the ERP has to confirm it there.", other_banks: "A person in the ERP has to confirm it there.",
-    postal_address: "BillCraft cannot tell its parts apart, so enter it in the ERP or write it here as street, postal code and town." };
-  const text = detail.name_taken ? `BillCraft has ${here}, and the ERP has ${there}. Another vendor here already has that name. Merge the two, or rename one of them.` : {
+  const by_hand = { bank: tr("A person in the ERP has to confirm it there."), other_banks: tr("A person in the ERP has to confirm it there."),
+    postal_address: tr("BillCraft cannot tell its parts apart, so enter it in the ERP or write it here as street, postal code and town.") };
+  const text = detail.name_taken ? tr`BillCraft has ${here}, and the ERP has ${there}. Another vendor here already has that name. Merge the two, or rename one of them.` : {
     to_erp: () => detail.by_hand
-      ? `${there} → ${here}. ${by_hand[name] || "It is too long for the ERP."}`
-      : `${there} → ${here} in the ERP`,
-    from_erp: () => isBankField(name) ? `${here} → ${there}, after a confirmation` : `${here} → ${there} in BillCraft`,
-    conflict: () => `BillCraft has ${here}, and the ERP has ${there}`,
+      ? `${there} → ${here}. ${by_hand[name] || tr("It is too long for the ERP.")}`
+      : tr`${there} → ${here} in the ERP`,
+    from_erp: () => isBankField(name) ? tr`${here} → ${there}, after a confirmation` : tr`${here} → ${there} in BillCraft`,
+    conflict: () => tr`BillCraft has ${here}, and the ERP has ${there}`,
   }[step]();
   return h("li", {}, `${ERP_VENDOR_FIELDS[name]}: ${text}`);
 }
@@ -5631,7 +5624,7 @@ function erpVendorDetail(detail) {
 function erpVendors() {
   const org = currentOrg;
   const status = h("p", { class: "small", role: "status" }, "");
-  const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const body = h("div", {}, h("p", { class: "muted" }, tr("Loading…")));
   const loose = h("div", {});
   let last, timer, request = 0;
   const active = () => org === currentOrg && body.isConnected;
@@ -5653,20 +5646,20 @@ function erpVendors() {
     }
   };
   const start = (list) => run(() => api("POST", "/api/erp-vendors/start", { revision: last.revision, vendors: list.map(({ vendor, version }) => ({ vendor, version })) }),
-    (reply) => reply.changed ? `${reply.changed} changed in the meantime. Check them again.` : "Started. The changes are on their way.");
+    (reply) => reply.changed ? tr`${reply.changed} changed in the meantime. Check them again.` : tr("Started. The changes are on their way."));
   const decide = (row, detail, side) => run(() => api("POST", "/api/erp-vendors/decide",
-    { revision: last.revision, vendor: row.vendor, field: detail.field, use: side, billcraft: detail.billcraft, erp: detail.erp }), "Saved");
+    { revision: last.revision, vendor: row.vendor, field: detail.field, use: side, billcraft: detail.billcraft, erp: detail.erp }), tr("Saved"));
   const choose = (row, detail, side) => {
     if (!isBankField(detail.field)) return decide(row, detail, side);
     const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue(detail.field, value));
-    confirmBox(`Bank details of ${row.name}`, side === "erp"
-      ? `Replace ${here} with ${there} in BillCraft? Check a new account with the supplier first, not with a number from the invoice or email.`
-      : `Keep ${here}? A person in the ERP then has to confirm that it replaces ${there} there.`, side === "erp" ? "Replace bank details" : "Keep BillCraft's", () => decide(row, detail, side));
+    confirmBox(tr`Bank details of ${row.name}`, side === "erp"
+      ? tr`Replace ${here} with ${there} in BillCraft? Check a new account with the supplier first, not with a number from the invoice or email.`
+      : tr`Keep ${here}? A person in the ERP then has to confirm that it replaces ${there} there.`, side === "erp" ? tr("Replace bank details") : tr("Keep BillCraft's"), () => decide(row, detail, side));
   };
   const open = (detail) => detail.step === "conflict" || detail.name_taken || detail.step === "from_erp" && isBankField(detail.field);
-  const title = (row) => h("div", {}, h("b", {}, row.name), " ", row.url && row.condition !== "missing" ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
-    h("span", { class: "muted small" }, ` · ${[row.label !== row.name && row.label, row.record !== row.label && row.record].filter(Boolean).join(" · ") || "ERP vendor"}`));
-  const edited = (row) => row.changed_at ? h("div", { class: "d" }, `Last changed in the ERP ${fmtTime(row.changed_at * 1000)}${row.changed_by ? ` by ${row.changed_by}` : ""}`) : null;
+  const title = (row) => h("div", {}, h("b", {}, row.name), " ", row.url && row.condition !== "missing" ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : null,
+    h("span", { class: "muted small" }, ` · ${[row.label !== row.name && row.label, row.record !== row.label && row.record].filter(Boolean).join(" · ") || tr("ERP vendor")}`));
+  const edited = (row) => row.changed_at ? h("div", { class: "d" }, row.changed_by ? tr`Last changed in the ERP ${fmtTime(row.changed_at * 1000)} by ${row.changed_by}` : tr`Last changed in the ERP ${fmtTime(row.changed_at * 1000)}`) : null;
   const button = (label, onclick, about) => h("button", { class: "btn sm", "aria-label": about, onclick }, label);
   const line = (row, content, ...actions) => h("div", { class: "rowi", "data-entry": row.vendor }, h("div", { class: "t" }, title(row), content), actions);
   const details = (list) => h("ul", { class: "small", style: "margin:4px 0;padding-left:18px" }, list.map(erpVendorDetail));
@@ -5675,8 +5668,8 @@ function erpVendors() {
     row.details.filter(open).map((detail) => h("div", { class: "small", style: "margin-top:6px" },
       h("ul", { style: "margin:4px 0;padding-left:18px" }, erpVendorDetail(detail)),
       h("div", { class: "row" },
-        detail.name_taken ? h("a", { class: "btn sm", href: "#/vendors" }, "Open vendors") : button("Use the ERP's", () => choose(row, detail, "erp"), `Use the ERP's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`),
-        button("Keep BillCraft's", () => choose(row, detail, "billcraft"), `Keep BillCraft's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`)))),
+        detail.name_taken ? h("a", { class: "btn sm", href: "#/vendors" }, tr("Open vendors")) : button(tr("Use the ERP's"), () => choose(row, detail, "erp"), tr`Use the ERP's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`),
+        button(tr("Keep BillCraft's"), () => choose(row, detail, "billcraft"), tr`Keep BillCraft's ${ERP_VENDOR_FIELDS[detail.field]} for ${row.name}`)))),
     edited(row)]);
   const show = (sync) => {
     if (JSON.stringify(sync) !== JSON.stringify(last)) draw(sync);
@@ -5684,59 +5677,59 @@ function erpVendors() {
   };
   const draw = (sync) => {
     last = sync;
-    const notice = !sync.revision ? [h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to sync vendors.")]
-      : !sync.supported ? [h("p", { class: "notice" }, "The installed ERP plugin cannot sync vendors. Update it and the BillCraft module in the ERP.")]
-      : !sync.enabled ? [h("p", { class: "notice" }, "The vendor sync is off. Turn on “Sync vendors with the ERP” on the ", h("a", { href: "#/settings/erp" }, "page of the ERP plugin"), ".")] : null;
+    const notice = !sync.revision ? [h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to sync vendors.`)]
+      : !sync.supported ? [h("p", { class: "notice" }, tr("The installed ERP plugin cannot sync vendors. Update it and the BillCraft module in the ERP."))]
+      : !sync.enabled ? [h("p", { class: "notice" }, trParts`The vendor sync is off. Turn on “Sync vendors with the ERP” on the ${h("a", { href: "#/settings/erp" }, tr("page of the ERP plugin"))}.`)] : null;
     if (notice) { body.replaceChildren(...notice); return; }
     const by = (...conditions) => sync.vendors.filter((row) => conditions.includes(row.condition));
     const fresh = by("start");
     const synced = by("synced").length, reading = by("reading").length;
     body.replaceChildren(...[
-      sync.connected ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so nothing is synced. ", h("a", { href: "#/settings/erp" }, "Open the ERP connection")),
-      h("p", { class: "muted small" }, [`${synced} the same on both sides`, reading ? `${reading} not read yet` : null, `${sync.unlinked} not linked`].filter(Boolean).join(" · ")),
-      section("Ready to start", fresh.map((row) => line(row, row.details.length ? details(row.details) : h("div", { class: "d" }, "Both sides have the same details."),
-        button("Start", () => start([row]), `Start the sync of ${row.name}`))),
-      "Nothing changes until you start. Then the changes below are made, and you choose where both sides differ."),
-      fresh.length > 1 ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "btn", onclick: () => start(fresh) }, `Start all ${fresh.length}`)) : null,
-      section("Needs a decision", by("decide").map(decision)),
-      section("Broken links", by("shared", "missing", "inactive").map((row) => line(row, h("div", { class: "d" }, ERP_VENDOR_TROUBLE[row.condition]),
-        h("a", { class: "btn sm", href: "#/settings/erp-mappings" }, "Open mappings")))),
-      section("Not finished", by("waiting").map((row) => line(row, [details(row.details), row.problem ? h("div", { class: "d" }, ERP_VENDOR_PROBLEMS[row.problem]) : null]))),
-      h("h2", {}, "Vendors without a link"),
-      h("p", { class: "muted small" }, "BillCraft compares VAT IDs and IBANs and suggests matches. It never links by itself."),
-      h("div", { class: "row" }, h("button", { class: "btn", disabled: !sync.connected, onclick: find }, "Compare with the ERP")),
+      sync.connected ? null : h("p", { class: "notice" }, trParts`The ERP connection is disabled, so nothing is synced. ${h("a", { href: "#/settings/erp" }, tr("Open the ERP connection"))}`),
+      h("p", { class: "muted small" }, [tr`${synced} the same on both sides`, reading ? tr`${reading} not read yet` : null, tr`${sync.unlinked} not linked`].filter(Boolean).join(" · ")),
+      section(tr("Ready to start"), fresh.map((row) => line(row, row.details.length ? details(row.details) : h("div", { class: "d" }, tr("Both sides have the same details.")),
+        button(tr("Start"), () => start([row]), tr`Start the sync of ${row.name}`))),
+      tr("Nothing changes until you start. Then the changes below are made, and you choose where both sides differ.")),
+      fresh.length > 1 ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "btn", onclick: () => start(fresh) }, tr`Start all ${fresh.length}`)) : null,
+      section(tr("Needs a decision"), by("decide").map(decision)),
+      section(tr("Broken links"), by("shared", "missing", "inactive").map((row) => line(row, h("div", { class: "d" }, ERP_VENDOR_TROUBLE[row.condition]),
+        h("a", { class: "btn sm", href: "#/settings/erp-mappings" }, tr("Open mappings"))))),
+      section(tr("Not finished"), by("waiting").map((row) => line(row, [details(row.details), row.problem ? h("div", { class: "d" }, ERP_VENDOR_PROBLEMS[row.problem]) : null]))),
+      h("h2", {}, tr("Vendors without a link")),
+      h("p", { class: "muted small" }, tr("BillCraft compares VAT IDs and IBANs and suggests matches. It never links by itself.")),
+      h("div", { class: "row" }, h("button", { class: "btn", disabled: !sync.connected, onclick: find }, tr("Compare with the ERP"))),
       loose,
-      sync.history.length ? [h("h2", {}, "Changes"), h("div", { class: "rows" }, sync.history.map((entry) => h("div", { class: "rowi" }, h("div", { class: "t" },
-        h("div", {}, h("b", {}, S.vendors.find((vendor) => vendor.id === entry.vendor)?.name || "Removed vendor"), ` · ${ERP_VENDOR_FIELDS[entry.field]}`),
+      sync.history.length ? [h("h2", {}, tr("Changes")), h("div", { class: "rows" }, sync.history.map((entry) => h("div", { class: "rowi" }, h("div", { class: "t" },
+        h("div", {}, h("b", {}, S.vendors.find((vendor) => vendor.id === entry.vendor)?.name || tr("Removed vendor")), ` · ${ERP_VENDOR_FIELDS[entry.field]}`),
         h("div", { class: "d" }, `${erpVendorValue(entry.field, entry.before)} → ${erpVendorValue(entry.field, entry.after)}`),
-        h("div", { class: "d" }, `Changed in ${entry.source === "erp" ? "the ERP" : "BillCraft"}${entry.person ? ` by ${entry.person}` : ""}, ${fmtTime(entry.at * 1000)}`)))))] : null,
+        h("div", { class: "d" }, `${entry.source === "erp" ? tr("Changed in the ERP") : tr("Changed in BillCraft")}${entry.person ? ` (${entry.person})` : ""}, ${fmtTime(entry.at * 1000)}`)))))] : null,
     ].flat(Infinity).filter(Boolean));
   };
   const link = (vendor, record) => run(async () => {
     await api("PUT", "/api/erp-mappings", { revision: last.revision, subject: "vendor", id: vendor, target: record });
     loose.replaceChildren();
-  }, "Linked. BillCraft reads the vendor, and then you can start its sync.");
-  const create = (row) => confirmBox(`Create ${row.name} in BillCraft`, row.details.map(([name, value]) => `${ERP_VENDOR_FIELDS[name]}: ${erpVendorValue(name, value)}`).join(". "), "Create vendor", () => run(async () => {
+  }, tr("Linked. BillCraft reads the vendor, and then you can start its sync."));
+  const create = (row) => confirmBox(tr`Create ${row.name} in BillCraft`, row.details.map(([name, value]) => `${ERP_VENDOR_FIELDS[name]}: ${erpVendorValue(name, value)}`).join(". "), tr("Create vendor"), () => run(async () => {
     const reply = await api("POST", "/api/erp-vendors/create", { revision: last.revision, record: row.id, version: row.version });
     loose.replaceChildren();
     return reply;
-  }, `${row.name} was created and linked`));
+  }, tr`${row.name} was created and linked`));
   async function find() {
-    loose.replaceChildren(h("p", { class: "muted small", role: "status" }, "Reading the vendors of the ERP…"));
+    loose.replaceChildren(h("p", { class: "muted small", role: "status" }, tr("Reading the vendors of the ERP…")));
     let found;
     try { found = await api("POST", "/api/erp-vendors/unlinked", { revision: last.revision }); }
     catch (error) { if (active()) loose.replaceChildren(h("p", { class: "notice", role: "alert" }, erpFailure(error))); return; }
     if (!active()) return;
-    const about = (row) => h("div", { class: "d" }, row.details.filter(([name]) => name !== "name").map(([name, value]) => erpVendorValue(name, value)).join(" · ") || "No details");
+    const about = (row) => h("div", { class: "d" }, row.details.filter(([name]) => name !== "name").map(([name, value]) => erpVendorValue(name, value)).join(" · ") || tr("No details"));
     const row = (entry, ...actions) => h("div", { class: "rowi", style: "flex-wrap:wrap" }, h("div", { class: "t", style: "min-width:160px" }, h("div", {}, h("b", {}, entry.name)), about(entry),
-      entry.matches.map((match) => h("div", { class: "d" }, `Probably ${match.name}: ${ERP_VENDOR_REASONS[match.reason]}`))), actions);
+      entry.matches.map((match) => h("div", { class: "d" }, tr`Probably ${match.name}: ${ERP_VENDOR_REASONS[match.reason]}`))), actions);
     loose.replaceChildren(...[
-      found.more ? h("p", { class: "notice" }, "The ERP has more vendors than BillCraft can compare here.") : null,
-      section("Only in BillCraft", found.billcraft.map((entry) => row(entry, entry.matches.map((match) => button(`Link to ${match.name}`, () => link(entry.id, match.id), `Link ${entry.name} to ${match.name}`)),
-        entry.matches.length ? null : h("a", { class: "btn sm", href: "#/settings/erp-mappings" }, "Choose ERP vendor"))), "To create one of them in the ERP, open the BillCraft page there."),
-      section("Only in the ERP", found.erp.map((entry) => row(entry, entry.matches.map((match) => button(`Link to ${match.name}`, () => link(match.id, entry.id), `Link ${entry.name} to ${match.name}`)),
-        button("Create in BillCraft", () => create(entry), `Create ${entry.name} in BillCraft`)))),
-      found.billcraft.length + found.erp.length ? null : h("p", { class: "muted" }, "Every vendor is linked."),
+      found.more ? h("p", { class: "notice" }, tr("The ERP has more vendors than BillCraft can compare here.")) : null,
+      section(tr("Only in BillCraft"), found.billcraft.map((entry) => row(entry, entry.matches.map((match) => button(tr`Link to ${match.name}`, () => link(entry.id, match.id), tr`Link ${entry.name} to ${match.name}`)),
+        entry.matches.length ? null : h("a", { class: "btn sm", href: "#/settings/erp-mappings" }, tr("Choose ERP vendor")))), tr("To create one of them in the ERP, open the BillCraft page there.")),
+      section(tr("Only in the ERP"), found.erp.map((entry) => row(entry, entry.matches.map((match) => button(tr`Link to ${match.name}`, () => link(match.id, entry.id), tr`Link ${entry.name} to ${match.name}`)),
+        button(tr("Create in BillCraft"), () => create(entry), tr`Create ${entry.name} in BillCraft`)))),
+      found.billcraft.length + found.erp.length ? null : h("p", { class: "muted" }, tr("Every vendor is linked.")),
     ].flat(Infinity).filter(Boolean));
   }
   async function refresh() {
@@ -5755,48 +5748,48 @@ function erpVendors() {
   }
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, "Keeps linked vendors the same on both sides. If only one side changed a detail, the other one follows. You decide if both changed it, and about every change of bank details from the ERP."), status, body);
+    h("p", { class: "muted" }, tr("Keeps linked vendors the same on both sides. If only one side changed a detail, the other one follows. You decide if both changed it, and about every change of bank details from the ERP.")), status, body);
 }
 
 // ---------- bank data from the ERP ----------
 const ERP_PAYMENT_STATUS = {
-  unpaid: ["Unpaid", "amber"], partial: ["Partly paid", "amber"], paid: ["Paid", "green"], overpaid: ["Overpaid", "red"],
-  credited: ["Settled by credit", "green"], open: ["Refund open", "amber"], partly_refunded: ["Partly refunded", "amber"], refunded: ["Refunded", "green"],
-  assigned: ["Assigned to invoices", "green"], unknown: ["Unknown", ""],
+  unpaid: [tr("Unpaid"), "amber"], partial: [tr("Partly paid"), "amber"], paid: [tr("Paid"), "green"], overpaid: [tr("Overpaid"), "red"],
+  credited: [tr("Settled by credit"), "green"], open: [tr("Refund open"), "amber"], partly_refunded: [tr("Partly refunded"), "amber"], refunded: [tr("Refunded"), "green"],
+  assigned: [tr("Assigned to invoices"), "green"], unknown: [tr("Unknown"), ""],
 };
 const ERP_PAYMENT_DOUBT = {
-  not_linked: "The invoice has no ERP record.",
-  not_posted: "The invoice is not posted in the ERP.",
-  credit_note: "The ERP did not report how much of this credit note is still open, so nothing is known about a refund. Older ERP plugins cannot report it. Check for an update of the plugin and of the BillCraft module in the ERP.",
-  not_imported: "The bookings are still being read for the first time.",
-  stale: "The bank data is not recent. Check the ERP connection, and the bank import in the ERP.",
-  no_amounts: "The ERP did not report the invoice's total or open amount.",
-  no_longer_reported: "The ERP stopped reporting a payment without saying why. Check the match in the ERP.",
-  mismatch: "The amounts of the invoice, its payments and their bookings contradict each other. Check them in the ERP.",
-  currency: "A payment has another currency, and the ERP did not report its amount in the invoice's currency.",
-  unconfirmed: "The ERP has a payment that no booking confirms yet. Check it before you pay.",
-  coverage: "No payment was found, but the bookings since the invoice date may be incomplete.",
+  not_linked: tr("The invoice has no ERP record."),
+  not_posted: tr("The invoice is not posted in the ERP."),
+  credit_note: tr("The ERP did not report how much of this credit note is still open, so nothing is known about a refund. Older ERP plugins cannot report it. Check for an update of the plugin and of the BillCraft module in the ERP."),
+  not_imported: tr("The bookings are still being read for the first time."),
+  stale: tr("The bank data is not recent. Check the ERP connection, and the bank import in the ERP."),
+  no_amounts: tr("The ERP did not report the invoice's total or open amount."),
+  no_longer_reported: tr("The ERP stopped reporting a payment without saying why. Check the match in the ERP."),
+  mismatch: tr("The amounts of the invoice, its payments and their bookings contradict each other. Check them in the ERP."),
+  currency: tr("A payment has another currency, and the ERP did not report its amount in the invoice's currency."),
+  unconfirmed: tr("The ERP has a payment that no booking confirms yet. Check it before you pay."),
+  coverage: tr("No payment was found, but the bookings since the invoice date may be incomplete."),
 };
 // For a credit note, the money comes in.
 const ERP_REFUND_DOUBT = {
-  not_linked: "The credit note has no ERP record.",
-  not_posted: "The credit note is not posted in the ERP.",
-  no_amounts: "The ERP did not report the total of the credit note.",
-  no_longer_reported: "The ERP stopped reporting a refund without saying why. Check the match in the ERP.",
-  mismatch: "The amounts of the credit note, its refunds and their bookings contradict each other. Check them in the ERP.",
-  currency: "A refund has another currency, and the ERP did not report its amount in the currency of the credit note.",
-  unconfirmed: "The ERP has a refund that no booking confirms yet.",
-  coverage: "No refund was found, but the bookings since the date of the credit note may be incomplete.",
+  not_linked: tr("The credit note has no ERP record."),
+  not_posted: tr("The credit note is not posted in the ERP."),
+  no_amounts: tr("The ERP did not report the total of the credit note."),
+  no_longer_reported: tr("The ERP stopped reporting a refund without saying why. Check the match in the ERP."),
+  mismatch: tr("The amounts of the credit note, its refunds and their bookings contradict each other. Check them in the ERP."),
+  currency: tr("A refund has another currency, and the ERP did not report its amount in the currency of the credit note."),
+  unconfirmed: tr("The ERP has a refund that no booking confirms yet."),
+  coverage: tr("No refund was found, but the bookings since the date of the credit note may be incomplete."),
 };
 const ERP_PAYMENT_STANDING = {
-  confirmed: ["Confirmed", "green"], reversed: ["Reversed", ""], retracted: ["Undone in the ERP", ""],
-  missing: ["No longer reported", "amber"], unverified: ["Booking not reported", "amber"], mismatched: ["Contradicts its booking", "red"],
+  confirmed: [tr("Confirmed"), "green"], reversed: [tr("Reversed"), ""], retracted: [tr("Undone in the ERP"), ""],
+  missing: [tr("No longer reported"), "amber"], unverified: [tr("Booking not reported"), "amber"], mismatched: [tr("Contradicts its booking"), "red"],
 };
 const ERP_BOOKING_STATUS = {
-  matched: ["Matched", "green"], partial: ["Partly matched", ""], unmatched: ["Not matched", ""],
-  reversed: ["Reversed", ""], retracted: ["Removed in the ERP", ""], no_longer_reported: ["No longer reported", "amber"], mismatch: ["Contradictory amounts", "red"],
+  matched: [tr("Matched"), "green"], partial: [tr("Partly matched"), ""], unmatched: [tr("Not matched"), ""],
+  reversed: [tr("Reversed"), ""], retracted: [tr("Removed in the ERP"), ""], no_longer_reported: [tr("No longer reported"), "amber"], mismatch: [tr("Contradictory amounts"), "red"],
 };
-const ERP_COVERAGE = { complete: "complete", partial: "partly complete", unknown: "completeness unknown" };
+const ERP_COVERAGE = { complete: "complete", partial: tr("partly complete"), unknown: tr("completeness unknown") };
 // The exact decimal text, because a number could lose digits.
 const erpMoney = (value) => `${value.amount} ${value.currency}`;
 
@@ -5805,33 +5798,33 @@ function erpPaymentContent(view) {
   const [label, color] = ERP_PAYMENT_STATUS[view.status];
   if (view.kind === "credit_note") return [
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
-      view.paid ? h("span", {}, `${erpMoney(view.paid)} of ${erpMoney(view.total)} refunded according to the bank`) : null,
-      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString(locale)}`) : null),
+      view.paid ? h("span", {}, tr`${erpMoney(view.paid)} of ${erpMoney(view.total)} refunded according to the bank`) : null,
+      view.observed_at ? h("span", { class: "muted" }, tr`Bank data from ${new Date(view.observed_at * 1000).toLocaleString(locale)}`) : null),
     view.doubt ? h("div", {}, ERP_REFUND_DOUBT[view.doubt] || ERP_PAYMENT_DOUBT[view.doubt]) : null,
-    view.credited && Number(view.credited.amount) ? h("div", {}, `Assigned to invoices: ${erpMoney(view.credited)}`) : null,
-    ["open", "partly_refunded"].includes(view.status) && view.remaining ? h("div", {}, `Still to come: ${erpMoney(view.remaining)}`) : null,
-    view.pending ? h("div", {}, `The ERP counts ${erpMoney(view.pending)} as settled, but no booking confirms a refund.`) : null,
-    view.status !== "unknown" && !view.credited ? h("div", {}, `The ERP did not report the open amount.${view.status === "partly_refunded" ? " The rest can be assigned to an invoice, or still to come." : ""}`) : null,
-    view.status === "open" ? h("div", { class: "muted" }, `No refund up to ${fmtDate(view.covered_through)}.`) : null,
+    view.credited && Number(view.credited.amount) ? h("div", {}, tr`Assigned to invoices: ${erpMoney(view.credited)}`) : null,
+    ["open", "partly_refunded"].includes(view.status) && view.remaining ? h("div", {}, tr`Still to come: ${erpMoney(view.remaining)}`) : null,
+    view.pending ? h("div", {}, tr`The ERP counts ${erpMoney(view.pending)} as settled, but no booking confirms a refund.`) : null,
+    view.status !== "unknown" && !view.credited ? h("div", {}, tr`The ERP did not report the open amount.${view.status === "partly_refunded" ? tr(" The rest can be assigned to an invoice, or still to come.") : ""}`) : null,
+    view.status === "open" ? h("div", { class: "muted" }, tr`No refund up to ${fmtDate(view.covered_through)}.`) : null,
     erpPaymentRows(view.payments),
   ];
   return [
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
-      view.paid ? h("span", {}, `${erpMoney(view.paid)} of ${erpMoney(view.total)} confirmed by the bank`) : null,
-      view.observed_at ? h("span", { class: "muted" }, `Bank data from ${new Date(view.observed_at * 1000).toLocaleString(locale)}`) : null),
+      view.paid ? h("span", {}, tr`${erpMoney(view.paid)} of ${erpMoney(view.total)} confirmed by the bank`) : null,
+      view.observed_at ? h("span", { class: "muted" }, tr`Bank data from ${new Date(view.observed_at * 1000).toLocaleString(locale)}`) : null),
     view.doubt ? h("div", {}, ERP_PAYMENT_DOUBT[view.doubt]) : null,
-    view.credited && Number(view.credited.amount) ? h("div", {}, `Credited: ${erpMoney(view.credited)}`) : null,
-    view.pending ? h("div", {}, `The ERP counts ${erpMoney(view.pending)} as settled, but no booking confirms a payment. It can be on its way, or a discount.`) : null,
-    view.status !== "unknown" && !view.credited ? h("div", {}, `The ERP did not report the open amount. ${view.status === "partial" ? "The rest can be a discount or credit, or still open." : "A credit note could be missing here."}`) : null,
-    view.status === "unpaid" ? h("div", { class: "muted" }, `No payment up to ${fmtDate(view.covered_through)}.`) : null,
+    view.credited && Number(view.credited.amount) ? h("div", {}, tr`Credited: ${erpMoney(view.credited)}`) : null,
+    view.pending ? h("div", {}, tr`The ERP counts ${erpMoney(view.pending)} as settled, but no booking confirms a payment. It can be on its way, or a discount.`) : null,
+    view.status !== "unknown" && !view.credited ? h("div", {}, tr`The ERP did not report the open amount. ${view.status === "partial" ? tr("The rest can be a discount or credit, or still open.") : tr("A credit note could be missing here.")}`) : null,
+    view.status === "unpaid" ? h("div", { class: "muted" }, tr`No payment up to ${fmtDate(view.covered_through)}.`) : null,
     erpPaymentRows(view.payments),
   ];
 }
 
 const erpPaymentRows = (rows) => rows.map((row) => h("div", { class: "row" },
   h("span", { class: `badge ${ERP_PAYMENT_STANDING[row.standing][1]}` }, ERP_PAYMENT_STANDING[row.standing][0]),
-  h("span", {}, `Booked ${fmtDate(row.booking_date)}${row.value_date ? `, value date ${fmtDate(row.value_date)}` : ""} · ${erpMoney(row.bank_amount)}${row.invoice_amount && row.invoice_amount.currency !== row.bank_amount.currency ? ` (${erpMoney(row.invoice_amount)})` : ""} · ${row.account}`),
-  row.url ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null));
+  h("span", {}, tr`Booked ${fmtDate(row.booking_date)}${row.value_date ? tr`, value date ${fmtDate(row.value_date)}` : ""} · ${erpMoney(row.bank_amount)}${row.invoice_amount && row.invoice_amount.currency !== row.bank_amount.currency ? ` (${erpMoney(row.invoice_amount)})` : ""} · ${row.account}`),
+  row.url ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : null));
 
 function erpPaymentLine(id) {
   const org = currentOrg;
@@ -5840,7 +5833,7 @@ function erpPaymentLine(id) {
     const view = await api("GET", `/api/erp-payments/${encodeURIComponent(id)}`).catch(() => null);
     if (!view || org !== currentOrg || !panel.isConnected) return;
     panel.hidden = false;
-    panel.replaceChildren(field(view.kind === "credit_note" ? "Refund according to the bank" : "Payment according to the bank", h("div", {}, erpPaymentContent(view))));
+    panel.replaceChildren(field(view.kind === "credit_note" ? tr("Refund according to the bank") : tr("Payment according to the bank"), h("div", {}, erpPaymentContent(view))));
   });
   return panel;
 }
@@ -5851,18 +5844,18 @@ function creditLinksContent(view) {
   const open = (item) => item.status === "accepted" ? h("button", { "data-reads": true, class: "btn sm", onclick: () => {
     S.ui.selected = item.document; S.ui.scope = null;
     goToInvoices({ search: item.number || "", period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
-  } }, credit ? "Open invoice" : "Open credit note")
-    : item.status === "pending" ? h("a", { class: "btn sm", href: `#/open/${encodeURIComponent(currentOrg)}/inbox/${encodeURIComponent(item.document)}` }, "Open in Inbox")
-    : h("span", { class: "muted" }, item.document ? "Ignored in BillCraft" : "Not linked to a document in BillCraft");
+  } }, credit ? tr("Open invoice") : tr("Open credit note"))
+    : item.status === "pending" ? h("a", { class: "btn sm", href: `#/open/${encodeURIComponent(currentOrg)}/inbox/${encodeURIComponent(item.document)}` }, tr("Open in Inbox"))
+    : h("span", { class: "muted" }, item.document ? tr("Ignored in BillCraft") : tr("Not linked to a document in BillCraft"));
   return [
-    credit && view.named && !view.items.some((item) => item.named) ? h("div", {}, `The document names the invoice ${view.named}. ${view.matches ? `${view.matches} invoices` : "BillCraft has no invoice"} of this vendor ${view.matches ? "have this number, so none is linked." : "with this number."}`) : null,
+    credit && view.named && !view.items.some((item) => item.named) ? h("div", {}, view.matches ? tr`The document names the invoice ${view.named}. ${view.matches} invoices of this vendor have this number, so none is linked.` : tr`The document names the invoice ${view.named}. BillCraft has no invoice of this vendor with this number.`) : null,
     view.items.map((item) => h("div", { class: "row" },
-      item.named ? h("span", { class: "badge" }, credit ? "Named in the document" : "Named in the credit note") : null,
-      item.assigned ? h("span", { class: "badge green" }, "Assigned in the ERP") : null,
-      h("b", {}, item.number || "No number"),
+      item.named ? h("span", { class: "badge" }, credit ? tr("Named in the document") : tr("Named in the credit note")) : null,
+      item.assigned ? h("span", { class: "badge green" }, tr("Assigned in the ERP")) : null,
+      h("b", {}, item.number || tr("No number")),
       item.assigned ? h("span", {}, erpMoney(item.assigned)) : null,
       open(item),
-      item.url ? h("a", { href: item.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null)),
+      item.url ? h("a", { href: item.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : null)),
   ];
 }
 
@@ -5873,7 +5866,7 @@ function creditLinksLine(id) {
     const view = await api("GET", `/api/credit-links/${encodeURIComponent(id)}`).catch(() => null);
     if (!view || !(view.named || view.items.length) || org !== currentOrg || !panel.isConnected) return;
     panel.hidden = false;
-    panel.replaceChildren(field(view.kind === "credit_note" ? "Credited invoices" : "Credit notes", h("div", {}, creditLinksContent(view))));
+    panel.replaceChildren(field(view.kind === "credit_note" ? tr("Credited invoices") : tr("Credit notes"), h("div", {}, creditLinksContent(view))));
   });
   return panel;
 }
@@ -5881,11 +5874,11 @@ function creditLinksLine(id) {
 function erpBank() {
   const org = currentOrg;
   const status = h("p", { class: "small", role: "status" }, "");
-  const body = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const body = h("div", {}, h("p", { class: "muted" }, tr("Loading…")));
   const list = h("div", {});
   const thisMonth = () => { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; };
   // Some browsers show a text field for a month, so the value can be anything.
-  const month = h("input", { type: "month", value: thisMonth(), placeholder: "YYYY-MM", "aria-label": "Booking month", onchange: () => {
+  const month = h("input", { type: "month", value: thisMonth(), placeholder: tr("YYYY-MM"), "aria-label": tr("Booking month"), onchange: () => {
     month.value = chosen = month.value.trim() || thisMonth();
     return loadEntries();
   } });
@@ -5908,12 +5901,12 @@ function erpBank() {
     const [label, color] = ERP_BOOKING_STATUS[entry.matching];
     const account = last.accounts.find((known) => known.id === entry.account);
     return h("div", { class: "rowi" }, h("div", { class: "t" },
-      h("div", {}, h("b", {}, entry.counterparty || (entry.incoming ? "Unknown payer" : "Unknown recipient")), ` ${erpMoney(entry.amount)}`),
-      h("div", { class: "d" }, `Booked ${fmtDate(entry.booking_date)}${entry.value_date ? `, value date ${fmtDate(entry.value_date)}` : ""} · ${account?.label || entry.account}${entry.incoming ? " · Incoming" : ""}`),
+      h("div", {}, h("b", {}, entry.counterparty || (entry.incoming ? tr("Unknown payer") : tr("Unknown recipient"))), ` ${erpMoney(entry.amount)}`),
+      h("div", { class: "d" }, tr`Booked ${fmtDate(entry.booking_date)}${entry.value_date ? tr`, value date ${fmtDate(entry.value_date)}` : ""} · ${account?.label || entry.account}${entry.incoming ? tr(" · Incoming") : ""}`),
       entry.description ? h("div", { class: "d" }, entry.description) : null,
-      entry.matching === "partial" && entry.allocated ? h("div", { class: "d" }, `${erpMoney(entry.allocated)} is matched`) : null,
-      entry.invoices.map((invoice) => h("div", { class: "d" }, invoice.document ? `${ERP_KINDS[invoice.kind]}: ${invoice.vendor || "Unknown Vendor"} ${invoice.invoice_number || ""}` : `ERP ${ERP_KINDS[invoice.kind].toLowerCase()} ${invoice.record}, which is not in BillCraft`))),
-      entry.url ? h("a", { href: entry.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
+      entry.matching === "partial" && entry.allocated ? h("div", { class: "d" }, tr`${erpMoney(entry.allocated)} is matched`) : null,
+      entry.invoices.map((invoice) => h("div", { class: "d" }, invoice.document ? `${ERP_KINDS[invoice.kind]}: ${invoice.vendor || tr("Unknown Vendor")} ${invoice.invoice_number || ""}` : invoice.kind === "credit_note" ? tr`ERP credit note ${invoice.record}, which is not in BillCraft` : tr`ERP invoice ${invoice.record}, which is not in BillCraft`))),
+      entry.url ? h("a", { href: entry.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : null,
       h("span", { class: `badge ${color}` }, label));
   };
   const loadEntries = async () => {
@@ -5921,7 +5914,7 @@ function erpBank() {
     // The rows of another month must not stay below the field.
     if (listed !== wanted) { listed = null; list.replaceChildren(); }
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(wanted)) {
-      list.replaceChildren(h("p", { class: "small", role: "alert" }, `Enter the month as YYYY-MM, for example ${thisMonth()}.`));
+      list.replaceChildren(h("p", { class: "small", role: "alert" }, tr`Enter the month as YYYY-MM, for example ${thisMonth()}.`));
       return;
     }
     try {
@@ -5929,7 +5922,7 @@ function erpBank() {
       if (!active() || sequence !== request) return;
       listed = wanted;
       list.replaceChildren(entries.length ? h("div", { class: "rows" }, entries.map(entryRow))
-        : h("p", { class: "muted" }, "No bookings in this month."));
+        : h("p", { class: "muted" }, tr("No bookings in this month.")));
     } catch (error) {
       if (!active() || sequence !== request) return;
       if (listed) failed(error);
@@ -5937,62 +5930,62 @@ function erpBank() {
     }
   };
   const addAccount = () => {
-    const text = inp("", { "aria-label": "Search bank accounts", placeholder: "Leave empty to list all" });
-    const start = h("input", { type: "date", "aria-label": "Read bookings from" });
+    const text = inp("", { "aria-label": tr("Search bank accounts"), placeholder: tr("Leave empty to list all") });
+    const start = h("input", { type: "date", "aria-label": tr("Read bookings from") });
     const results = h("div", { class: "rows" }), note = h("p", { class: "small", role: "status" }, "");
     let close;
     const search = async () => {
-      note.textContent = "Searching…";
+      note.textContent = tr("Searching…");
       try {
         const found = await api("POST", "/api/erp-bank/accounts/search", { revision: last.revision, text: text.value });
-        note.textContent = found.items.length ? found.more ? "There are more accounts. Enter a longer search text." : "" : "No bank account found.";
+        note.textContent = found.items.length ? found.more ? tr("There are more accounts. Enter a longer search text.") : "" : tr("No bank account found.");
         const used = text.value;
         results.replaceChildren(...found.items.map((item) => h("div", { class: "rowi" }, h("div", { class: "t" }, erpRecord(item)), h("button", { class: "btn sm", onclick: async () => {
-          if (!start.value) { note.textContent = "Choose the first booking date to read."; return; }
-          try { await change("PUT", "/accounts", { account: item.id, text: used, start: start.value }, "Reading the bookings…"); close(); }
+          if (!start.value) { note.textContent = tr("Choose the first booking date to read."); return; }
+          try { await change("PUT", "/accounts", { account: item.id, text: used, start: start.value }, tr("Reading the bookings…")); close(); }
           catch (error) { note.textContent = error.message; }
-        } }, "Add"))));
+        } }, tr("Add")))));
       } catch (error) { note.textContent = erpFailure(error); }
     };
-    close = modal("Add bank account", [field("Read bookings from", start, "Choose a date before your oldest unpaid invoice."), field("Search ERP bank accounts", h("div", { class: "row", style: "flex-wrap:nowrap" }, text, h("button", { class: "btn", onclick: search }, "Search"))), note, results], []);
+    close = modal(tr("Add bank account"), [field(tr("Read bookings from"), start, tr("Choose a date before your oldest unpaid invoice.")), field(tr("Search ERP bank accounts"), h("div", { class: "row", style: "flex-wrap:nowrap" }, text, h("button", { class: "btn", onclick: search }, tr("Search")))), note, results], []);
     search();
   };
   const confirmPeriod = (account) => {
-    const from = h("input", { type: "date", value: account.start, "aria-label": "Complete from" }), through = h("input", { type: "date", "aria-label": "Complete through" });
-    const note = inp("", { "aria-label": "How you checked it", placeholder: "For example: compared with statement 11/2026" });
-    modal(`Confirm bookings of ${account.label}`, [h("p", {}, "Confirm only if the ERP has every booking of this period. BillCraft then shows invoices without a payment as unpaid. This never marks an invoice as paid."), field("Complete from", from), field("Complete through", through), field("How you checked it", note)], [
-      { label: "Confirm", class: "primary", onclick: () => change("POST", "/confirmations", { account: account.id, from: from.value, through: through.value, note: note.value }, "Confirmed. BillCraft reads the bookings again.") }]);
+    const from = h("input", { type: "date", value: account.start, "aria-label": tr("Complete from") }), through = h("input", { type: "date", "aria-label": tr("Complete through") });
+    const note = inp("", { "aria-label": tr("How you checked it"), placeholder: tr("For example: compared with statement 11/2026") });
+    modal(tr`Confirm bookings of ${account.label}`, [h("p", {}, tr("Confirm only if the ERP has every booking of this period. BillCraft then shows invoices without a payment as unpaid. This never marks an invoice as paid.")), field(tr("Complete from"), from), field(tr("Complete through"), through), field(tr("How you checked it"), note)], [
+      { label: tr("Confirm"), class: "primary", onclick: () => change("POST", "/confirmations", { account: account.id, from: from.value, through: through.value, note: note.value }, tr("Confirmed. BillCraft reads the bookings again.")) }]);
   };
   const accountRow = (account) => h("div", { class: "rowi rowi-stacked" },
     h("div", { class: "row" }, h("b", {}, account.label), account.detail ? h("span", { class: "muted" }, account.detail) : null, h("span", { class: "spacer" }),
-      account.stale ? h("span", { class: "badge red" }, "Not up to date") : account.pending ? h("span", { class: "badge amber" }, `${account.pending} months left to read`) : h("span", { class: "badge green" }, "Up to date"),
-      h("button", { class: "btn sm", onclick: () => confirmPeriod(account) }, "Confirm period"),
-      h("button", { class: "btn sm", onclick: () => confirmBox("Remove bank account", `Remove ${account.label} and its bookings and confirmations from BillCraft? Nothing changes in the ERP.`, "Remove", () => change("PUT", "/accounts", { account: account.id, start: null }, "Removed")) }, "Remove")),
-    h("div", { class: "small muted" }, `From ${fmtDate(account.start)} · ${account.refreshed_at ? `All months read since ${new Date(account.refreshed_at * 1000).toLocaleString(locale)}` : "Not read yet"}${account.stale && account.observed_at ? ` · Bank data from ${new Date(account.observed_at * 1000).toLocaleString(locale)}` : ""} · ${account.covered_through ? `Complete through ${fmtDate(account.covered_through)}` : "Completeness not proven"}`),
-    account.problem ? h("div", { class: "small" }, `The last attempt failed: ${account.problem}`) : null,
-    account.confirmations.map((entry) => h("div", { class: "row small" }, h("span", {}, `Confirmed by a person on ${new Date(entry.confirmed_at).toLocaleDateString(locale)}: ${fmtDate(entry.period.from)} – ${fmtDate(entry.period.through)} · ${entry.note}`),
-      h("button", { class: "btn sm", onclick: act("DELETE", "/confirmations", { confirmation: entry.id }, "Confirmation withdrawn") }, "Withdraw"))),
-    h("details", { class: "small" }, h("summary", {}, "What the ERP reports for each month"), h("ul", {}, account.months.map((entry) => h("li", {},
-      `${entry.month.slice(0, 7)}: ${entry.coverage ? ERP_COVERAGE[entry.coverage.state] : "not read yet"}${entry.coverage?.intervals.length ? ` (${entry.coverage.intervals.map((part) => `${fmtDate(part.from)} – ${fmtDate(part.through)}`).join(", ")})` : ""}${entry.coverage?.source ? ` · ${entry.coverage.source}` : ""}${entry.refreshed_at ? ` · read ${new Date(entry.refreshed_at * 1000).toLocaleString(locale)}` : ""}`)))));
+      account.stale ? h("span", { class: "badge red" }, tr("Not up to date")) : account.pending ? h("span", { class: "badge amber" }, tr`${account.pending} months left to read`) : h("span", { class: "badge green" }, tr("Up to date")),
+      h("button", { class: "btn sm", onclick: () => confirmPeriod(account) }, tr("Confirm period")),
+      h("button", { class: "btn sm", onclick: () => confirmBox(tr("Remove bank account"), tr`Remove ${account.label} and its bookings and confirmations from BillCraft? Nothing changes in the ERP.`, tr("Remove"), () => change("PUT", "/accounts", { account: account.id, start: null }, tr("Removed"))) }, tr("Remove"))),
+    h("div", { class: "small muted" }, tr`From ${fmtDate(account.start)} · ${account.refreshed_at ? tr`All months read since ${new Date(account.refreshed_at * 1000).toLocaleString(locale)}` : tr("Not read yet")}${account.stale && account.observed_at ? tr` · Bank data from ${new Date(account.observed_at * 1000).toLocaleString(locale)}` : ""} · ${account.covered_through ? tr`Complete through ${fmtDate(account.covered_through)}` : tr("Completeness not proven")}`),
+    account.problem ? h("div", { class: "small" }, tr`The last attempt failed: ${account.problem}`) : null,
+    account.confirmations.map((entry) => h("div", { class: "row small" }, h("span", {}, tr`Confirmed by a person on ${new Date(entry.confirmed_at).toLocaleDateString(locale)}: ${fmtDate(entry.period.from)} – ${fmtDate(entry.period.through)} · ${entry.note}`),
+      h("button", { class: "btn sm", onclick: act("DELETE", "/confirmations", { confirmation: entry.id }, tr("Confirmation withdrawn")) }, tr("Withdraw")))),
+    h("details", { class: "small" }, h("summary", {}, tr("What the ERP reports for each month")), h("ul", {}, account.months.map((entry) => h("li", {},
+      `${entry.month.slice(0, 7)}: ${entry.coverage ? ERP_COVERAGE[entry.coverage.state] : tr("not read yet")}${entry.coverage?.intervals.length ? ` (${entry.coverage.intervals.map((part) => `${fmtDate(part.from)} – ${fmtDate(part.through)}`).join(", ")})` : ""}${entry.coverage?.source ? ` · ${entry.coverage.source}` : ""}${entry.refreshed_at ? tr` · read ${new Date(entry.refreshed_at * 1000).toLocaleString(locale)}` : ""}`)))));
   const show = (overview) => {
     last = overview;
     const state = JSON.stringify(overview);
     if (state === shown) return;
     shown = state;
     if (!overview.revision) {
-      body.replaceChildren(h("p", { class: "notice" }, "This organization has no ERP connection. ", h("a", { href: "#/settings/erp" }, "Connect an ERP"), " to read bookings."));
+      body.replaceChildren(h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to read bookings.`));
       return;
     }
     body.replaceChildren(...[
-      overview.enabled ? null : h("p", { class: "notice" }, "The ERP connection is disabled, so no bookings are read. ", h("a", { href: "#/settings/erp" }, "Open the ERP connection")),
-      overview.supported ? null : h("p", { class: "notice" }, "The installed ERP adapter cannot read bookings."),
-      h("div", { class: "row" }, h("h2", {}, "Bank accounts"), h("span", { class: "spacer" }),
+      overview.enabled ? null : h("p", { class: "notice" }, trParts`The ERP connection is disabled, so no bookings are read. ${h("a", { href: "#/settings/erp" }, tr("Open the ERP connection"))}`),
+      overview.supported ? null : h("p", { class: "notice" }, tr("The installed ERP adapter cannot read bookings.")),
+      h("div", { class: "row" }, h("h2", {}, tr("Bank accounts")), h("span", { class: "spacer" }),
         overview.enabled && overview.supported ? [
-          overview.accounts.length ? h("button", { class: "btn", onclick: act("POST", "/refresh", {}, "Reading the bookings…") }, "Check now") : null,
-          h("button", { class: "btn primary", onclick: addAccount }, "Add bank account")] : null),
-      overview.accounts.length ? h("div", { class: "rows" }, overview.accounts.map(accountRow)) : h("p", { class: "muted" }, "No bank account selected."),
-      overview.accounts.length ? [h("div", { class: "row" }, h("h2", {}, "Bookings"), h("span", { class: "spacer" }), h("label", {}, "Month ", month)),
-        h("p", { class: "muted small" }, "What BillCraft read from the ERP. Match bookings, and handle those without an invoice, in the ERP."), list] : null,
+          overview.accounts.length ? h("button", { class: "btn", onclick: act("POST", "/refresh", {}, tr("Reading the bookings…")) }, tr("Check now")) : null,
+          h("button", { class: "btn primary", onclick: addAccount }, tr("Add bank account"))] : null),
+      overview.accounts.length ? h("div", { class: "rows" }, overview.accounts.map(accountRow)) : h("p", { class: "muted" }, tr("No bank account selected.")),
+      overview.accounts.length ? [h("div", { class: "row" }, h("h2", {}, tr("Bookings")), h("span", { class: "spacer" }), h("label", {}, trParts`Month ${month}`)),
+        h("p", { class: "muted small" }, tr("What BillCraft read from the ERP. Match bookings, and handle those without an invoice, in the ERP.")), list] : null,
     ].flat(Infinity).filter(Boolean));
   };
   const refresh = async () => {
@@ -6009,43 +6002,43 @@ function erpBank() {
   };
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, "The ERP matches payments, and BillCraft only reads the result. An invoice counts as paid only if a booked bank transaction confirms it."), status, body);
+    h("p", { class: "muted" }, tr("The ERP matches payments, and BillCraft only reads the result. An invoice counts as paid only if a booked bank transaction confirms it.")), status, body);
 }
 
 const ERP_TRANSFER_PHASES = {
-  draft: ["Preparing ERP draft", "amber"],
-  original: ["Sending original PDF", "amber"],
-  review_draft: ["Needs review", "amber"],
-  review_original: ["Original PDF needs attention", "amber"],
-  complete: ["Draft and original sent", "green"],
-  finished_without_original: ["Original PDF step closed", ""],
-  stopped: ["Transfer stopped", ""],
+  draft: [tr("Preparing ERP draft"), "amber"],
+  original: [tr("Sending original PDF"), "amber"],
+  review_draft: [tr("Needs review"), "amber"],
+  review_original: [tr("Original PDF needs attention"), "amber"],
+  complete: [tr("Draft and original sent"), "green"],
+  finished_without_original: [tr("Original PDF step closed"), ""],
+  stopped: [tr("Transfer stopped"), ""],
 };
-const ERP_UPDATE_PHASES = { draft: ["Updating ERP draft", "amber"], complete: ["Changes sent", "green"], stopped: ["Update stopped", ""] };
+const ERP_UPDATE_PHASES = { draft: [tr("Updating ERP draft"), "amber"], complete: [tr("Changes sent"), "green"], stopped: [tr("Update stopped"), ""] };
 
 function erpTransferContent(transfer, act) {
-  const [label, color] = transfer.paused ? ["ERP connection paused", "amber"] : transfer.update && ERP_UPDATE_PHASES[transfer.phase] || ERP_TRANSFER_PHASES[transfer.phase];
+  const [label, color] = transfer.paused ? [tr("ERP connection paused"), "amber"] : transfer.update && ERP_UPDATE_PHASES[transfer.phase] || ERP_TRANSFER_PHASES[transfer.phase];
   const retry = transfer.retry_at ? new Date(transfer.retry_at * 1000).toLocaleString(locale) : null;
   return [
-    transfer.other_erp != null ? h("div", { class: "muted" }, `This transfer belongs to ${transfer.other_erp || "an earlier ERP connection"}, not to the ERP that is in use now.`) : null,
+    transfer.other_erp != null ? h("div", { class: "muted" }, tr`This transfer belongs to ${transfer.other_erp || tr("an earlier ERP connection")}, not to the ERP that is in use now.`) : null,
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
-      transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, "Open in ERP")
-        : transfer.record ? h("span", { class: "muted" }, `ERP record ${transfer.record}`) : null),
+      transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP"))
+        : transfer.record ? h("span", { class: "muted" }, tr`ERP record ${transfer.record}`) : null),
     transfer.error ? h("div", { class: "muted" }, transfer.error) : null,
-    transfer.paused ? only("admin", h("a", { href: "#/settings/erp" }, "ERP connection settings"))
-      : retry ? h("div", { class: "muted" }, `Next retry ${retry}`) : null,
-    transfer.can_retry ? h("button", { class: "btn sm", onclick: () => act(transfer, "retry") }, "Retry") : null,
+    transfer.paused ? only("admin", h("a", { href: "#/settings/erp" }, tr("ERP connection settings")))
+      : retry ? h("div", { class: "muted" }, tr`Next retry ${retry}`) : null,
+    transfer.can_retry ? h("button", { class: "btn sm", onclick: () => act(transfer, "retry") }, tr("Retry")) : null,
     transfer.can_confirm_absent ? h("button", { class: "btn sm", onclick: () => confirmBox(
-      "Confirm no ERP draft",
-      "Confirm that you checked the ERP and the previous request has settled without creating a draft. BillCraft will check the original key again before a new preview can send the invoice.",
-      "Confirm no draft", () => act(transfer, "confirm_absent")) }, "Resolve draft status") : null,
+      tr("Confirm no ERP draft"),
+      tr("Confirm that you checked the ERP and the previous request has settled without creating a draft. BillCraft will check the original key again before a new preview can send the invoice."),
+      tr("Confirm no draft"), () => act(transfer, "confirm_absent")) }, tr("Resolve draft status")) : null,
     transfer.can_cancel ? h("button", { class: "btn sm", onclick: () => confirmBox(
-      "Cancel ERP transfer", "Cancel this transfer before BillCraft sends the draft?",
-      "Cancel transfer", () => act(transfer, "cancel")) }, "Cancel transfer") : null,
+      tr("Cancel ERP transfer"), tr("Cancel this transfer before BillCraft sends the draft?"),
+      tr("Cancel transfer"), () => act(transfer, "cancel")) }, tr("Cancel transfer")) : null,
     transfer.can_close_original ? h("button", { class: "btn sm", onclick: () => confirmBox(
-      "Close original PDF step",
-      "Confirm that you checked the ERP record and any earlier PDF upload has settled. Closing this step keeps the ERP record in the transfer history.",
-      "Close PDF step", () => act(transfer, "close_original")) }, "Close PDF step") : null,
+      tr("Close original PDF step"),
+      tr("Confirm that you checked the ERP record and any earlier PDF upload has settled. Closing this step keeps the ERP record in the transfer history."),
+      tr("Close PDF step"), () => act(transfer, "close_original")) }, tr("Close PDF step")) : null,
   ];
 }
 
@@ -6062,7 +6055,7 @@ function erpTransferLine(id, erp = null) {
     const state = JSON.stringify(transfer);
     if (state !== last) {
       last = state;
-      panel.replaceChildren(...(transfer ? [field(erpLabel("ERP transfer", erp), h("div", {}, erpTransferContent(transfer, act)))] : []));
+      panel.replaceChildren(...(transfer ? [field(erpLabel(tr("ERP transfer"), erp), h("div", {}, erpTransferContent(transfer, act)))] : []));
     }
     if (working && !transfer?.working) document.querySelectorAll(".erp-link").forEach((other) => other.dispatchEvent(new Event("erp-link-changed")));
     working = transfer?.working;
@@ -6098,13 +6091,13 @@ function erpTransferLine(id, erp = null) {
 }
 
 const NOTIFICATION_STATUS = {
-  waiting: ["Waits for the next attempt", "warn"], sending: ["Sending", ""], sent: ["Sent", "on"],
-  uncertain: ["May not have arrived", "warn"], obsolete: ["No longer needed", ""],
+  waiting: [tr("Waits for the next attempt"), "warn"], sending: [tr("Sending"), ""], sent: [tr("Sent"), "on"],
+  uncertain: [tr("May not have arrived"), "warn"], obsolete: [tr("No longer needed"), ""],
 };
 
 function notificationSettings() {
   const org = currentOrg;
-  const body = h("div", { class: "content", style: "max-width:820px" }, h("p", { class: "muted" }, "Loading…"));
+  const body = h("div", { class: "content", style: "max-width:820px" }, h("p", { class: "muted" }, tr("Loading…")));
   body.headActions = h("div");
   const load = async () => {
     try {
@@ -6119,27 +6112,27 @@ function notificationSettings() {
 function notificationForm(data, redraw, body) {
   const { settings, history } = data;
   const org = currentOrg;
-  const channel = sel(settings.channel, [["email", "Email"], ["service", "Chat or push service"], ["webhook", "Webhook"]], { "aria-label": "Channel" });
-  const recipient = inp(settings.recipient, { type: "email", placeholder: "you@example.com", "aria-label": "Email address" });
-  const url = inp("", { placeholder: settings.url ? "Saved" : "https://example.com/hook", autocomplete: "off", "aria-label": "Webhook address" });
-  const service = inp("", { placeholder: settings.service ? "Saved" : "ntfy://my-topic", autocomplete: "off", "aria-label": "Service address" });
-  const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": "Hour" });
-  const days = inp(String(settings.before_due ?? 3), { type: "number", min: 0, max: 60, "aria-label": "Days before the due date" });
+  const channel = sel(settings.channel, [["email", tr("Email")], ["service", tr("Chat or push service")], ["webhook", tr("Webhook")]], { "aria-label": tr("Channel") });
+  const recipient = inp(settings.recipient, { type: "email", placeholder: "you@example.com", "aria-label": tr("Email address") });
+  const url = inp("", { placeholder: settings.url ? tr("Saved") : "https://example.com/hook", autocomplete: "off", "aria-label": tr("Webhook address") });
+  const service = inp("", { placeholder: settings.service ? tr("Saved") : "ntfy://my-topic", autocomplete: "off", "aria-label": tr("Service address") });
+  const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": tr("Hour") });
+  const days = inp(String(settings.before_due ?? 3), { type: "number", min: 0, max: 60, "aria-label": tr("Days before the due date") });
   const toggle = (label, hint, on) => checkbox(label, on, hint, true);
   const kinds = {
-    before: toggle("Unpaid invoices before they are due", null, settings.before_due != null),
-    overdue: toggle("Overdue invoices", null, settings.overdue),
-    monthly_export: toggle("Monthly exports", "A month is incomplete, failed, or changed after its export.", settings.monthly_export),
-    collection: toggle("Collecting invoices", "An integration failed, or its sign-in expired.", settings.collection),
-    missing_invoices: toggle("Missing invoices", "A regular invoice of a vendor did not arrive.", settings.missing_invoices),
-    backup: toggle("Backups", "The scheduled backup of the whole installation failed or is overdue.", settings.backup),
-    other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records, ERP keys that expire and old bank data.", settings.other),
+    before: toggle(tr("Unpaid invoices before they are due"), null, settings.before_due != null),
+    overdue: toggle(tr("Overdue invoices"), null, settings.overdue),
+    monthly_export: toggle(tr("Monthly exports"), tr("A month is incomplete, failed, or changed after its export."), settings.monthly_export),
+    collection: toggle(tr("Collecting invoices"), tr("An integration failed, or its sign-in expired."), settings.collection),
+    missing_invoices: toggle(tr("Missing invoices"), tr("A regular invoice of a vendor did not arrive."), settings.missing_invoices),
+    backup: toggle(tr("Backups"), tr("The scheduled backup of the whole installation failed or is overdue."), settings.backup),
+    other: toggle(tr("Missing data and other failures"), tr("Missing tags, PDFs and due dates, failed exports, ERP records, ERP keys that expire and old bank data."), settings.other),
   };
-  const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
-  const email = rowItem("Email address", null, recipient), noServer = h("div", {}, mailServerNotice());
-  const hook = rowItem("Webhook address", "Receives JSON by POST. The address can contain a secret, so BillCraft never shows it again.", url);
-  const chat = rowItem("Service address", [`The address contains a token, so BillCraft never shows it again. Supported: ${data.services.join(", ")}. `,
-    h("a", { href: "https://github.com/EckPhi/billcraft/blob/main/docs/tagging.md#chat-and-push-services", target: "_blank", rel: "noopener" }, "How to write an address")], service);
+  const details = toggle(tr("Name the invoices"), tr("Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers."), settings.details);
+  const email = rowItem(tr("Email address"), null, recipient), noServer = h("div", {}, mailServerNotice());
+  const hook = rowItem(tr("Webhook address"), tr("Receives JSON by POST. The address can contain a secret, so BillCraft never shows it again."), url);
+  const chat = rowItem(tr("Service address"), [tr`The address contains a token, so BillCraft never shows it again. Supported: ${data.services.join(", ")}. `,
+    h("a", { href: "https://github.com/EckPhi/billcraft/blob/main/docs/tagging.md#chat-and-push-services", target: "_blank", rel: "noopener" }, tr("How to write an address"))], service);
   const draw = () => { email.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; noServer.hidden = channel.value !== "email"; };
   channel.addEventListener("change", draw);
   draw();
@@ -6156,20 +6149,20 @@ function notificationForm(data, redraw, body) {
     try { await work(); toast(done); await redraw(); } catch (error) { fail(error); } finally { button.disabled = false; }
   };
   const save = async () => {
-    if (org !== currentOrg) throw new Error("The organization changed, so nothing was saved.");
+    if (org !== currentOrg) throw new Error(tr("The organization changed, so nothing was saved."));
     await api("PUT", "/api/notifications", values());
-    toast("Saved");
+    toast(tr("Saved"));
     await redraw();
   };
   const test = async () => {
-    if (org !== currentOrg) throw new Error("The organization changed, so no test was sent.");
+    if (org !== currentOrg) throw new Error(tr("The organization changed, so no test was sent."));
     await api("POST", "/api/notifications/test", values());
-    return "The test was sent.";
+    return tr("The test was sent.");
   };
   const edited = tracked(values);
   const bar = saveBar(body, {
-    save, test, testLabel: "Send a test", kept: keptTest("notifications", settings), tested: () => [channel.value, recipient.value], changed: () => settings.paused || edited(),
-    hint: settings.paused ? "Save to turn notifications on again" : "Unsaved changes",
+    save, test, testLabel: tr("Send a test"), kept: keptTest("notifications", settings), tested: () => [channel.value, recipient.value], changed: () => settings.paused || edited(),
+    hint: settings.paused ? tr("Save to turn notifications on again") : tr("Unsaved changes"),
     connection: () => {
       // A saved address was not in use while another channel was chosen.
       const switched = channel.value !== settings.channel;
@@ -6181,32 +6174,32 @@ function notificationForm(data, redraw, body) {
   });
   body.headActions.replaceChildren(bar);
   return [
-    h("p", { class: "muted" }, "BillCraft sends one message a day at most, and only if there is something new under ", h("a", { href: "#/attention" }, "Open Issues"), ". It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent."),
-    settings.paused ? h("p", { class: "notice" }, "Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
-    h("div", { class: "section-title" }, "Tell me about"),
-    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field("Days before the due date", days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.backup, kinds.other),
-    h("div", { class: "section-title" }, "How"),
+    h("p", { class: "muted" }, trParts`BillCraft sends one message a day at most, and only if there is something new under ${h("a", { href: "#/attention" }, tr("Open Issues"))}. It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent.`),
+    settings.paused ? h("p", { class: "notice" }, tr("Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.")) : null,
+    h("div", { class: "section-title" }, tr("Tell me about")),
+    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field(tr("Days before the due date"), days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.backup, kinds.other),
+    h("div", { class: "section-title" }, tr("How")),
     noServer,
-    h("div", { class: "rows" }, rowItem("Channel", null, channel), email, chat, hook, rowItem("Not before", "Hour of the day, from 0 to 23.", hour)),
+    h("div", { class: "rows" }, rowItem(tr("Channel"), null, channel), email, chat, hook, rowItem(tr("Not before"), tr("Hour of the day, from 0 to 23."), hour)),
     bar.testRow,
     h("div", { class: "card", style: "margin-top:12px" }, details),
-    history.length ? h("div", { class: "section-title" }, "Last notifications") : null,
+    history.length ? h("div", { class: "section-title" }, tr("Last notifications")) : null,
     history.length ? h("div", { class: "rows" }, history.map((entry) => {
       const [label, color] = NOTIFICATION_STATUS[entry.status];
       return h("div", { class: "rowi" }, h("div", { class: "t" },
         h("div", {}, fmtDate(entry.day), " ", h("span", { class: `pill ${color}` }, label)),
         entry.error && entry.status !== "sent" ? h("div", { class: "small" }, entry.error) : null,
-        h("div", { class: "d" }, `${entry.attempts} ${entry.attempts === 1 ? "attempt" : "attempts"}, last ${fmtTime(entry.updated_at)}`)),
-      ["waiting", "uncertain"].includes(entry.status) ? h("button", { class: "btn sm", onclick: run(() => api("POST", "/api/notifications/again", { id: entry.id }), "Tried again") }, entry.status === "uncertain" ? "Send again" : "Try now") : null);
+        h("div", { class: "d" }, trn(entry.attempts, "{0} attempt, last {1}", "{0} attempts, last {1}", entry.attempts, fmtTime(entry.updated_at)))),
+      ["waiting", "uncertain"].includes(entry.status) ? h("button", { class: "btn sm", onclick: run(() => api("POST", "/api/notifications/again", { id: entry.id }), tr("Tried again")) }, entry.status === "uncertain" ? tr("Send again") : tr("Try now")) : null);
     })) : null,
   ].filter(Boolean);
 }
 
 function backupSettings() {
-  const documents = checkbox("Documents", true, "Invoice records and original PDFs.");
-  const settings = checkbox("Settings", true, "Organizations, integrations, and export settings.");
-  const credentials = checkbox("Saved credentials and custom plugins", false, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of data providers and the ERP connection are not included.");
-  const download = h("a", { class: "btn primary", target: "_blank", rel: "noopener" }, "Download backup");
+  const documents = checkbox(tr("Documents"), true, tr("Invoice records and original PDFs."));
+  const settings = checkbox(tr("Settings"), true, tr("Organizations, integrations, and export settings."));
+  const credentials = checkbox(tr("Saved credentials and custom plugins"), false, tr("Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Credentials of data providers and the ERP connection are not included."));
+  const download = h("a", { class: "btn primary", target: "_blank", rel: "noopener" }, tr("Download backup"));
   const updateDownload = () => {
     credentials.input.disabled = !settings.input.checked;
     if (!settings.input.checked) credentials.input.checked = false;
@@ -6225,7 +6218,7 @@ function backupSettings() {
   [documents, settings, credentials].forEach((option) => option.input.addEventListener("change", updateDownload));
   updateDownload();
 
-  const file = h("input", { type: "file", accept: ".zip,application/zip", "aria-label": "BillCraft backup ZIP" });
+  const file = h("input", { type: "file", accept: ".zip,application/zip", "aria-label": tr("BillCraft backup ZIP") });
   const picker = filePicker(file);
   const result = h("div", { role: "status", class: "small muted" });
   const restore = h("button", { class: "btn primary", disabled: true, onclick: async () => {
@@ -6233,40 +6226,40 @@ function backupSettings() {
     if (!archive) return;
     restore.disabled = true;
     file.disabled = true;
-    result.textContent = "Uploading and verifying backup…";
+    result.textContent = tr("Uploading and verifying backup…");
     try {
       const response = await fetch(instancePath("/api/backup/restore"), {
         method: "POST", headers: { "Content-Type": "application/zip" }, body: archive,
       });
       if (response.status === 401) { showLogin(); refreshLogin(); return; }
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not restore the backup.");
+      if (!response.ok) throw new Error(data.error || tr("Could not restore the backup."));
       file.value = "";
       picker.update();
       result.replaceChildren(
-        h("p", {}, "Backup restored to ", h("code", {}, data.dataDir), "."),
-        h("p", {}, "Start BillCraft with ", h("code", {}, "--data"), " pointing to this folder, or set ", h("code", {}, "BC_DATA_DIR"), " on your server."));
+        h("p", {}, trParts`Backup restored to ${h("code", {}, data.dataDir)}.`),
+        h("p", {}, trParts`Start BillCraft with ${h("code", {}, "--data")} pointing to this folder, or set ${h("code", {}, tr("BC_DATA_DIR"))} on your server.`));
     } catch (error) {
       result.textContent = error.message;
     } finally {
       file.disabled = false;
       restore.disabled = !file.files.length;
     }
-  } }, "Restore to new folder");
+  } }, tr("Restore to new folder"));
   file.addEventListener("change", () => { restore.disabled = !file.files.length; result.textContent = ""; });
 
-  const scheduled = h("div", {}, h("p", { class: "muted" }, "Loading…"));
+  const scheduled = h("div", {}, h("p", { class: "muted" }, tr("Loading…")));
   const content = h("div", { class: "content", style: "max-width:820px" },
-    h("div", { class: "section-title" }, icon("download"), "Backup"),
+    h("div", { class: "section-title" }, icon("download"), tr("Backup")),
     h("div", { class: "card" },
-      h("p", {}, "Download one ZIP for this installation, including every organization."),
+      h("p", {}, tr("Download one ZIP for this installation, including every organization.")),
       documents, settings, credentials,
       h("div", { style: "margin-top:12px" }, download)),
-    h("div", { class: "section-title" }, icon("clock"), "Scheduled backups"),
+    h("div", { class: "section-title" }, icon("clock"), tr("Scheduled backups")),
     scheduled,
-    h("div", { class: "section-title" }, icon("upload"), "Restore"),
+    h("div", { class: "section-title" }, icon("upload"), tr("Restore")),
     h("div", { class: "card" },
-      h("p", {}, "Restore a trusted BillCraft ZIP to a separate data folder. This installation stays active."),
+      h("p", {}, tr("Restore a trusted BillCraft ZIP to a separate data folder. This installation stays active.")),
       h("div", { class: "row" }, picker, restore), result));
   content.headActions = h("div");
   const load = async () => {
@@ -6279,7 +6272,7 @@ function backupSettings() {
   return content;
 }
 
-const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const WEEKDAYS = [tr("Monday"), tr("Tuesday"), tr("Wednesday"), tr("Thursday"), tr("Friday"), tr("Saturday"), tr("Sunday")];
 
 function fileSize(bytes) {
   const units = ["bytes", "KB", "MB", "GB", "TB"];
@@ -6290,27 +6283,27 @@ function fileSize(bytes) {
 /** What happened last and what happens next. */
 function backupStatus({ settings, inside_data, running, next, last, failed }) {
   return [
-    settings.paused ? h("p", { class: "notice" }, "The backups are paused, because this installation was restored from a backup. Save these settings to turn them on again.") : null,
-    failed ? h("p", { class: "notice", role: "alert" }, `The backup from ${fmtTime(failed.at)} failed. ${failed.error}`) : null,
-    inside_data ? h("p", { class: "notice" }, "The backup folder is inside the BillCraft data folder. If that disk is lost, the backups are lost as well. Choose a folder on another disk.") : null,
-    h("p", {}, running ? "A backup is running…" : last ? ["Last backup: ", h("b", {}, fmtTime(last.at)), `, ${fileSize(last.size)}, `, h("code", {}, last.name)] : "There is no backup yet."),
-    next ? h("p", { class: "muted small" }, `Next backup: ${fmtTime(next)}`) : null,
+    settings.paused ? h("p", { class: "notice" }, tr("The backups are paused, because this installation was restored from a backup. Save these settings to turn them on again.")) : null,
+    failed ? h("p", { class: "notice", role: "alert" }, tr`The backup from ${fmtTime(failed.at)} failed. ${failed.error}`) : null,
+    inside_data ? h("p", { class: "notice" }, tr("The backup folder is inside the BillCraft data folder. If that disk is lost, the backups are lost as well. Choose a folder on another disk.")) : null,
+    h("p", {}, running ? tr("A backup is running…") : last ? [tr("Last backup: "), h("b", {}, fmtTime(last.at)), `, ${fileSize(last.size)}, `, h("code", {}, last.name)] : tr("There is no backup yet.")),
+    next ? h("p", { class: "muted small" }, tr`Next backup: ${fmtTime(next)}`) : null,
   ].filter(Boolean);
 }
 
 function backupSchedule(data, redraw, content) {
   const { settings } = data;
   const org = S.orgs.find((entry) => entry.id === currentOrg) || {};
-  const every = sel(settings.every, [["off", "Off"], ["daily", "Every day"], ["weekly", "Every week"]], { "aria-label": "Schedule" });
-  const weekday = sel(String(settings.weekday), WEEKDAYS.map((day, index) => [String(index), day]), { "aria-label": "Day" });
-  const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": "Hour" });
+  const every = sel(settings.every, [["off", tr("Off")], ["daily", tr("Every day")], ["weekly", tr("Every week")]], { "aria-label": tr("Schedule") });
+  const weekday = sel(String(settings.weekday), WEEKDAYS.map((day, index) => [String(index), day]), { "aria-label": tr("Day") });
+  const hour = inp(String(settings.hour), { type: "number", min: 0, max: 23, "aria-label": tr("Hour") });
   // Nothing was saved yet, so this only suggests the time zone that is known already.
-  const zone = inp(settings.folder ? settings.timezone : settings.timezone || org.timezone, { placeholder: "Time zone of the server", list: "backup-time-zones", "aria-label": "Time zone" });
+  const zone = inp(settings.folder ? settings.timezone : settings.timezone || org.timezone, { placeholder: tr("Time zone of the server"), list: "backup-time-zones", "aria-label": tr("Time zone") });
   const zones = h("datalist", { id: "backup-time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })));
-  const folder = inp(settings.folder, { placeholder: "/backups", autocomplete: "off", "aria-label": "Folder" });
-  const keep = inp(String(settings.keep), { type: "number", min: 1, max: 1000, "aria-label": "Backups to keep" });
-  const credentials = checkbox("Saved credentials and custom plugins", settings.credentials, "Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Everyone who can read the folder can use them. Credentials of data providers and the ERP connection are not included.");
-  const day = rowItem("Day", null, weekday);
+  const folder = inp(settings.folder, { placeholder: "/backups", autocomplete: "off", "aria-label": tr("Folder") });
+  const keep = inp(String(settings.keep), { type: "number", min: 1, max: 1000, "aria-label": tr("Backups to keep") });
+  const credentials = checkbox(tr("Saved credentials and custom plugins"), settings.credentials, tr("Includes passwords, tokens, and TOTP secrets in the unencrypted ZIP. Everyone who can read the folder can use them. Credentials of data providers and the ERP connection are not included."));
+  const day = rowItem(tr("Day"), null, weekday);
   const draw = () => { day.hidden = every.value !== "weekly"; };
   every.addEventListener("change", draw);
   draw();
@@ -6322,7 +6315,7 @@ function backupSchedule(data, redraw, content) {
   const now = h("button", { class: "btn", onclick: async () => {
     now.disabled = true;
     try { show(await api("POST", "/api/backup/schedule/run")); } catch (error) { fail(error); now.disabled = false; }
-  } }, "Back up now");
+  } }, tr("Back up now"));
   // Only this part changes while a backup runs, so nothing that a person enters is lost.
   const show = (current) => {
     clearTimeout(timer);
@@ -6338,74 +6331,74 @@ function backupSchedule(data, redraw, content) {
 
   const edited = tracked(values);
   content.headActions.replaceChildren(saveBar(content, {
-    changed: () => settings.paused || edited(), hint: settings.paused ? "Save to turn the backups on again" : "Unsaved changes",
-    save: async () => { await api("PUT", "/api/backup/schedule", values()); clearTimeout(timer); toast("Saved"); await redraw(); },
+    changed: () => settings.paused || edited(), hint: settings.paused ? tr("Save to turn the backups on again") : tr("Unsaved changes"),
+    save: async () => { await api("PUT", "/api/backup/schedule", values()); clearTimeout(timer); toast(tr("Saved")); await redraw(); },
   }));
   return [
-    h("p", { class: "muted" }, "BillCraft writes the ZIP for the whole installation to a folder by itself. It has the documents and settings of every organization, and you can restore it like a downloaded one."),
+    h("p", { class: "muted" }, tr("BillCraft writes the ZIP for the whole installation to a folder by itself. It has the documents and settings of every organization, and you can restore it like a downloaded one.")),
     h("div", { class: "card", style: "margin-bottom:12px" }, status, h("div", { style: "margin-top:12px" }, now)),
-    h("div", { class: "rows" }, rowItem("Schedule", null, every), day,
-      rowItem("Hour", "Hour of the day, from 0 to 23. If BillCraft is closed at this time, it makes the backup after its next start.", hour),
-      rowItem("Time zone", null, h("div", {}, zone, zones)),
-      rowItem("Folder", "Full path of an existing folder on the computer or server that runs BillCraft. Best on another disk.", folder),
-      rowItem("Backups to keep", "After a new backup is complete, BillCraft removes its oldest ones from this folder. It never removes other files.", keep)),
+    h("div", { class: "rows" }, rowItem(tr("Schedule"), null, every), day,
+      rowItem(tr("Hour"), tr("Hour of the day, from 0 to 23. If BillCraft is closed at this time, it makes the backup after its next start."), hour),
+      rowItem(tr("Time zone"), null, h("div", {}, zone, zones)),
+      rowItem(tr("Folder"), tr("Full path of an existing folder on the computer or server that runs BillCraft. Best on another disk."), folder),
+      rowItem(tr("Backups to keep"), tr("After a new backup is complete, BillCraft removes its oldest ones from this folder. It never removes other files."), keep)),
     h("div", { class: "card", style: "margin-top:12px" }, credentials),
   ];
 }
 
 function generalSettings() {
   const org = S.orgs.find((o) => o.id === currentOrg) || {};
-  const name = inp(org.name), vat = inp(org.vat_number, { placeholder: "Enter your VAT number (optional)" }), skip = h("input", { type: "date", value: org.skip_before || "" });
-  const zone = inp(org.timezone, { placeholder: "Time zone of the server", list: "time-zones" });
+  const name = inp(org.name), vat = inp(org.vat_number, { placeholder: tr("Enter your VAT number (optional)") }), skip = h("input", { type: "date", value: org.skip_before || "" });
+  const zone = inp(org.timezone, { placeholder: tr("Time zone of the server"), list: "time-zones" });
   const grace = h("input", { type: "number", min: 0, max: 365, value: org.overdue_after_days || 0 });
   const higher = h("input", { type: "number", min: 0, max: 1000, value: org.price_notice_percent ?? 30 });
-  const holds = h("input", { type: "checkbox", role: "switch", checked: !!org.price_notice_holds, "aria-label": "Auto Accept waits for much higher invoices",
+  const holds = h("input", { type: "checkbox", role: "switch", checked: !!org.price_notice_holds, "aria-label": tr("Auto Accept waits for much higher invoices"),
     onchange: (e) => saveOrg("price_notice_holds", e.target.checked) });
-  const theme = sel(S.settings.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]], { onchange: async (e) => { try { await api("PUT", "/api/settings", { theme: e.target.value }); await reload("settings"); } catch (error) { fail(error); } } });
-  const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": "Show vendor invoice filters",
+  const theme = sel(S.settings.theme, [["system", tr("System")], ["light", tr("Light")], ["dark", tr("Dark")]], { onchange: async (e) => { try { await api("PUT", "/api/settings", { theme: e.target.value }); await reload("settings"); } catch (error) { fail(error); } } });
+  const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": tr("Show vendor invoice filters"),
     onchange: async (e) => {
       try {
         await api("PUT", "/api/settings", { show_vendor_filters: e.target.checked });
-        await reload("settings"); render(); toast("Saved");
+        await reload("settings"); render(); toast(tr("Saved"));
       } catch (e) { fail(e); }
     } });
   // Keep the inputs mounted: native date controls can fire change for each year digit.
-  const saveOrg = async (key, value) => { try { await api("PATCH", `/api/orgs/${org.id}`, { [key]: value }); toast("Saved"); await reload("orgs", "state", ...(key.startsWith("price_notice") ? ["docs"] : [])); } catch (e) { fail(e); } };
+  const saveOrg = async (key, value) => { try { await api("PATCH", `/api/orgs/${org.id}`, { [key]: value }); toast(tr("Saved")); await reload("orgs", "state", ...(key.startsWith("price_notice") ? ["docs"] : [])); } catch (e) { fail(e); } };
   for (const [key, el] of Object.entries({ name, vat_number: vat, skip_before: skip, timezone: zone, overdue_after_days: grace, price_notice_percent: higher })) {
     el.addEventListener("change", () => saveOrg(key, [grace, higher].includes(el) ? Number(el.value) : el.value));
   }
   return h("div", { class: "content", style: "max-width:820px" },
-    h("div", { class: "section-title" }, icon("building"), "Organization"),
-    h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("VAT Number", "It is used to detect if an invoice includes your VAT number.", vat),
-      rowItem("Days until overdue", "An unpaid invoice counts as overdue this many days after its due date.", grace),
-      rowItem("Point out higher invoices", "From how many percent above the usual amount of a vendor. 0 turns it off.", higher),
-      rowItem("Auto Accept waits for much higher invoices", "They stay in the Inbox until somebody accepts them. Applies to invoices from emails.", holds),
-      rowItem("Time zone", "It decides when a scheduled month ends. For example Europe/Vienna.", h("div", {}, zone, h("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })))))),
-    h("div", { class: "section-title" }, icon("download"), "Download Settings"),
-    h("div", { class: "rows" }, rowItem("Skip documents before this date", "Documents older than this date will not be downloaded", skip)),
-    h("div", { class: "section-title" }, icon("sparkle"), "Appearance"),
-    h("div", { class: "rows" }, rowItem("Theme", "Choose your preferred color theme", theme),
-      rowItem("Show vendor invoice filters", "Show vendors in the invoice sidebar alongside your integrations.", vendorFilters),
-      rowItem("App icon", "Grey and purple switch between their dark and light version with the theme.", h("div", { class: "row" },
-        [["green", "Green"], ["grey", "Grey"], ["purple", "Purple"]].map(([k, l]) => h("button", {
+    h("div", { class: "section-title" }, icon("building"), tr("Organization")),
+    h("div", { class: "rows" }, rowItem(tr("Name"), null, name), rowItem(tr("VAT Number"), tr("It is used to detect if an invoice includes your VAT number."), vat),
+      rowItem(tr("Days until overdue"), tr("An unpaid invoice counts as overdue this many days after its due date."), grace),
+      rowItem(tr("Point out higher invoices"), tr("From how many percent above the usual amount of a vendor. 0 turns it off."), higher),
+      rowItem(tr("Auto Accept waits for much higher invoices"), tr("They stay in the Inbox until somebody accepts them. Applies to invoices from emails."), holds),
+      rowItem(tr("Time zone"), tr("It decides when a scheduled month ends. For example Europe/Vienna."), h("div", {}, zone, h("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })))))),
+    h("div", { class: "section-title" }, icon("download"), tr("Download Settings")),
+    h("div", { class: "rows" }, rowItem(tr("Skip documents before this date"), tr("Documents older than this date will not be downloaded"), skip)),
+    h("div", { class: "section-title" }, icon("sparkle"), tr("Appearance")),
+    h("div", { class: "rows" }, rowItem(tr("Theme"), tr("Choose your preferred color theme"), theme),
+      rowItem(tr("Show vendor invoice filters"), tr("Show vendors in the invoice sidebar alongside your integrations."), vendorFilters),
+      rowItem(tr("App icon"), tr("Grey and purple switch between their dark and light version with the theme."), h("div", { class: "row" },
+        [["green", tr("Green")], ["grey", tr("Grey")], ["purple", tr("Purple")]].map(([k, l]) => h("button", {
           class: "tile" + ((S.settings.app_icon || "green") === k ? " on" : ""), style: "flex-direction:column;gap:6px;padding:8px 12px",
-          onclick: async () => { await api("PUT", "/api/settings", { app_icon: k }); await reload("settings", "state"); render(); toast("App icon changed"); },
+          onclick: async () => { await api("PUT", "/api/settings", { app_icon: k }); await reload("settings", "state"); render(); toast(tr("App icon changed")); },
         }, h("img", { src: iconUrl(k), alt: "", style: "width:44px;height:44px" }), h("span", { class: "small" }, l)))))),
-    h("div", { class: "section-title" }, icon("scan"), "Text recognition"),
-    h("div", { class: "rows" }, rowItem("Payment slips and invoice fields", "A provider reads them from new PDFs. Every value stays a suggestion until you review it.",
-      h("a", { class: "btn", href: "#/settings/plugins/ocr" }, "Choose provider"))),
-    h("div", { class: "section-title" }, icon("trash"), "Danger Zone"),
-    h("div", { class: "rows" }, rowItem("Delete organization", "Permanently delete this organization with its invoices, vendors, integrations and export destinations.",
-      h("button", { class: "btn danger", disabled: S.orgs.length < 2, title: S.orgs.length < 2 ? "The last organization can't be removed" : "", onclick: () => confirmBox("Delete organization", `Delete ${org.name} and everything in it? This can't be undone.`, "Delete", async () => {
-        await api("DELETE", `/api/orgs/${org.id}`); toast(`${org.name} has been deleted`); currentOrg = ""; localStorage.removeItem("billcraft-org"); await reload(); location.hash = "#/orgs"; render();
-      }) }, "Delete"))),
+    h("div", { class: "section-title" }, icon("scan"), tr("Text recognition")),
+    h("div", { class: "rows" }, rowItem(tr("Payment slips and invoice fields"), tr("A provider reads them from new PDFs. Every value stays a suggestion until you review it."),
+      h("a", { class: "btn", href: "#/settings/plugins/ocr" }, tr("Choose provider")))),
+    h("div", { class: "section-title" }, icon("trash"), tr("Danger Zone")),
+    h("div", { class: "rows" }, rowItem(tr("Delete organization"), tr("Permanently delete this organization with its invoices, vendors, integrations and export destinations."),
+      h("button", { class: "btn danger", disabled: S.orgs.length < 2, title: S.orgs.length < 2 ? tr("The last organization can't be removed") : "", onclick: () => confirmBox(tr("Delete organization"), tr`Delete ${org.name} and everything in it? This can't be undone.`, tr("Delete"), async () => {
+        await api("DELETE", `/api/orgs/${org.id}`); toast(tr`${org.name} has been deleted`); currentOrg = ""; localStorage.removeItem("billcraft-org"); await reload(); location.hash = "#/orgs"; render();
+      }) }, tr("Delete")))),
   );
 }
 
 // The key is stored encrypted for one address, and BillCraft never shows it again.
 function ocrSetup(id, plugin) {
   const org = currentOrg;
-  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
+  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, tr("Loading…")));
   wrap.headActions = h("div");
   const path = "/api/payment-ocr";
   // One action at a time, in the order of the clicks and also after the page is drawn again, because
@@ -6416,7 +6409,7 @@ function ocrSetup(id, plugin) {
     waiting += 1;
     wrap.inert = wrap.headActions.inert = true;
     const run = Promise.all([queue, changes && ocrSetup.changes]).then(() => {
-      if (org !== currentOrg) throw new Error("The organization changed, so nothing was sent.");
+      if (org !== currentOrg) throw new Error(tr("The organization changed, so nothing was sent."));
       return work();
     }).finally(() => {
       waiting -= 1;
@@ -6446,8 +6439,8 @@ function ocrSetup(id, plugin) {
     };
     // Everything except the switch stays as it is until the plugin is back.
     if (!info) {
-      wrap.replaceChildren(...[status, h("div", { class: "row" }, pluginMissing("ocr", id, chosen ? "The settings stay. New PDFs wait until you install it." : "")),
-        active ? h("div", { class: "row" }, button("Turn off", () => send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off"))) : null].filter(Boolean));
+      wrap.replaceChildren(...[status, h("div", { class: "row" }, pluginMissing("ocr", id, chosen ? tr("The settings stay. New PDFs wait until you install it.") : "")),
+        active ? h("div", { class: "row" }, button(tr("Turn off"), () => send("PUT", path, { enabled: false, plugin: id }, () => tr("Text recognition is off")))) : null].filter(Boolean));
       return status;
     }
     const draft = chosen ? { values: { ...settings.values }, template: settings.template, key_env: settings.key_env } : { values: {}, template: settings.template };
@@ -6459,8 +6452,8 @@ function ocrSetup(id, plugin) {
     const entered = (name) => inputs[name].value.trim();
     const address = () => info.local ? null : fixed ? info.address.values[entered(info.address.setting)] : entered(info.address.setting);
     const account = info.key?.type === "google-service-account";
-    const showAddress = () => requests.replaceChildren(setupRequests(info.local ? [] : [["Recognize a PDF", `POST ${address() || "the address above"}`],
-      ...(account ? [["Sign in with the service account", "POST https://oauth2.googleapis.com/token"]] : [])]));
+    const showAddress = () => requests.replaceChildren(setupRequests(info.local ? [] : [[tr("Recognize a PDF"), `POST ${address() || tr("the address above")}`],
+      ...(account ? [[tr("Sign in with the service account"), "POST https://oauth2.googleapis.com/token"]] : [])]));
     const fields = info.settings.map((setting) => {
       const value = draft.values[setting.id] ?? setting.default;
       const attrs = { "aria-label": setting.label };
@@ -6470,22 +6463,22 @@ function ocrSetup(id, plugin) {
       return field(setting.label, inputs[setting.id], setting.hint);
     });
 
-    const keyLabel = account ? "Service account (JSON file)" : "API key";
-    const keyName = account ? "service account" : "API key";
+    const keyLabel = account ? tr("Service account (JSON file)") : tr("API key");
+    const keyName = account ? tr("service account") : tr("API key");
     const problem = settings.key_problem;
-    const placeholder = saved ? "Saved. Enter a new one to replace it." : chosen && settings.key_source === "server" ? "Provided by the server" : "";
+    const placeholder = saved ? tr("Saved. Enter a new one to replace it.") : chosen && settings.key_source === "server" ? tr("Provided by the server") : "";
     const key = problem || info.local ? null : account ? h("input", { type: "file", accept: ".json,application/json", "aria-label": keyLabel })
       : h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, placeholder });
     const plainHttp = info.settings.some((setting) => setting.privateHttp);
-    const keyHint = [info.key?.optional ? "Only if your server needs one." : "", plainHttp ? "An HTTP address receives it unencrypted." : "",
-      "Stored encrypted for this organization and address. BillCraft never shows it again.", account ? placeholder : ""].filter(Boolean).join(" ");
+    const keyHint = [info.key?.optional ? tr("Only if your server needs one.") : "", plainHttp ? tr("An HTTP address receives it unencrypted.") : "",
+      tr("Stored encrypted for this organization and address. BillCraft never shows it again."), account ? placeholder : ""].filter(Boolean).join(" ");
     const enteredKey = async () => account ? key?.files?.[0]?.text() : key?.value.trim();
-    const outdated = !saved ? active && settings.key_removed ? `The saved ${keyName} was deleted together with the plugin. PDFs wait until you enter one${info.key?.optional ? " or save without one" : ""}.` : null : !saved.readable ? `BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
-      : chosen && settings.address !== saved.address ? `The saved ${keyName} is for ${saved.address}, so BillCraft does not use it. Enter it again or remove it.` : null;
-    const environment = inp(draft.key_env || info.keyVariable || "", { "aria-label": "Environment variable" });
+    const outdated = !saved ? active && settings.key_removed ? tr`The saved ${keyName} was deleted together with the plugin. PDFs wait until you enter one${info.key?.optional ? tr(" or save without one") : ""}.` : null : !saved.readable ? tr`BillCraft cannot decrypt the saved ${keyName}. Enter it again or remove it.`
+      : chosen && settings.address !== saved.address ? tr`The saved ${keyName} is for ${saved.address}, so BillCraft does not use it. Enter it again or remove it.` : null;
+    const environment = inp(draft.key_env || info.keyVariable || "", { "aria-label": tr("Environment variable") });
 
-    const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": "Monthly page limit", placeholder: "Unlimited" });
-    const usage = `${settings.usage_month} (UTC): ${settings.pages_used || 0} pages sent${settings.pages_remaining == null ? "" : `, ${settings.pages_remaining} remaining`}.`;
+    const limit = inp(settings.monthly_page_limit ?? "", { type: "number", min: 0, max: 4294967295, step: 1, "aria-label": tr("Monthly page limit"), placeholder: tr("Unlimited") });
+    const usage = tr`${settings.usage_month} (UTC): ${settings.pages_used || 0} pages sent${settings.pages_remaining == null ? "" : tr`, ${settings.pages_remaining} remaining`}.`;
 
     const request = (enabled) => {
       const values = Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)]));
@@ -6497,7 +6490,7 @@ function ocrSetup(id, plugin) {
       if (org !== currentOrg) return;
       const pages = limit.value === "" ? null : Number(limit.value);
       if (limit.validity?.badInput || (pages !== null && (!Number.isInteger(pages) || pages < 0 || pages > 4294967295))) {
-        status.textContent = "Enter a whole number of pages, or leave the field empty for no limit.";
+        status.textContent = tr("Enter a whole number of pages, or leave the field empty for no limit.");
         return;
       }
       try {
@@ -6509,8 +6502,8 @@ function ocrSetup(id, plugin) {
         if (org !== currentOrg) return;
         if (secret) payload.key = secret;
         testResults.delete(id);
-        await send("PUT", path, payload, (updated) => !enabled ? "Saved" : !updated.key_configured ? `Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
-          : active ? "Saved" : info.local ? `${info.name} is on.` : `${info.name} is on. BillCraft sends new PDFs to it.`);
+        await send("PUT", path, payload, (updated) => !enabled ? tr("Saved") : !updated.key_configured ? tr`Saved, but the ${keyName} is missing. BillCraft sends nothing until you enter it.`
+          : active ? tr("Saved") : info.local ? tr`${info.name} is on.` : tr`${info.name} is on. BillCraft sends new PDFs to it.`);
       } catch (error) { status.textContent = error.message; }
     };
     // The provider can charge for the sample, so only a new connection needs the test.
@@ -6519,62 +6512,62 @@ function ocrSetup(id, plugin) {
     const connectionBefore = connectionNow();
     const test = async () => {
       const payload = request(true), secret = await enteredKey();
-      if (org !== currentOrg) throw new Error("The organization changed, so nothing was tested.");
+      if (org !== currentOrg) throw new Error(tr("The organization changed, so nothing was tested."));
       if (secret) payload.key = secret;
       await api("POST", `${path}/test`, payload);
-      return `${info.name} read the sample.`;
+      return tr`${info.name} read the sample.`;
     };
     const edited = tracked(() => [request(false), keyId()]);
     // Saving without turning it on would replace a provider that is on.
     const canSave = active || !settings.enabled && !info.local;
-    const turnOnLabel = active ? "Approve and save" : "Turn on", turnOn = button(turnOnLabel, () => save(true), "primary");
+    const turnOnLabel = active ? tr("Approve and save") : tr("Turn on"), turnOn = button(turnOnLabel, () => save(true), "primary");
     const bar = info.local && !active ? null : saveBar(wrap, {
-      onState: (state) => { turnOn.textContent = state === "ready" ? turnOnLabel : `${turnOnLabel} untested`; turnOn.className = `btn${state === "ready" ? " primary" : ""}`; },
+      onState: (state) => { turnOn.textContent = state === "ready" ? turnOnLabel : tr`${turnOnLabel} untested`; turnOn.className = `btn${state === "ready" ? " primary" : ""}`; },
       changed: () => edited() || !!(active && settings.approval_required), save: canSave && (() => locked(() => active ? save(true) : save(false, true))),
-      hint: active && settings.approval_required ? "The address needs your approval" : "Unsaved changes",
+      hint: active && settings.approval_required ? tr("The address needs your approval") : tr("Unsaved changes"),
       ...(info.local ? {} : { test: () => locked(test, false), kept: keptTest(id, [settings.key_configured, settings.address, settings.plugins?.[id]]), tested: connectionNow,
         // The new address of an updated plugin needs a test too.
         connection: () => (keyId().length || active && settings.approval_required || connectionNow() !== connectionBefore ? [connectionNow(), keyId()] : null) }),
     });
     if (bar) wrap.headActions.replaceChildren(bar);
     // It must always work, so it does not depend on other settings and changes none.
-    const sendOff = () => send("PUT", path, { enabled: false, plugin: id }, () => "Text recognition is off");
+    const sendOff = () => send("PUT", path, { enabled: false, plugin: id }, () => tr("Text recognition is off"));
     const turnOff = () => !edited() ? sendOff()
-      : confirmBox("Turn off text recognition", "This drops the changes on this page that are not saved.", "Turn off", () => locked(sendOff));
+      : confirmBox(tr("Turn off text recognition"), tr("This drops the changes on this page that are not saved."), tr("Turn off"), () => locked(sendOff));
     const removeKey = () => {
       testResults.delete(id);
-      return send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => `The ${keyName} was removed`);
+      return send("DELETE", `${path}/key/${encodeURIComponent(id)}`, undefined, () => tr`The ${keyName} was removed`);
     };
     const other = settings.enabled && !chosen ? settings.plugins[settings.plugin]?.name || settings.plugin : null;
     wrap.replaceChildren(...setupLayout({
       name: info.name, website: info.homepage, description: info.description,
-      meta: ["Text recognition", plugin?.included ? "Included with BillCraft" : `Version ${displayVersion(info.version)}`], state: ocrState(settings, id),
-      action: active ? button("Turn off", turnOff) : null, status,
+      meta: [tr("Text recognition"), plugin?.included ? tr("Included with BillCraft") : tr`Version ${displayVersion(info.version)}`], state: ocrState(settings, id),
+      action: active ? button(tr("Turn off"), turnOff) : null, status,
     },
     info.local ? setupSection("programs", settings.local_problem ? h("p", { class: "notice" }, `${settings.local_problem}.`)
-      : h("p", {}, "Poppler and Tesseract are installed."), fields)
+      : h("p", {}, tr("Poppler and Tesseract are installed.")), fields)
       : setupSection("connection",
       active && settings.problem ? h("p", { class: "notice" }, `${settings.problem}. Until you save valid settings, BillCraft sends nothing.`)
-        : active && settings.approval_required ? h("p", { class: "notice" }, "The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.") : null,
+        : active && settings.approval_required ? h("p", { class: "notice" }, tr("The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.")) : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
       key ? field(keyLabel, account ? filePicker(key) : secretField(key), keyHint) : h("p", { class: "notice" }, problem),
-      key && !window.isSecureContext ? h("p", { class: "notice" }, `This page uses HTTP. Others in your network could read the ${keyName} while you test or save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
-      h("p", { class: "muted small" }, `Test connection sends a sample invoice with one page to ${info.name}, which counts as a page and may cost as much as one.`),
-      saved ? h("div", { class: "row" }, button(`Remove ${keyName}`, removeKey)) : null,
+      key && !window.isSecureContext ? h("p", { class: "notice" }, tr`This page uses HTTP. Others in your network could read the ${keyName} while you test or save it. Open BillCraft over HTTPS or on the server itself first.`) : null,
+      h("p", { class: "muted small" }, tr`Test connection sends a sample invoice with one page to ${info.name}, which counts as a page and may cost as much as one.`),
+      saved ? h("div", { class: "row" }, button(tr`Remove ${keyName}`, removeKey)) : null,
       bar.testRow,
       // Only the providers that were part of BillCraft before can use one.
-      info.keyVariable == null ? null : h("details", {}, h("summary", {}, "Use an environment variable instead"),
-        field("Environment variable", environment, ["The name of a variable on the server, not the key itself. A saved key takes precedence.",
-          account ? "It contains the JSON or the path of its file." : fixed ? "" : "It also needs a variable with the same name and _ORIGIN that contains the address."].filter(Boolean).join(" ")))),
+      info.keyVariable == null ? null : h("details", {}, h("summary", {}, tr("Use an environment variable instead")),
+        field(tr("Environment variable"), environment, [tr("The name of a variable on the server, not the key itself. A saved key takes precedence."),
+          account ? tr("It contains the JSON or the path of its file.") : fixed ? "" : tr("It also needs a variable with the same name and _ORIGIN that contains the address.")].filter(Boolean).join(" ")))),
     setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, info.about) : null),
-    info.local && !(active && fields.length) ? null : setupSection("options", info.local ? null : field("Monthly page limit", limit, `Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
+    info.local && !(active && fields.length) ? null : setupSection("options", info.local ? null : field(tr("Monthly page limit"), limit, tr`Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
       info.recognizesFields ? invoiceTemplateEditor(draft, settings.template_fields, info.name, (template) => ({ plugin: id, values: Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)])), template })) : null,
       active && settings.approval_required ? h("div", { class: "row" }, turnOn) : null),
     active ? null : setupSection(info.local ? "localEnable" : "enable",
-      h("p", {}, info.local ? "BillCraft then reads each new PDF with this plugin." : "BillCraft then sends each new PDF to this provider.", " For earlier invoices, start the analysis in their preview.", other ? ` This replaces ${other}.` : ""),
+      h("p", {}, trParts`${info.local ? tr("BillCraft then reads each new PDF with this plugin.") : tr("BillCraft then sends each new PDF to this provider.")} For earlier invoices, start the analysis in their preview.`, other ? tr` This replaces ${other}.` : ""),
       h("div", { class: "row" }, turnOn)),
-    plugin && !plugin.included ? setupSection("remove", h("p", { class: "muted" }, "This also deletes the saved keys for it. The settings and the results stay."),
-      h("div", { class: "row" }, button("Delete plugin", () => deletePlugin(plugin), "danger"))) : null));
+    plugin && !plugin.included ? setupSection("remove", h("p", { class: "muted" }, tr("This also deletes the saved keys for it. The settings and the results stay.")),
+      h("div", { class: "row" }, button(tr("Delete plugin"), () => deletePlugin(plugin), "danger"))) : null));
     showAddress();
     return status;
   };
@@ -6587,19 +6580,19 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
   const factory = catalog.map(([path]) => path);
   const descriptions = new Map(catalog);
   const groups = {
-    invoice_details: "Invoice details", issuer: "Vendor details", recipient: "Bill to",
-    totals: "Totals", items: "Line items", tax_breakdown: "Tax breakdown", payment_details: "Printed accounts",
+    invoice_details: tr("Invoice details"), issuer: tr("Vendor details"), recipient: tr("Bill to"),
+    totals: tr("Totals"), items: tr("Line items"), tax_breakdown: tr("Tax breakdown"), payment_details: tr("Printed accounts"),
   };
-  const labels = { iban: "IBAN", bic: "BIC", po_number: "Purchase order number", vat_number: "VAT number", total_due: "Outstanding balance" };
+  const labels = { iban: "IBAN", bic: "BIC", po_number: tr("Purchase order number"), vat_number: tr("VAT number"), total_due: tr("Outstanding balance") };
   const title = (name) => groups[name] || labels[name] || name.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
   const groupOf = (path) => path.split(".")[0];
   const body = h("div", { class: "invoice-template-editor" });
   const preview = h("div", { class: "invoice-schema-preview", "aria-live": "polite" });
   const editor = h("details", { class: "invoice-template" },
     h("summary", { class: "rowi" }, h("span", { class: "t" },
-      "Invoice template", h("span", { class: "d" }, `Choose and reorder the invoice fields that ${provider} extracts.`))),
+      tr("Invoice template"), h("span", { class: "d" }, tr`Choose and reorder the invoice fields that ${provider} extracts.`))),
     h("div", { class: "invoice-template-content" },
-      h("p", { class: "muted small" }, "Save recognition settings to apply the template."),
+      h("p", { class: "muted small" }, tr("Save recognition settings to apply the template.")),
       body, preview));
   const refresh = (focusLabel, fallbackLabel) => {
     const selected = draft.template ?? factory;
@@ -6615,9 +6608,9 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
     preview.replaceChildren();
     body.replaceChildren(
       h("div", { class: "row invoice-template-toolbar" },
-        h("strong", {}, `${selected.length} of ${factory.length} fields selected`), h("span", { class: "spacer" }),
-        button("Reset to factory defaults", "Reset defaults", draft.template == null, () => set(null)),
-        button("Show response schema", "Show JSON schema", false, async () => {
+        h("strong", {}, tr`${selected.length} of ${factory.length} fields selected`), h("span", { class: "spacer" }),
+        button(tr("Reset to factory defaults"), tr("Reset defaults"), draft.template == null, () => set(null)),
+        button(tr("Show response schema"), tr("Show JSON schema"), false, async () => {
           const fields = draft.template ?? null;
           try {
             const schema = await api("POST", "/api/payment-ocr/template-schema", request(fields));
@@ -6628,8 +6621,8 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
         const enabled = selected.filter((path) => groupOf(path) === group);
         const available = factory.filter((path) => groupOf(path) === group && !selected.includes(path));
         const index = activeGroups.indexOf(group);
-        const up = `Move ${title(group)} section up`;
-        const down = `Move ${title(group)} section down`;
+        const up = tr`Move ${title(group)} section up`;
+        const down = tr`Move ${title(group)} section down`;
         const moveGroup = (step, label, fallback) => {
           const order = [...activeGroups];
           [order[index], order[index + step]] = [order[index + step], order[index]];
@@ -6638,7 +6631,7 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
         return h("section", { class: "invoice-template-group" },
           h("div", { class: "row invoice-template-group-header" },
             h("h4", {}, title(group)),
-            h("span", { class: "muted small" }, `${enabled.length} selected`),
+            h("span", { class: "muted small" }, tr`${enabled.length} selected`),
             h("span", { class: "spacer" }),
             button(up, "↑", index < 1, () => moveGroup(-1, up, down)),
             button(down, "↓", index < 0 || index === activeGroups.length - 1, () => moveGroup(1, down, up))),
@@ -6646,8 +6639,8 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
             const name = title(path.split(".")[1]);
             const label = `${title(group)} · ${name}`;
             const position = enabled.indexOf(path);
-            const up = `Move ${label} up`;
-            const down = `Move ${label} down`;
+            const up = tr`Move ${label} up`;
+            const down = tr`Move ${label} down`;
             const move = (step, focus, fallback) => {
               const next = [...selected];
               const from = next.indexOf(path);
@@ -6662,11 +6655,11 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
                 included ? button(up, "↑", position === 0, () => move(-1, up, down)) : null,
                 included ? button(down, "↓", position === enabled.length - 1, () => move(1, down, up)) : null,
                 included
-                  ? button(`Remove ${label}`, "Remove", false, () => set(selected.filter((id) => id !== path), `Add ${label}`))
-                  : button(`Add ${label}`, "Add", false, () => set([...selected, path], `Remove ${label}`))));
+                  ? button(tr`Remove ${label}`, tr("Remove"), false, () => set(selected.filter((id) => id !== path), tr`Add ${label}`))
+                  : button(tr`Add ${label}`, tr("Add"), false, () => set([...selected, path], tr`Remove ${label}`))));
           })));
       }),
-      h("p", { class: "muted small" }, "Payment-slip fields and QR location hints are included automatically."));
+      h("p", { class: "muted small" }, tr("Payment-slip fields and QR location hints are included automatically.")));
     const enabledControl = (target) => controls.find(([label, control]) => label === target && !control.disabled)?.[1];
     (enabledControl(focusLabel) ?? enabledControl(fallbackLabel))?.focus();
   };
@@ -6675,44 +6668,44 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
 }
 
 function apiCredentialsSettings() {
-  const section = h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), "Automation credentials"));
+  const section = h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), tr("Automation credentials")));
   if (!S.state.passwordProtected) {
-    section.append(h("p", { class: "muted" }, "Set BC_PASSWORD and sign in to create organization-scoped automation credentials."));
+    section.append(h("p", { class: "muted" }, tr("Set BC_PASSWORD and sign in to create organization-scoped automation credentials.")));
     return section;
   }
-  const name = inp("", { placeholder: "Credential name", "aria-label": "Credential name", maxlength: 100 });
-  const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": "Credential organization" });
-  const scopes = ["read", "finance", "upload", "collect", "notify", "edit", "erp"].map((scope) => [scope, checkbox({ read: "read (read only)", edit: "edit (includes read)", erp: "erp (includes read)" }[scope] || scope, false)]);
+  const name = inp("", { placeholder: tr("Credential name"), "aria-label": tr("Credential name"), maxlength: 100 });
+  const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": tr("Credential organization") });
+  const scopes = ["read", "finance", "upload", "collect", "notify", "edit", "erp"].map((scope) => [scope, checkbox({ read: tr("read (read only)"), edit: tr("edit (includes read)"), erp: tr("erp (includes read)") }[scope] || scope, false)]);
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
     const credentials = await api("GET", "/api/credentials");
     list.replaceChildren(...credentials.map((credential) => rowItem(credential.label,
-      `${S.orgs.find((o) => o.id === credential.org_id)?.name || "Deleted organization"} (${credential.org_id}) · ${credential.scopes.join(", ")}`,
-      credential.revoked_at ? h("span", { class: "muted" }, "Revoked") : h("button", { class: "btn danger", onclick: () => confirmBox("Revoke credential", "Clients using this credential will lose access immediately.", "Revoke", async () => {
+      `${S.orgs.find((o) => o.id === credential.org_id)?.name || tr("Deleted organization")} (${credential.org_id}) · ${credential.scopes.join(", ")}`,
+      credential.revoked_at ? h("span", { class: "muted" }, tr("Revoked")) : h("button", { class: "btn danger", onclick: () => confirmBox(tr("Revoke credential"), tr("Clients using this credential will lose access immediately."), tr("Revoke"), async () => {
         const response = await fetch(`/api/credentials/${encodeURIComponent(credential.id)}`, { method: "DELETE", headers: { "X-BillCraft-Admin": "1" } });
-        if (!response.ok) throw new Error("Could not revoke credential");
+        if (!response.ok) throw new Error(tr("Could not revoke credential"));
         await refresh();
-      }) }, "Revoke"))));
-    if (!credentials.length) list.append(h("p", { class: "muted" }, "No automation credentials yet."));
+      }) }, tr("Revoke")))));
+    if (!credentials.length) list.append(h("p", { class: "muted" }, tr("No automation credentials yet.")));
   };
   const create = h("button", { class: "btn primary", onclick: async () => {
     create.disabled = true;
     try {
       const selected = scopes.filter(([, option]) => option.input.checked).map(([scope]) => scope);
       if (!selected.includes("read") && (selected.includes("edit") || selected.includes("erp"))) selected.unshift("read");
-      if (!name.value.trim() || !selected.length) throw new Error("Enter a name and choose at least one scope");
+      if (!name.value.trim() || !selected.length) throw new Error(tr("Enter a name and choose at least one scope"));
       const response = await fetch("/api/credentials", { method: "POST", headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: JSON.stringify({ label: name.value.trim(), org_id: org.value, scopes: selected }) });
-      if (!response.ok) throw new Error("Could not create credential; sign in and check the organization and scopes");
+      if (!response.ok) throw new Error(tr("Could not create credential; sign in and check the organization and scopes"));
       const url = URL.createObjectURL(await response.blob());
       h("a", { href: url, download: "billcraft-token.txt" }).click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
       name.value = "";
       await refresh();
-      toast("Credential downloaded once. Protect the file with chmod 600 before using it.");
+      toast(tr("Credential downloaded once. Protect the file with chmod 600 before using it."));
     } catch (error) { fail(error); } finally { create.disabled = false; }
-  } }, "Create and download");
-  section.append(h("p", { class: "muted" }, "Each credential belongs to one organization. With edit, a program can correct and accept invoices, and with erp send them to the ERP. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN."),
-    h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("Organization", null, org), rowItem("Scopes", null, h("div", { class: "row" }, scopes.map(([, option]) => option)))),
+  } }, tr("Create and download"));
+  section.append(h("p", { class: "muted" }, tr("Each credential belongs to one organization. With edit, a program can correct and accept invoices, and with erp send them to the ERP. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN.")),
+    h("div", { class: "rows" }, rowItem(tr("Name"), null, name), rowItem(tr("Organization"), null, org), rowItem(tr("Scopes"), null, h("div", { class: "row" }, scopes.map(([, option]) => option)))),
     h("div", { class: "row", style: "margin:14px 0" }, create), list);
   refresh().catch((error) => { list.textContent = error.message; });
   return section;
@@ -6935,26 +6928,26 @@ function personDialog(person, saved) {
 
 /** The outgoing mail server. Every organization uses the same one. */
 function mailServerForm(smtp) {
-  const host = inp(smtp.host, { placeholder: "smtp.example.com", "aria-label": "Mail server" });
-  const port = inp(smtp.port || "", { type: "number", placeholder: "465", "aria-label": "Port" });
-  const user = inp(smtp.username, { autocomplete: "off", "aria-label": "Username" });
-  const pass = inp(smtp.password || "", { type: "password", autocomplete: "new-password", "aria-label": "Password" });
-  const from = inp(smtp.from, { placeholder: "invoices@example.com", "aria-label": "From address" });
-  const security = sel(smtp.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", "None"]], { "aria-label": "Security" });
+  const host = inp(smtp.host, { placeholder: "smtp.example.com", "aria-label": tr("Mail server") });
+  const port = inp(smtp.port || "", { type: "number", placeholder: "465", "aria-label": tr("Port") });
+  const user = inp(smtp.username, { autocomplete: "off", "aria-label": tr("Username") });
+  const pass = inp(smtp.password || "", { type: "password", autocomplete: "new-password", "aria-label": tr("Password") });
+  const from = inp(smtp.from, { placeholder: "invoices@example.com", "aria-label": tr("From address") });
+  const security = sel(smtp.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", tr("None")]], { "aria-label": tr("Security") });
   return {
-    host, rows: [rowItem("Server", "Needed for Email export destinations and email notifications.", host), rowItem("Port", null, port), rowItem("Username", null, user), rowItem("Password", null, secretField(pass)), rowItem("From address", null, from), rowItem("Security", null, security)],
+    host, rows: [rowItem(tr("Server"), tr("Needed for Email export destinations and email notifications."), host), rowItem(tr("Port"), null, port), rowItem(tr("Username"), null, user), rowItem(tr("Password"), null, secretField(pass)), rowItem(tr("From address"), null, from), rowItem(tr("Security"), null, security)],
     values: () => ({ host: host.value.trim(), port: Number(port.value) || 0, username: user.value, password: pass.value, from: from.value, security: security.value }),
   };
 }
 
 function serverSettings() {
   const s = S.settings;
-  const mcpOn = h("input", { type: "checkbox", role: "switch", checked: !!s.mcp_enabled, "aria-label": "Enable MCP server" });
+  const mcpOn = h("input", { type: "checkbox", role: "switch", checked: !!s.mcp_enabled, "aria-label": tr("Enable MCP server") });
   const mcpUrl = s.mcp?.running ? new URL(instancePath("/mcp"), location.href).href : "";
-  const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": "Collect automatically" });
+  const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": tr("Collect automatically") });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
-  const mode = sel(s.schedule.mode, [["smart", "Run all (skip ones that collected today)"], ["ready", "Only ready ones (never wait for a sign-in)"], ["force", "Every integration"]]);
-  const updatesOn = h("input", { type: "checkbox", role: "switch", checked: s.check_for_updates !== false, "aria-label": "Check for new versions" });
+  const mode = sel(s.schedule.mode, [["smart", tr("Run all (skip ones that collected today)")], ["ready", tr("Only ready ones (never wait for a sign-in)")], ["force", tr("Every integration")]]);
+  const updatesOn = h("input", { type: "checkbox", role: "switch", checked: s.check_for_updates !== false, "aria-label": tr("Check for new versions") });
   const mail = mailServerForm(s.smtp);
   const values = () => ({ check_for_updates: updatesOn.checked, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
   const saved = values();
@@ -6964,37 +6957,37 @@ function serverSettings() {
     if (found.smtp && "password" in found.smtp) { const { host, port, security, username } = mail.values(); Object.assign(found.smtp, { host, port, security, username }); }
     return found;
   };
-  const save = async () => { await api("PUT", "/api/settings", changes()); toast("Settings saved"); await reload("settings", "state"); render(); };
+  const save = async () => { await api("PUT", "/api/settings", changes()); toast(tr("Settings saved")); await reload("settings", "state"); render(); };
   const mailTest = h("div");
   const content = h("div", { class: "content", style: "max-width:820px" },
-    h("div", { class: "section-title" }, icon("radar"), "Automatic collecting"),
+    h("div", { class: "section-title" }, icon("radar"), tr("Automatic collecting")),
     h("div", { class: "rows" },
-      rowItem("Collect automatically", "Keeps collecting for all organizations while this server runs, also when nobody has the page open.", schedOn),
-      rowItem("Every (hours)", null, every), rowItem("Mode", "Website integrations without a saved password are skipped until you sign in once in the Collect view.", mode)),
-    h("div", { class: "section-title" }, icon("mail"), "Outgoing email (SMTP)"),
+      rowItem(tr("Collect automatically"), tr("Keeps collecting for all organizations while this server runs, also when nobody has the page open."), schedOn),
+      rowItem(tr("Every (hours)"), null, every), rowItem(tr("Mode"), tr("Website integrations without a saved password are skipped until you sign in once in the Collect view."), mode)),
+    h("div", { class: "section-title" }, icon("mail"), tr("Outgoing email (SMTP)")),
     h("div", { class: "rows" }, mail.rows), mailTest,
-    h("div", { class: "section-title" }, icon("code"), "Plugin development (MCP)"),
+    h("div", { class: "section-title" }, icon("code"), tr("Plugin development (MCP)")),
     h("div", { class: "rows" },
-      rowItem("Enable MCP server", "Allow MCP clients to edit vendor plugins, run integrations, and control live signed-in browsers through /mcp on this web server. Off by default. Save to enable or disable access.", mcpOn),
-      rowItem("Status", null, h("span", { class: "badge " + (s.mcp?.running ? "green" : "") }, s.mcp?.running ? "Running" : "Stopped")),
-      s.mcp?.running ? rowItem("MCP URL", "Use Streamable HTTP in your MCP client. Remote connections should use HTTPS or a private tunnel.", inp(mcpUrl, { readonly: true })) : null,
-      s.mcp?.running ? rowItem("Bearer token", "Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages.", h("input", { type: "password", value: s.mcp.token, readonly: true, onclick: (event) => event.target.select() })) : null,
+      rowItem(tr("Enable MCP server"), tr("Allow MCP clients to edit vendor plugins, run integrations, and control live signed-in browsers through /mcp on this web server. Off by default. Save to enable or disable access."), mcpOn),
+      rowItem(tr("Status"), null, h("span", { class: "badge " + (s.mcp?.running ? "green" : "") }, s.mcp?.running ? tr("Running") : tr("Stopped"))),
+      s.mcp?.running ? rowItem(tr("MCP URL"), tr("Use Streamable HTTP in your MCP client. Remote connections should use HTTPS or a private tunnel."), inp(mcpUrl, { readonly: true })) : null,
+      s.mcp?.running ? rowItem(tr("Bearer token"), tr("Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages."), h("input", { type: "password", value: s.mcp.token, readonly: true, onclick: (event) => event.target.select() })) : null,
       s.mcp?.running ? h("div", { class: "rowi rowi-stacked" },
-        h("div", { class: "t" }, h("label", { for: "mcp-client-config" }, "Client configuration"),
-          h("div", { class: "d", id: "mcp-client-config-hint" }, "Copy into a client that supports mcpServers with HTTP headers.")),
+        h("div", { class: "t" }, h("label", { for: "mcp-client-config" }, tr("Client configuration")),
+          h("div", { class: "d", id: "mcp-client-config-hint" }, tr("Copy into a client that supports mcpServers with HTTP headers."))),
         h("textarea", { id: "mcp-client-config", class: "mono", "aria-describedby": "mcp-client-config-hint", readonly: true, rows: 8, value: JSON.stringify({ mcpServers: { "billcraft-plugins": { url: mcpUrl, headers: { Authorization: `Bearer ${s.mcp.token}` } } } }, null, 2), onclick: (event) => event.target.select() })) : null),
-    h("div", { class: "section-title" }, icon("server"), "About this server"),
+    h("div", { class: "section-title" }, icon("server"), tr("About this server")),
     h("div", { class: "rows" },
-      rowItem("Browser for website integrations", S.state.browserFound ? "Found" : "Not found: install Chromium or set CHROME_PATH (the Docker image includes it)", h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? "Ready" : "Missing")),
-      rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
-      rowItem("Sign-in", S.state.passwordProtected ? "People sign in with their own name" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
+      rowItem(tr("Browser for website integrations"), S.state.browserFound ? tr("Found") : tr("Not found: install Chromium or set CHROME_PATH (the Docker image includes it)"), h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? tr("Ready") : tr("Missing"))),
+      rowItem(tr("PDF text for tagging rules"), pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? tr("Ready") : tr("Missing"))),
+      rowItem(tr("Sign-in"), S.state.passwordProtected ? tr("People sign in with their own name") : tr("Not protected: set BC_PASSWORD before putting this on the internet"), h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? tr("On") : tr("Off"))),
       credentialStorageRow(S.state.credentialStorage),
       versionRow(S.state.version, S.state.newerRelease),
-      rowItem("Check for new versions", "Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself.", updatesOn)), apiCredentialsSettings());
+      rowItem(tr("Check for new versions"), tr("Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself."), updatesOn)), apiCredentialsSettings());
   content.headActions = saveBar(content, {
-    save, changed: () => !isEmpty(changes()), testLabel: "Test mail server", kept: keptTest("mail", s.smtp), tested: () => mail.values().host, testable: () => !!mail.values().host,
+    save, changed: () => !isEmpty(changes()), testLabel: tr("Test mail server"), kept: keptTest("mail", s.smtp), tested: () => mail.values().host, testable: () => !!mail.values().host,
     connection: () => (mail.values().host ? changes().smtp : null),
-    test: async () => { await api("POST", "/api/settings/mail-test", changes().smtp || {}); return "The mail server works."; },
+    test: async () => { await api("POST", "/api/settings/mail-test", changes().smtp || {}); return tr("The mail server works."); },
   });
   mailTest.append(content.headActions.testRow);
   return content;
@@ -7002,7 +6995,7 @@ function serverSettings() {
 // The desktop app shows this in its own bar, for its own version.
 function newerReleaseNotice(release) {
   return release && !release.desktop
-    ? h("button", { class: "btn sm", style: "margin:0 10px 8px;width:calc(100% - 20px)", onclick: () => newerReleaseDialog(release) }, `Version ${release.version} available`) : null;
+    ? h("button", { class: "btn sm", style: "margin:0 10px 8px;width:calc(100% - 20px)", onclick: () => newerReleaseDialog(release) }, tr`Version ${release.version} available`) : null;
 }
 // Replaces only the notice, so nothing that a person is editing is drawn again.
 function showNewerRelease() {
@@ -7011,27 +7004,27 @@ function showNewerRelease() {
 }
 function newerReleaseDialog(release) {
   const link = (href, label, className) => h("a", { class: `btn ${className}`, href, target: "_blank", rel: "noopener noreferrer" }, label);
-  modal(`BillCraft ${release.version} is available`, [
-    h("p", { style: "white-space:pre-wrap;max-height:50vh;overflow:auto" }, release.notes || "This release has no notes."),
-    h("p", { class: "muted small" }, release.desktop ? "Close BillCraft before you replace it with the new version." : "If BillCraft runs in Docker, update it the same way you installed it."),
-    h("div", { class: "row" }, release.download ? link(release.download, "Download", "primary") : null, link(release.page, "Open on GitHub", "")),
+  modal(tr`BillCraft ${release.version} is available`, [
+    h("p", { style: "white-space:pre-wrap;max-height:50vh;overflow:auto" }, release.notes || tr("This release has no notes.")),
+    h("p", { class: "muted small" }, release.desktop ? tr("Close BillCraft before you replace it with the new version.") : tr("If BillCraft runs in Docker, update it the same way you installed it.")),
+    h("div", { class: "row" }, release.download ? link(release.download, tr("Download"), "primary") : null, link(release.page, tr("Open on GitHub"), "")),
   ], []);
 }
 function versionRow(version, release) {
-  return rowItem("Version", release ? `Version ${release.version} is available.` : null,
-    h("span", { class: "row" }, h("span", { class: "muted" }, version), release ? h("button", { class: "btn sm", onclick: () => newerReleaseDialog(release) }, "What’s new") : null));
+  return rowItem(tr("Version"), release ? tr`Version ${release.version} is available.` : null,
+    h("span", { class: "row" }, h("span", { class: "muted" }, version), release ? h("button", { class: "btn sm", onclick: () => newerReleaseDialog(release) }, tr("What’s new")) : null));
 }
 function credentialStorageRow(storage) {
   if (!storage) return null;
   const [text, label, color] = {
-    encrypted: [storage.source === "keychain" ? "Encrypted. The key is in the system keychain." : "Encrypted with the key from BC_SECRET_KEY_FILE.", "Encrypted", "green"],
-    locked: [`BillCraft cannot save credentials, or read encrypted ones, without its encryption key. ${storage.problem || ""} Provide the key and restart BillCraft.`, "Locked", "red"],
-    unencrypted: [`Not encrypted. ${storage.problem || ""} To encrypt them, set BC_SECRET_KEY_FILE as described in the setup guide.`, "Not encrypted", "amber"],
+    encrypted: [storage.source === "keychain" ? tr("Encrypted. The key is in the system keychain.") : tr("Encrypted with the key from BC_SECRET_KEY_FILE."), tr("Encrypted"), "green"],
+    locked: [tr`BillCraft cannot save credentials, or read encrypted ones, without its encryption key. ${storage.problem || ""} Provide the key and restart BillCraft.`, tr("Locked"), "red"],
+    unencrypted: [tr`Not encrypted. ${storage.problem || ""} To encrypt them, set BC_SECRET_KEY_FILE as described in the setup guide.`, tr("Not encrypted"), "amber"],
   }[storage.status];
   const unreadable = storage.unreadable.length && storage.status !== "locked"
-    ? h("div", { class: "d" }, "Encrypted with a key that BillCraft does not have. Enter them again, or add the earlier key:",
+    ? h("div", { class: "d" }, tr("Encrypted with a key that BillCraft does not have. Enter them again, or add the earlier key:"),
       h("ul", {}, storage.unreadable.map((name) => h("li", {}, name)))) : null;
-  return h("div", { class: "rowi" }, h("div", { class: "t" }, "Saved credentials", h("div", { class: "d" }, text.replace(/ {2,}/g, " ")), unreadable),
+  return h("div", { class: "rowi" }, h("div", { class: "t" }, tr("Saved credentials"), h("div", { class: "d" }, text.replace(/ {2,}/g, " ")), unreadable),
     h("span", { class: "badge " + color }, label));
 }
 
@@ -7042,9 +7035,9 @@ let drawPluginCatalogs = null;
 const isInvoiceCollector = (p) => p.collector ?? ((p.kind ?? p.definition?.kind ?? "invoice-collector") === "invoice-collector");
 const catalogIsCollector = (p) => (p.kind ?? (p.file.startsWith("plugins-v2/") ? "" : "invoice-collector")) === "invoice-collector";
 const isExporter = (p) => (p.kind ?? p.definition?.kind) === "exporter";
-const PLUGIN_TYPES = { collector: "Collectors", provider: "Data providers", erp: "ERP", ocr: "Text recognition", exporter: "Exporters" };
-const ocrState = (settings, id) => settings.plugin !== id || !settings.enabled ? ["Off", ""]
-  : settings.problem || (settings.local_problem && settings.plugins?.[id]?.local) ? ["Needs attention", "warn"] : settings.approval_required ? ["Needs approval", "warn"] : settings.key_configured ? ["On", "on"] : ["Key missing", "warn"];
+const PLUGIN_TYPES = { collector: tr("Collectors"), provider: tr("Data providers"), erp: "ERP", ocr: tr("Text recognition"), exporter: tr("Exporters") };
+const ocrState = (settings, id) => settings.plugin !== id || !settings.enabled ? [tr("Off"), ""]
+  : settings.problem || (settings.local_problem && settings.plugins?.[id]?.local) ? [tr("Needs attention"), "warn"] : settings.approval_required ? [tr("Needs approval"), "warn"] : settings.key_configured ? [tr("On"), "on"] : [tr("Key missing"), "warn"];
 
 function pluginType(p, collector) {
   if (isExporter(p)) return "exporter";
@@ -7052,14 +7045,14 @@ function pluginType(p, collector) {
   const kind = p.kind ?? p.definition?.kind;
   return kind === "financial-integration" ? "erp" : kind === "ocr-provider" ? "ocr" : "provider";
 }
-const PLUGIN_NAMES = { collector: "Invoice collector", provider: "Data provider", erp: "ERP", ocr: "Text recognition", exporter: "Exporter" };
+const PLUGIN_NAMES = { collector: tr("Invoice collector"), provider: tr("Data provider"), erp: "ERP", ocr: tr("Text recognition"), exporter: tr("Exporter") };
 function pluginKindLabel(kind) {
   switch (kind ?? "invoice-collector") {
-    case "invoice-collector": return "Invoice collector";
-    case "supplier-data-provider": return "Data provider";
+    case "invoice-collector": return tr("Invoice collector");
+    case "supplier-data-provider": return tr("Data provider");
     case "financial-integration": return "ERP";
-    case "ocr-provider": return "Text recognition";
-    case "exporter": return "Exporter";
+    case "ocr-provider": return tr("Text recognition");
+    case "exporter": return tr("Exporter");
     default: return kind;
   }
 }
@@ -7069,8 +7062,8 @@ let pluginUpdateCheck = null;
 
 function exporterAccess(capability, fields) {
   const name = (key) => fields.find((field) => field.key === key)?.label || key;
-  if (capability?.kind === "folder") return h("div", {}, `Writes PDF files under ${name(capability.directory)}`);
-  if (capability?.kind === "mail") return h("div", {}, `Uses the server’s outgoing mail profile to send to ${name(capability.recipient)}`);
+  if (capability?.kind === "folder") return h("div", {}, tr`Writes PDF files under ${name(capability.directory)}`);
+  if (capability?.kind === "mail") return h("div", {}, tr`Uses the server’s outgoing mail profile to send to ${name(capability.recipient)}`);
   if (capability?.kind === "http") {
     return h("ul", {}, Object.values(capability.endpoints).map((endpoint) =>
       h("li", {}, `${endpoint.method} ${endpoint.url || name(endpoint.urlField)}${endpoint.responseIdFrom ? "/{response ID}" : ""}${endpoint.suffix || ""}`)));
@@ -7081,7 +7074,7 @@ function exporterAccess(capability, fields) {
 // Each request as its name and destination.
 function supplierRequests(capability) {
   if (capability?.kind === "https_endpoints") return capability.endpoints.map((endpoint) => [endpoint.name, `${endpoint.method} ${endpoint.url} · ${endpoint.content_type}`]);
-  if (capability?.kind === "https") return [["Lookup", `POST ${capability.lookup}`], ...(capability.reconcile ? [["Charge status", `POST ${capability.reconcile}`]] : [])];
+  if (capability?.kind === "https") return [[tr("Lookup"), `POST ${capability.lookup}`], ...(capability.reconcile ? [[tr("Charge status"), `POST ${capability.reconcile}`]] : [])];
   return [];
 }
 function supplierDestinations(capability) {
@@ -7132,7 +7125,7 @@ async function checkAllPluginUpdates() {
   }
 }
 const pluginPath = (p) => `/api/plugins/${encodeURIComponent(p.id)}`;
-const blockedUpdate = (blocked) => `Version ${displayVersion(blocked.version)} requires BillCraft ${blocked.minimum} or later`;
+const blockedUpdate = (blocked) => tr`Version ${displayVersion(blocked.version)} requires BillCraft ${blocked.minimum} or later`;
 const displayVersion = (version) => version.startsWith("sha256:") ? version.slice(7, 19) : version;
 
 async function refreshPlugins(message) {
@@ -7163,7 +7156,7 @@ function drawPluginBadge() {
   const count = (pendingPlugins?.updates.length ?? 0) + (pendingPlugins?.steps.length ?? 0);
   pluginBadgeNode.textContent = count || "";
   pluginBadgeNode.hidden = !count;
-  pluginBadgeNode.title = count ? "Plugin updates, and approvals that updates wait for" : "";
+  pluginBadgeNode.title = count ? tr("Plugin updates, and approvals that updates wait for") : "";
 }
 // An answer counts unless a later one is shown already or something `changed` after its request.
 async function loadPendingPlugins({ fetch = false, changed = false } = {}) {
@@ -7195,8 +7188,8 @@ async function updatePlugins(updates) {
       const selection = update.sha256 ? `&version=${encodeURIComponent(update.version)}&sha256=${encodeURIComponent(update.sha256)}` : "";
       const path = `/api/plugins/${encodeURIComponent(update.id)}`;
       const preview = await api("GET", `${path}/preview?operation=update${selection}`);
-      if (preview.edited) throw new Error("Somebody edited this plugin. Review the update first.");
-      if (preview.version !== update.version) throw new Error("The available version changed. Check for updates again.");
+      if (preview.edited) throw new Error(tr("Somebody edited this plugin. Review the update first."));
+      if (preview.version !== update.version) throw new Error(tr("The available version changed. Check for updates again."));
       await api("POST", `${path}/update`, { version: preview.version, token: preview.token });
       run.updated.push(name);
     } catch (error) { run.errors.push({ id: update.id, message: `${name}: ${error.message || String(error)}` }); }
@@ -7212,25 +7205,25 @@ async function updatePlugins(updates) {
     pluginUpdateCheck = null;
     drawPluginsPage();
   }
-  if (run.updated.length) toast(run.updated.length === 1 ? `${run.updated[0]} updated` : `${run.updated.length} plugins updated`);
+  if (run.updated.length) toast(run.updated.length === 1 ? tr`${run.updated[0]} updated` : tr`${run.updated.length} plugins updated`);
 }
 
-const nameList = (names) => names.length > 3 ? `${names.length} organizations` : names.join(", ");
+const nameList = (names) => names.length > 3 ? tr`${names.length} organizations` : names.join(", ");
 function updateEffect(update) {
   if (!update.affects.length) return null;
   const organizations = nameList(update.affects.map((affected) => affected.organization.name));
   if (update.kind === "exporter") {
     const count = update.affects.reduce((sum, affected) => sum + affected.destinations.length, 0);
-    return `If it needs new access, confirm ${count} ${count === 1 ? "destination" : "destinations"} again in ${organizations}`;
+    return trn(count, "If it needs new access, confirm {0} destination again in {1}", "If it needs new access, confirm {0} destinations again in {1}", count, organizations);
   }
-  return `Pauses until you approve it again in ${organizations}`;
+  return tr`Pauses until you approve it again in ${organizations}`;
 }
 
 // Opens something that belongs to one organization, which may not be the selected one.
 async function inOrganization(organization, open) {
   if (organization.id !== currentOrg) {
     await switchOrg(organization.id, false);
-    toast(`Switched to ${organization.name}`);
+    toast(tr`Switched to ${organization.name}`);
   }
   renderInPlace();
   await open();
@@ -7248,38 +7241,38 @@ async function erpStep(step) {
 }
 async function approveErp(step) {
   const { connection, adapter } = await erpStep(step);
-  if (connection?.status !== "approval_required" || !adapter) return finishedStep("This connection no longer waits for an approval");
-  modal(`Approve ${step.name} ${displayVersion(step.version)}`, [
-    h("p", {}, `${step.organization.name} uses ${step.name}${connection.copies ? " for copies" : ""}. After the update, BillCraft sends nothing to it until you approve the requests of the new version.${connection.unattended ? " Then it also sends the accepted invoices that wait." : ""}`),
+  if (connection?.status !== "approval_required" || !adapter) return finishedStep(tr("This connection no longer waits for an approval"));
+  modal(tr`Approve ${step.name} ${displayVersion(step.version)}`, [
+    h("p", {}, `${connection.copies ? tr`${step.organization.name} uses ${step.name} for copies.` : tr`${step.organization.name} uses ${step.name}.`} ${tr("After the update, BillCraft sends nothing to it until you approve the requests of the new version.")}${connection.unattended ? ` ${tr("Then it also sends the accepted invoices that wait.")}` : ""}`),
     setupRequests(erpRequests(adapter, connection.origin)),
-  ], [{ label: "Approve and turn on", class: "primary", onclick: async () => {
+  ], [{ label: tr("Approve and turn on"), class: "primary", onclick: async () => {
     await api("PUT", "/api/erp-connection/enabled", { enabled: true, revision: connection.revision, package_revision: adapter.package_revision, copies: connection.copies, turns_off: null }, step.organization.id);
-    finishedStep(`${step.name} is on for ${step.organization.name}`);
+    finishedStep(tr`${step.name} is on for ${step.organization.name}`);
   } }], true);
 }
 async function turnOffStep(step) {
   const path = `/api/supplier-providers/${encodeURIComponent(step.id)}`;
   const { connection } = step.kind === "erp" ? await erpStep(step) : {};
-  if (step.kind === "erp" && connection?.status !== "approval_required") return finishedStep("This connection no longer waits for an approval");
-  const effect = connection?.copies ? "Invoices that wait to be copied there are then not sent, and automatic sending stays off until you turn it on again." : "You can turn it on again in its settings.";
-  confirmBox(`Turn off ${step.name}`, `Turn off ${step.name} for ${step.organization.name}? ${effect}`, "Turn off", async () => {
+  if (step.kind === "erp" && connection?.status !== "approval_required") return finishedStep(tr("This connection no longer waits for an approval"));
+  const effect = connection?.copies ? tr("Invoices that wait to be copied there are then not sent, and automatic sending stays off until you turn it on again.") : tr("You can turn it on again in its settings.");
+  confirmBox(tr`Turn off ${step.name}`, tr`Turn off ${step.name} for ${step.organization.name}? ${effect}`, tr("Turn off"), async () => {
     // The server refuses an outdated revision, for example if somebody approved the connection meanwhile.
     if (connection) await api("PUT", "/api/erp-connection/enabled", { enabled: false, revision: connection.revision }, step.organization.id);
     else await api("PUT", path, { enabled: false }, step.organization.id);
-    finishedStep(`${step.name} is off for ${step.organization.name}`);
+    finishedStep(tr`${step.name} is off for ${step.organization.name}`);
   });
 }
 function stepActions(step) {
   const setup = () => inOrganization(step.organization, () => { location.hash = pluginSetupPath(step.id); });
   switch (step.kind) {
-    case "erp": return [pluginButton("Turn off", () => turnOffStep(step)), pluginButton("Approve and turn on", () => approveErp(step), "primary")];
-    case "provider": return [pluginButton("Turn off", () => turnOffStep(step)), pluginButton("Review and turn on", setup, "primary")];
-    case "exporter": return [pluginButton("Confirm access", () => inOrganization(step.organization, () => {
+    case "erp": return [pluginButton(tr("Turn off"), () => turnOffStep(step)), pluginButton(tr("Approve and turn on"), () => approveErp(step), "primary")];
+    case "provider": return [pluginButton(tr("Turn off"), () => turnOffStep(step)), pluginButton(tr("Review and turn on"), setup, "primary")];
+    case "exporter": return [pluginButton(tr("Confirm access"), () => inOrganization(step.organization, () => {
       const destination = S.destinations.find((d) => d.id === step.destination.id);
       if (destination) return editDestination(destination);
-      return finishedStep("This destination no longer exists");
+      return finishedStep(tr("This destination no longer exists"));
     }), "primary")];
-    default: return [pluginButton("Review", setup, "primary")];
+    default: return [pluginButton(tr("Review"), setup, "primary")];
   }
 }
 
@@ -7299,29 +7292,29 @@ function pendingSections(shows) {
   const button = (...args) => { const node = pluginButton(...args); node.disabled = busy; return node; };
   const sections = [];
   if (steps.length) sections.push(h("section", { class: "plugin-pending" },
-    heading("Finish these updates", steps.length, "BillCraft does not use these until you finish"),
+    heading(tr("Finish these updates"), steps.length, tr("BillCraft does not use these until you finish")),
     h("div", { class: "plugin-list" }, steps.map((step) => row(installed(step.id), step.name,
-      [step.kind === "exporter" ? `Version ${displayVersion(step.version)} needs new access for the destination “${step.destination.name || step.name}”` : `Version ${displayVersion(step.version)} needs your approval`, " · ", h("b", {}, step.organization.name)],
-      null, [h("span", { class: "pill warn" }, "Paused"), stepActions(step)])))));
+      [step.kind === "exporter" ? tr`Version ${displayVersion(step.version)} needs new access for the destination “${step.destination.name || step.name}”` : tr`Version ${displayVersion(step.version)} needs your approval`, " · ", h("b", {}, step.organization.name)],
+      null, [h("span", { class: "pill warn" }, tr("Paused")), stepActions(step)])))));
   if (updates.length || blocked.length || running) {
     // An update replaces the edits of a person, so it needs a look first.
     const safe = updates.filter((update) => !installed(update.id).is_modified);
     sections.push(h("section", { class: "plugin-pending" },
-      heading("Updates", updates.length, running ? `Updating ${Math.min(pluginUpdating.completed + 1, pluginUpdating.total)} of ${pluginUpdating.total}…` : pendingPlugins.verified_at ? `Catalog from ${fmtTime(pendingPlugins.verified_at)}` : "",
-        safe.length > 1 ? button(`Update all ${safe.length}`, () => updatePlugins(safe), "primary") : null),
+      heading(tr("Updates"), updates.length, running ? tr`Updating ${Math.min(pluginUpdating.completed + 1, pluginUpdating.total)} of ${pluginUpdating.total}…` : pendingPlugins.verified_at ? tr`Catalog from ${fmtTime(pendingPlugins.verified_at)}` : "",
+        safe.length > 1 ? button(tr`Update all ${safe.length}`, () => updatePlugins(safe), "primary") : null),
       updates.length ? h("div", { class: "plugin-list" }, updates.map((update) => {
         const plugin = installed(update.id);
         const review = () => previewPlugin(plugin, "update", update.sha256 ? update : null);
-        const edited = plugin.is_modified ? "You edited this plugin. The update replaces your changes." : null;
+        const edited = plugin.is_modified ? tr("You edited this plugin. The update replaces your changes.") : null;
         return row(plugin, plugin.name, [pluginKindLabel(plugin.kind), " · ", displayVersion(plugin.version), " → ", h("b", {}, displayVersion(update.version))],
           [edited, updateEffect(update)].filter(Boolean).join(" ") || null,
-          edited ? [button("Review", review)] : [button("Changes", review, "ghost"), button("Update", () => updatePlugins([update]))]);
+          edited ? [button(tr("Review"), review)] : [button(tr("Changes"), review, "ghost"), button(tr("Update"), () => updatePlugins([update]))]);
       })) : null,
       blocked.map((entry) => h("p", { class: "muted small" }, `${installed(entry.id).name}: ${blockedUpdate(entry)}`))));
   }
   const errors = running ? [] : (pluginUpdating?.errors ?? []).filter(({ id }) => pendingPlugins.updates.some((update) => update.id === id));
   if (errors.length) sections.push(h("div", { class: "notice", role: "alert" },
-    h("p", {}, "Some plugins were not updated."), h("ul", {}, errors.map(({ message }) => h("li", {}, message)))));
+    h("p", {}, tr("Some plugins were not updated.")), h("ul", {}, errors.map(({ message }) => h("li", {}, message)))));
   return sections;
 }
 
@@ -7333,11 +7326,11 @@ async function installPlugin(path, body, installed, opener) {
   } catch (error) {
     const review = error.data?.terms_review;
     if (!review) throw error;
-    supplierTermsDialog(review, "Confirm and install", async (close) => {
+    supplierTermsDialog(review, tr("Confirm and install"), async (close) => {
       const confirmed = await api("POST", path, { ...body, accept_terms: true, package_revision: review.package_revision });
       close();
       await Promise.resolve(installed(confirmed)).catch(fail);
-    }, { note: "Each organization accepts the terms separately before its first lookup.", pending: "Installing…", returnFocus: opener });
+    }, { note: tr("Each organization accepts the terms separately before its first lookup."), pending: tr("Installing…"), returnFocus: opener });
     return;
   }
   await installed(plugin);
@@ -7347,10 +7340,10 @@ const installedPlugin = (id) => S.plugins.find((p) => p.id === id || p.id === `i
 const pluginSetupPath = (id) => `#/settings/plugin/${encodeURIComponent(id)}`;
 
 function deletePlugin(p) {
-  confirmBox("Delete plugin", `Delete ${p.name}?${{ "financial-integration": " This also turns off its connection and deletes the key.", "ocr-provider": " This also deletes the saved keys for it." }[p.kind] || ""}`, "Delete", async () => {
+  confirmBox(tr("Delete plugin"), tr`Delete ${p.name}?${{ "financial-integration": tr(" This also turns off its connection and deletes the key."), "ocr-provider": tr(" This also deletes the saved keys for it.") }[p.kind] || ""}`, tr("Delete"), async () => {
     await api("DELETE", pluginPath(p));
     if (parts()[1] === "plugin") location.replace("#/settings/plugins");
-    await refreshPlugins("Plugin deleted");
+    await refreshPlugins(tr("Plugin deleted"));
   });
 }
 
@@ -7358,9 +7351,9 @@ function deletePlugin(p) {
 const missingPlugin = (type, id) => S.state?.missingPlugins?.find((p) => p.kind === type && p.id === id);
 const pluginSearchPath = (type, id) => `#/settings/plugins/${type}/${encodeURIComponent(id)}`;
 function pluginMissing(type, id, effect = "") {
-  const name = id ? `The plugin ${id}` : "This plugin";
-  return [h("p", { class: "notice" }, [`${name} is not installed.`, effect].filter(Boolean).join(" ")),
-    h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? "Find plugin" : "Browse plugins")];
+  const name = id ? tr`The plugin ${id}` : tr("This plugin");
+  return [h("p", { class: "notice" }, [tr`${name} is not installed.`, effect].filter(Boolean).join(" ")),
+    h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? tr("Find plugin") : tr("Browse plugins"))];
 }
 // Without a readable package ID, only the file name can tell which plugin it is.
 const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === type && (p.id ?? p.file.split("/").pop().replace(/\.(json|zip)$/, "")) === id;
@@ -7379,32 +7372,32 @@ function pluginSetup(id) {
 
 // Every plugin that connects to a service has these sections, in this order.
 const SETUP_SECTIONS = {
-  connection: ["Connection", "Where to connect, and with which account."],
-  programs: ["Programs", "What this plugin needs on the computer that runs BillCraft."],
-  requests: ["Data it sends", "BillCraft allows only these requests. It adds the key itself, so the plugin never sees it."],
-  options: ["Options", "How BillCraft uses this plugin."],
-  live: ["Live connection", "BillCraft opens it, so the ERP needs no access to this computer. It shows changes in the ERP right away instead of after the next scheduled read."],
-  enable: ["Turn on", "This allows the requests listed above for this organization."],
-  localRequests: ["Data it sends", "This plugin works without the internet."],
-  localEnable: ["Turn on", "This applies to this organization."],
-  remove: ["Remove", "Deleting the plugin affects every organization."],
+  connection: [tr("Connection"), tr("Where to connect, and with which account.")],
+  programs: [tr("Programs"), tr("What this plugin needs on the computer that runs BillCraft.")],
+  requests: [tr("Data it sends"), tr("BillCraft allows only these requests. It adds the key itself, so the plugin never sees it.")],
+  options: [tr("Options"), tr("How BillCraft uses this plugin.")],
+  live: [tr("Live connection"), tr("BillCraft opens it, so the ERP needs no access to this computer. It shows changes in the ERP right away instead of after the next scheduled read.")],
+  enable: [tr("Turn on"), tr("This allows the requests listed above for this organization.")],
+  localRequests: [tr("Data it sends"), tr("This plugin works without the internet.")],
+  localEnable: [tr("Turn on"), tr("This applies to this organization.")],
+  remove: [tr("Remove"), tr("Deleting the plugin affects every organization.")],
 };
 function setupSection(id, ...content) {
   const [title, hint] = SETUP_SECTIONS[id];
   return h("section", { class: "setup-section" }, h("div", { class: "setup-about" }, h("h2", {}, title), h("p", { class: "muted" }, hint)), h("div", { class: "setup-body" }, content));
 }
 const setupStatus = (message) => h("p", { class: "setup-status", role: "status", tabindex: -1 }, message || "");
-const setupRequests = (requests) => requests.length ? h("div", { class: "rows" }, requests.map(([title, detail]) => rowItem(title, detail))) : h("p", { class: "muted" }, "None. The plugin works inside BillCraft.");
+const setupRequests = (requests) => requests.length ? h("div", { class: "rows" }, requests.map(([title, detail]) => rowItem(title, detail))) : h("p", { class: "muted" }, tr("None. The plugin works inside BillCraft."));
 function setupLayout({ name, website, meta, description, state: [label, kind], action, status }, ...sections) {
   return [
     h("div", { class: "setup-head" }, avatar(name, "avatar", website),
       h("div", { class: "t" }, h("b", {}, name), h("div", { class: "muted" }, meta.filter(Boolean).join(" · ")), description ? h("div", {}, description) : null),
-      h("span", { class: `pill ${kind}` }, kind === "on" ? `${label} for ${S.state?.organization || "this organization"}` : label), action),
+      h("span", { class: `pill ${kind}` }, kind === "on" ? tr`${label} for ${S.state?.organization || tr("this organization")}` : label), action),
     status, sections,
   ].flat(Infinity).filter(Boolean);
 }
 
-const providerState = (provider) => provider.active ? ["On", "on"] : provider.credential_source === "saved" ? ["Off", ""] : ["Not set up", ""];
+const providerState = (provider) => provider.active ? [tr("On"), "on"] : provider.credential_source === "saved" ? [tr("Off"), ""] : [tr("Not set up"), ""];
 // Whether each data provider, ERP and OCR plugin is set up for the organization, by plugin ID.
 let pluginStates = { org: null, states: new Map() };
 async function loadPluginStates() {
@@ -7421,7 +7414,7 @@ async function loadPluginStates() {
   if (erp) {
     for (const p of S.plugins.filter((plugin) => pluginType(plugin, isInvoiceCollector) === "erp")) {
       const status = erpConnectionOf(erp, p.definition?.id)?.status;
-      states.set(p.id, status === "enabled" ? ["On", "on"] : status === "approval_required" ? ["Needs approval", "warn"] : status ? ["Off", ""] : ["Not set up", ""]);
+      states.set(p.id, status === "enabled" ? [tr("On"), "on"] : status === "approval_required" ? [tr("Needs approval"), "warn"] : status ? [tr("Off"), ""] : [tr("Not set up"), ""]);
     }
   }
   if (org === currentOrg) pluginStates = { org, states };
@@ -7436,18 +7429,18 @@ const pluginButton = (label, action, cls = "") => h("button", { class: `btn sm $
 function pluginActions() {
   return h("div", { class: "row" },
     h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !!pluginUpdating?.running || !S.plugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates().catch(fail) },
-      pluginUpdateCheck?.running ? "Checking for updates…" : "Check for updates"),
-    pluginButton("Manage sources", managePluginSources),
-    pluginButton("Add from URL", (opener) => {
+      pluginUpdateCheck?.running ? tr("Checking for updates…") : tr("Check for updates")),
+    pluginButton(tr("Manage sources"), managePluginSources),
+    pluginButton(tr("Add from URL"), (opener) => {
       const url = inp("", { placeholder: "https://…" });
-      modal("Add plugin from URL", field("Plugin JSON or ZIP URL", url), [{ label: "Add", class: "primary", onclick: () => installPlugin("/api/plugins/import", { url: url.value }, async (installed) => {
+      modal(tr("Add plugin from URL"), field(tr("Plugin JSON or ZIP URL"), url), [{ label: tr("Add"), class: "primary", onclick: () => installPlugin("/api/plugins/import", { url: url.value }, async (installed) => {
         const view = parts()[2];
         const type = pluginType(installed, isInvoiceCollector);
         if (view && view !== type) location.hash = `#/settings/plugins/${type}`;
-        await refreshPlugins("Plugin added");
+        await refreshPlugins(tr("Plugin added"));
       }, opener) }]);
     }),
-    pluginButton("New collector", async () => editPlugin(await api("GET", "/api/plugins/example"))));
+    pluginButton(tr("New collector"), async () => editPlugin(await api("GET", "/api/plugins/example"))));
 }
 
 function pluginsSettings(type = "", focus = "") {
@@ -7456,45 +7449,45 @@ function pluginsSettings(type = "", focus = "") {
   const tab = focus ? "all" : S.ui.pluginTab;
   const inView = (p, collector) => !type || pluginType(p, collector) === type;
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
-  const search = inp(focus || S.ui.pluginSearch || "", { type: "search", "aria-label": "Search plugins", placeholder: "Search plugins" });
+  const search = inp(focus || S.ui.pluginSearch || "", { type: "search", "aria-label": tr("Search plugins"), placeholder: tr("Search plugins") });
   const missing = h("div"), pending = h("div"), installed = h("div"), available = h("div");
   const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
-  const count = (n, one, many, none) => n ? [`${n} ${n === 1 ? one : many}`, "on"] : [none, ""];
+  const count = (n, text, none) => n ? [text(n), "on"] : [none, ""];
   // The status and main action of a plugin; the rest is in its menu.
   const pluginState = (p) => {
     switch (pluginType(p, isInvoiceCollector)) {
-      case "collector": return [count(S.integrations.filter((i) => i.plugin_id === p.id).length, "integration", "integrations", "No integration"), pluginButton("Add integration", () => newPluginIntegration(p))];
+      case "collector": return [count(S.integrations.filter((i) => i.plugin_id === p.id).length, (n) => trn(n, "{0} integration", "{0} integrations", n), tr("No integration")), pluginButton(tr("Add integration"), () => newPluginIntegration(p))];
       case "exporter": {
         if (p.replaced) return [null, null];
         const id = p.definition?.id;
-        return [count(S.destinations.filter((d) => d.exporter_id === id).length, "destination", "destinations", "No destination"),
-          pluginButton("Add destination", () => newDestination(p.definition))];
+        return [count(S.destinations.filter((d) => d.exporter_id === id).length, (n) => trn(n, "{0} destination", "{0} destinations", n), tr("No destination")),
+          pluginButton(tr("Add destination"), () => newDestination(p.definition))];
       }
       case "provider": if (p.kind !== "supplier-data-provider" || !(p.definition?.adapter || p.definition?.wasmAbiVersion)) return [null, null];
       // falls through
       default: {
         const state = pluginStates.org === org ? pluginStates.states.get(p.id) : null;
-        return [state, h("a", { class: "btn sm", href: pluginSetupPath(p.id) }, state?.[0] === "Not set up" ? "Set up" : "Settings")];
+        return [state, h("a", { class: "btn sm", href: pluginSetupPath(p.id) }, state?.[0] === tr("Not set up") ? tr("Set up") : tr("Settings"))];
       }
     }
   };
   const pluginMenu = (p) => {
     const path = pluginPath(p);
     const items = [
-      p.definition?.wasmAbiVersion ? null : ["Edit", () => editPlugin(p.definition, p)],
-      pluginCheckable(p) ? ["Check for update", async () => {
+      p.definition?.wasmAbiVersion ? null : [tr("Edit"), () => editPlugin(p.definition, p)],
+      pluginCheckable(p) ? [tr("Check for update"), async () => {
         const result = await api("POST", path + "/check");
         const version = result.latest_version && displayVersion(result.latest_version);
         const blocked = result.blocked_update && blockedUpdate(result.blocked_update);
         const message = result.catalog_warning
-          ? (version ? `Could not refresh the catalog. Cached update to version ${version} is available.` : "Could not check for updates. Showing the last verified catalog.")
-          : (version ? `Version ${version} available` : blocked ? "" : "Plugin is up to date");
+          ? (version ? tr`Could not refresh the catalog. Cached update to version ${version} is available.` : tr("Could not check for updates. Showing the last verified catalog."))
+          : (version ? tr`Version ${version} available` : blocked ? "" : tr("Plugin is up to date"));
         await refreshPlugins([message, blocked].filter(Boolean).join(" · "));
       }] : null,
-      p.is_modified ? ["Reset", () => previewPlugin(p, "reset")] : null,
-      ["Delete", () => deletePlugin(p), "danger"],
+      p.is_modified ? [tr("Reset"), () => previewPlugin(p, "reset")] : null,
+      [tr("Delete"), () => deletePlugin(p), "danger"],
     ].filter(Boolean);
-    return h("button", { class: "icon-btn", title: "More actions", "aria-label": `More actions for ${p.name}`, onclick: (event) => {
+    return h("button", { class: "icon-btn", title: tr("More actions"), "aria-label": tr`More actions for ${p.name}`, onclick: (event) => {
       const close = popup(event.currentTarget, items.map(([label, action, cls = ""]) => h("button", { class: `mi ${cls}`, onclick: async () => {
         close();
         try { await action(); } catch (error) { fail(error); }
@@ -7516,33 +7509,33 @@ function pluginsSettings(type = "", focus = "") {
       stateControls.set(p, state);
       return h("div", { class: "rowi plugin-row", title: p.file_path }, avatar(p.name, "avatar", p.homepage),
         h("div", { class: "t" }, h("b", {}, p.name),
-          h("div", { class: "d" }, [pluginKindLabel(p.kind), p.included ? "Included with BillCraft" : displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · ")),
+          h("div", { class: "d" }, [pluginKindLabel(p.kind), p.included ? tr("Included with BillCraft") : displayVersion(p.version), p.is_modified ? tr("Locally edited") : "", p.definition?.adapter ? tr("Legacy provider") : ""].filter(Boolean).join(" · ")),
           p.conflict ? h("div", { class: "plugin-incompatible" }, p.conflict) : null),
         h("div", { class: "row plugin-actions" }, state, p.included ? null : pluginMenu(p)));
     });
-    if ((!type || type === "collector") && matches("Email", "IMAP inbox")) {
-      const [label, kind] = count(S.integrations.filter((i) => i.kind === "email").length, "integration", "integrations", "No integration");
+    if ((!type || type === "collector") && matches(tr("Email"), "IMAP inbox")) {
+      const [label, kind] = count(S.integrations.filter((i) => i.kind === "email").length, (n) => trn(n, "{0} integration", "{0} integrations", n), tr("No integration"));
       rows.push(h("div", { class: "rowi plugin-row" }, h("span", { class: "avatar" }, icon("mail")),
-        h("div", { class: "t" }, h("b", {}, "Email"), h("div", { class: "d" }, "Invoice collector for an IMAP inbox · Included with BillCraft")),
-        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton("Add integration", newEmailIntegration))));
+        h("div", { class: "t" }, h("b", {}, tr("Email")), h("div", { class: "d" }, tr("Invoice collector for an IMAP inbox · Included with BillCraft"))),
+        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton(tr("Add integration"), newEmailIntegration))));
     }
-    if ((!type || type === "collector") && matches("Test invoices", "random sample generator")) {
-      const [label, kind] = count(S.integrations.filter((i) => i.kind === "test").length, "integration", "integrations", "No integration");
+    if ((!type || type === "collector") && matches(tr("Test invoices"), "random sample generator")) {
+      const [label, kind] = count(S.integrations.filter((i) => i.kind === "test").length, (n) => trn(n, "{0} integration", "{0} integrations", n), tr("No integration"));
       rows.push(h("div", { class: "rowi plugin-row" }, h("span", { class: "avatar" }, icon("flask")),
-        h("div", { class: "t" }, h("b", {}, "Test invoices"), h("div", { class: "d" }, "Makes random invoices to try BillCraft with · Included with BillCraft")),
-        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton("Add integration", newTestIntegration))));
+        h("div", { class: "t" }, h("b", {}, tr("Test invoices")), h("div", { class: "d" }, tr("Makes random invoices to try BillCraft with · Included with BillCraft"))),
+        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton(tr("Add integration"), newTestIntegration))));
     }
-    installed.replaceChildren(h("h2", {}, "Installed"), rows.length ? h("div", { class: "plugin-list" }, rows) : h("p", { class: "muted" }, "No matching installed plugins"));
+    installed.replaceChildren(h("h2", {}, tr("Installed")), rows.length ? h("div", { class: "plugin-list" }, rows) : h("p", { class: "muted" }, tr("No matching installed plugins")));
   };
-  const stores = sel(tab, [["all", "All sources"], ...S.pluginSources.map((s) => [s.id, s.name])], { "aria-label": "Plugin source", onchange: (e) => {
+  const stores = sel(tab, [["all", tr("All sources")], ...S.pluginSources.map((s) => [s.id, s.name])], { "aria-label": tr("Plugin source"), onchange: (e) => {
     S.ui.pluginTab = e.target.value;
     if (focus) {
       S.ui.pluginSearch = search.value;
       location.hash = `#/settings/plugins/${type}`;
     } else renderInPlace();
   } });
-  const installButton = (source, p) => pluginButton("Install", (opener) => installPlugin("/api/plugins/install",
-    { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins("Plugin installed"), opener));
+  const installButton = (source, p) => pluginButton(tr("Install"), (opener) => installPlugin("/api/plugins/install",
+    { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins(tr("Plugin installed")), opener));
   const drawMissing = () => {
     const rows = (S.state?.missingPlugins ?? []).filter((p) => !type || p.kind === type).map((needed) => {
       const catalogs = S.pluginSources.map((source) => [source, pluginCatalogs.get(source.id)]);
@@ -7551,22 +7544,22 @@ function pluginsSettings(type = "", focus = "") {
       if (!matches(offered?.name || "", needed.id, ...needed.used_by.map((use) => use.name))) return null;
       const waiting = catalogs.some(([, catalog]) => !catalog || catalog.loading);
       const failed = catalogs.some(([, catalog]) => catalog?.error);
-      const problem = offered ? offered.incompatibility : waiting ? "" : failed ? "Not every plugin source could be read, so BillCraft does not know where to get this plugin. Refresh the catalog." : "Your plugin sources do not have this plugin. Add its source or its URL.";
+      const problem = offered ? offered.incompatibility : waiting ? "" : failed ? tr("Not every plugin source could be read, so BillCraft does not know where to get this plugin. Refresh the catalog.") : tr("Your plugin sources do not have this plugin. Add its source or its URL.");
       return h("div", { class: "rowi plugin-row" }, avatar(offered?.name || needed.id, "avatar"),
         h("div", { class: "t" }, h("b", {}, offered?.name || needed.id),
-          h("div", { class: "d" }, [PLUGIN_NAMES[needed.kind], needed.used_by.length ? `Used by ${needed.used_by.map((use) => use.name || "a destination without a name").join(", ")}` : "Set up for this organization"].join(" · ")),
+          h("div", { class: "d" }, [PLUGIN_NAMES[needed.kind], needed.used_by.length ? tr`Used by ${needed.used_by.map((use) => use.name || tr("a destination without a name")).join(", ")}` : tr("Set up for this organization")].join(" · ")),
           problem ? h("div", { class: "plugin-incompatible" }, problem) : null),
-        h("div", { class: "row plugin-actions" }, h("span", { class: "pill warn" }, "Not installed"),
-          ["erp", "ocr"].includes(needed.kind) ? h("a", { class: "btn sm", href: pluginSetupPath(needed.id) }, "Settings") : null, offered && !offered.incompatibility ? installButton(source, offered) : null));
+        h("div", { class: "row plugin-actions" }, h("span", { class: "pill warn" }, tr("Not installed")),
+          ["erp", "ocr"].includes(needed.kind) ? h("a", { class: "btn sm", href: pluginSetupPath(needed.id) }, tr("Settings")) : null, offered && !offered.incompatibility ? installButton(source, offered) : null));
     }).filter(Boolean);
     missing.style.marginBottom = rows.length ? "24px" : "";
-    missing.replaceChildren(...rows.length ? [h("h2", {}, "Needed but not installed"),
-      h("p", { class: "muted" }, "The settings and saved data stay. Work continues after you install the plugin, and a changed plugin needs your approval first."), h("div", { class: "plugin-list" }, rows)] : []);
+    missing.replaceChildren(...rows.length ? [h("h2", {}, tr("Needed but not installed")),
+      h("p", { class: "muted" }, tr("The settings and saved data stay. Work continues after you install the plugin, and a changed plugin needs your approval first.")), h("div", { class: "plugin-list" }, rows)] : []);
   };
   const drawAvailable = (refresh = false) => {
     drawMissing();
-    available.replaceChildren(h("div", { class: "row plugin-available" }, h("h2", {}, "Available"), h("span", { class: "spacer" }), stores,
-      sources.length ? pluginButton("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(true); }) : null));
+    available.replaceChildren(h("div", { class: "row plugin-available" }, h("h2", {}, tr("Available")), h("span", { class: "spacer" }), stores,
+      sources.length ? pluginButton(tr("Refresh catalog"), () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(true); }) : null));
     for (const source of sources) {
       const catalog = pluginCatalogs.get(source.id);
       if (tab === "all") available.append(h("h3", {}, source.name));
@@ -7584,7 +7577,7 @@ function pluginsSettings(type = "", focus = "") {
           .then(settled, (error) => settled({ error: error.message }));
       }
       if (!catalog || catalog.loading) {
-        available.append(h("p", { class: "muted" }, "Loading catalog…"));
+        available.append(h("p", { class: "muted" }, tr("Loading catalog…")));
         continue;
       }
       if (catalog.error) {
@@ -7592,15 +7585,15 @@ function pluginsSettings(type = "", focus = "") {
         continue;
       }
       if (catalog.warning) available.append(h("p", { class: "notice", role: "status" },
-        "Showing the last verified catalog", catalog.verified_at ? ` from ${new Date(catalog.verified_at).toLocaleString(locale)}.` : ".", " ", catalog.warning));
+        tr("Showing the last verified catalog"), catalog.verified_at ? tr` from ${new Date(catalog.verified_at).toLocaleString(locale)}.` : ".", " ", catalog.warning));
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
       const plugins = catalog.plugins.filter((p) => inView(p, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.name, p.file, p.location));
       available.append(plugins.length ? h("div", { class: "plugin-grid" }, plugins.map((p) => h("div", { class: "rowi plugin-card" }, avatar(p.name || p.file, "avatar"),
         h("div", { class: "t" }, h("b", {}, p.name || p.file),
           h("div", { class: "d" }, [pluginKindLabel(p.kind), p.version ? displayVersion(p.version) : ""].filter(Boolean).join(" · ")),
           p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null,
-          h("details", { class: "d" }, h("summary", {}, "Details"), h("div", {}, p.location), isExporter(p) ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability))),
-        p.incompatibility ? h("span", { class: "pill" }, "Incompatible") : installButton(source, p)))) : h("p", { class: "muted" }, "No matching plugins available"));
+          h("details", { class: "d" }, h("summary", {}, tr("Details")), h("div", {}, p.location), isExporter(p) ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability))),
+        p.incompatibility ? h("span", { class: "pill" }, tr("Incompatible")) : installButton(source, p)))) : h("p", { class: "muted" }, tr("No matching plugins available")));
     }
   };
   search.addEventListener("input", () => {
@@ -7613,22 +7606,22 @@ function pluginsSettings(type = "", focus = "") {
   const blockedElsewhere = (pluginUpdateCheck?.blocked ?? []).filter(({ id }) => !pendingPlugins?.blocked.some((entry) => entry.id === id));
   const wrap = h("div", { class: "content plugins-page" },
     h("div", { class: "row plugin-toolbar" },
-      h("nav", { class: "seg", "aria-label": "Plugin type" }, [["", "All"], ...Object.entries(PLUGIN_TYPES)].map(([id, label]) =>
+      h("nav", { class: "seg", "aria-label": tr("Plugin type") }, [["", tr("All")], ...Object.entries(PLUGIN_TYPES)].map(([id, label]) =>
         h("a", { href: `#/settings/plugins${id && "/" + id}`, class: id === type ? "on" : "", "aria-current": id === type ? "page" : null }, label))),
       search),
     pluginUpdateCheck ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
       h("p", { class: "muted" }, pluginUpdateCheck.running
-        ? `Checking plugins: ${pluginUpdateCheck.completed} of ${pluginUpdateCheck.total}`
-        : `Updates for ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed${pluginUpdateCheck.unchecked ? `, ${pluginUpdateCheck.unchecked} unchecked` : ""}.`),
+        ? tr`Checking plugins: ${pluginUpdateCheck.completed} of ${pluginUpdateCheck.total}`
+        : tr`Updates for ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed${pluginUpdateCheck.unchecked ? tr`, ${pluginUpdateCheck.unchecked} unchecked` : ""}.`),
       pluginUpdateCheck.catalogWarning && pluginUpdateCheck.unchecked
-        ? h("p", { class: "notice" }, "The official catalog could not be refreshed. Updates from the last verified catalog are still shown.")
+        ? h("p", { class: "notice" }, tr("The official catalog could not be refreshed. Updates from the last verified catalog are still shown."))
         : null,
       // The list of updates already names those of the official catalog.
       blockedElsewhere.length ? h("div", { class: "notice" },
-        h("p", {}, "Some updates need a newer BillCraft version."),
+        h("p", {}, tr("Some updates need a newer BillCraft version.")),
         h("ul", {}, blockedElsewhere.map(({ message }) => h("li", {}, message)))) : null,
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
-        h("p", {}, "Some plugins could not be checked. Try checking them again."),
+        h("p", {}, tr("Some plugins could not be checked. Try checking them again.")),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
     missing, pending, installed, available);
   drawPluginCatalogs = drawAvailable;
@@ -7646,19 +7639,19 @@ async function previewPlugin(plugin, operation, selected) {
   const selection = selected ? `&version=${encodeURIComponent(selected.version)}&sha256=${encodeURIComponent(selected.sha256)}` : "";
   const preview = await api("GET", path + "/preview?operation=" + operation + selection);
   const updating = operation === "update";
-  const title = updating ? `Update ${plugin.name} to ${displayVersion(preview.version)}` : `Reset ${plugin.name}`;
+  const title = updating ? tr`Update ${plugin.name} to ${displayVersion(preview.version)}` : tr`Reset ${plugin.name}`;
   const diff = h("pre", { class: "log mono plugin-diff" }, preview.diff.split("\n").map((line) =>
     h("span", { class: line.startsWith("+ ") ? "plugin-added" : line.startsWith("- ") ? "plugin-removed" : "" }, line + "\n")));
   modal(title, [
     h("p", { class: "muted" }, updating && !plugin.is_modified
-      ? "Review the changes to the installed definition."
-      : "Applying this change replaces your local edits."),
+      ? tr("Review the changes to the installed definition.")
+      : tr("Applying this change replaces your local edits.")),
     diff,
-  ], [{ label: updating ? "Update" : "Reset", class: "primary", onclick: async () => {
+  ], [{ label: updating ? tr("Update") : tr("Reset"), class: "primary", onclick: async () => {
     if (updating) {
       await api("POST", path + "/update", { version: preview.version, token: preview.token });
     } else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token));
-    await refreshPlugins(updating ? "Plugin updated" : "Plugin reset");
+    await refreshPlugins(updating ? tr("Plugin updated") : tr("Plugin reset"));
   } }], true);
 }
 
@@ -7666,7 +7659,7 @@ async function managePluginSources() {
   // Sources may have changed in another tab or since the settings page loaded.
   await reload("pluginSources");
   const name = inp("");
-  const sourceTypes = [["local", "Local folder"], ["http", "HTTP(S) directory"], ["git", "Git repository"]];
+  const sourceTypes = [["local", tr("Local folder")], ["http", "HTTP(S) directory"], ["git", tr("Git repository")]];
   const type = sel("local", sourceTypes);
   const location = inp("");
   const refresh = async () => { await reload("pluginSources"); renderInPlace(); };
@@ -7674,18 +7667,18 @@ async function managePluginSources() {
     const name = inp(source.name);
     const type = sel(source.source_type, sourceTypes);
     const location = inp(source.location);
-    modal("Edit plugin source", [field("Name", name), field("Source type", type), field("Location", location)],
-      [{ label: "Save source", class: "primary", onclick: async () => {
+    modal(tr("Edit plugin source"), [field(tr("Name"), name), field(tr("Source type"), type), field(tr("Location"), location)],
+      [{ label: tr("Save source"), class: "primary", onclick: async () => {
         await api("PATCH", `/api/plugin-sources/${encodeURIComponent(source.id)}`, { name: name.value, source_type: type.value, location: location.value });
         pluginCatalogs.delete(source.id);
         await refresh();
         close();
       } }]);
   };
-  const close = modal("Plugin sources", [
+  const close = modal(tr("Plugin sources"), [
     h("div", { class: "rows" }, S.pluginSources.map((s) => rowItem(s.name, s.location,
       ["official", "billcraft-exporters"].includes(s.id) ? null : h("div", { class: "row" },
-        h("button", { class: "btn sm", onclick: () => edit(s) }, "Edit"),
+        h("button", { class: "btn sm", onclick: () => edit(s) }, tr("Edit")),
         h("button", { class: "btn sm danger", onclick: async () => {
           try {
             await api("DELETE", `/api/plugin-sources/${encodeURIComponent(s.id)}`);
@@ -7694,10 +7687,10 @@ async function managePluginSources() {
             await refresh();
             close();
           } catch (e) { fail(e); }
-        } }, "Remove"))))),
-    field("Name", name), field("Source type", type),
-    field("Location", location, "Local: an absolute server folder. HTTP(S): a directory URL listing plugin files. Git: an HTTPS repository containing plugins/ or plugins-v2/."),
-  ], [{ label: "Add source", class: "primary", onclick: async () => {
+        } }, tr("Remove")))))),
+    field(tr("Name"), name), field(tr("Source type"), type),
+    field(tr("Location"), location, tr("Local: an absolute server folder. HTTP(S): a directory URL listing plugin files. Git: an HTTPS repository containing plugins/ or plugins-v2/.")),
+  ], [{ label: tr("Add source"), class: "primary", onclick: async () => {
     const source = await api("POST", "/api/plugin-sources", { name: name.value, source_type: type.value, location: location.value });
     S.ui.pluginTab = source.id;
     await refresh();
@@ -7706,9 +7699,9 @@ async function managePluginSources() {
 
 function editPlugin(def, plugin) {
   const ta = h("textarea", { class: "mono", style: "min-height:55vh", spellcheck: "false" }, JSON.stringify(def, null, 2));
-  modal(plugin ? `Edit ${plugin.name}` : "New plugin", ta, [{ label: "Save plugin", class: "primary", onclick: async () => {
+  modal(plugin ? tr`Edit ${plugin.name}` : tr("New plugin"), ta, [{ label: tr("Save plugin"), class: "primary", onclick: async () => {
     await api(plugin ? "PUT" : "POST", plugin ? pluginPath(plugin) : "/api/plugins", { definition: ta.value });
-    await refreshPlugins("Plugin saved");
+    await refreshPlugins(tr("Plugin saved"));
   } }], true);
 }
 
@@ -7722,7 +7715,7 @@ function invoiceBankAccounts(data) {
   const saved = data?.invoice_details?.accounts;
   if (Array.isArray(saved)) {
     return saved.filter((account) => account.iban).map((account) => ({
-      iban: account.iban, bic: account.bic, payee: account.payee, source: "Saved invoice account",
+      iban: account.iban, bic: account.bic, payee: account.payee, source: tr("Saved invoice account"),
     }));
   }
   const candidateAccount = (row, source) => ({
@@ -7730,12 +7723,12 @@ function invoiceBankAccounts(data) {
     evidence: row.iban?.evidence, source,
   });
   const extracted = (data?.invoice_detail_suggestions?.details?.accounts || [])
-    .map((row) => candidateAccount(row, "Extracted invoice account"));
+    .map((row) => candidateAccount(row, tr("Extracted invoice account")));
   const printed = (data?.analysis?.instructions || [])
     .filter((instruction) => instruction.invoice_text && instruction.printed?.iban?.state === "value")
     .map(({ printed }) => candidateAccount(
       Object.fromEntries(Object.entries(printed).filter(([, field]) => field.state === "value")),
-      "Printed invoice account"));
+      tr("Printed invoice account")));
   return [...extracted, ...printed].filter((account) => account.iban);
 }
 
@@ -7748,7 +7741,7 @@ const VENDOR_COMPARE = {
   tax_id: (value) => plainText(value).replace(/[^\p{L}\p{N}]/gu, ""),
   vat_id: (value) => plainText(value).replace(/[^\p{L}\p{N}]/gu, ""),
 };
-const VENDOR_LABELS = { contact_email: "Email", website: "Website", postal_address: "Address", tax_id: "Tax ID", vat_id: "VAT ID" };
+const VENDOR_LABELS = { contact_email: tr("Email"), website: tr("Website"), postal_address: tr("Address"), tax_id: tr("Tax ID"), vat_id: tr("VAT ID") };
 const plainIban = (value) => String(value ?? "").replace(/\s/g, "").toUpperCase();
 const printIban = (value) => plainIban(value).replace(/(.{4})(?=.)/g, "$1 ");
 const vendorIbans = (vendor) => [vendor?.iban, ...(vendor?.other_accounts || []).map(({ iban }) => iban)].filter(Boolean).map(plainIban);
@@ -7766,21 +7759,21 @@ function vendorAccounts(vendor) {
   let accounts = [{ iban: vendor?.iban || "", bic: vendor?.bic || "" }, ...(vendor?.other_accounts || []).map((account) => ({ ...account }))].filter(({ iban, bic }) => iban || bic);
   let editor = null;
   const body = h("div", { class: "vendor-accounts" });
-  const add = h("button", { type: "button", class: "btn sm ghost vendor-account-add", onclick: () => edit(null) }, icon("plus"), "Add IBAN");
+  const add = h("button", { type: "button", class: "btn sm ghost vendor-account-add", onclick: () => edit(null) }, icon("plus"), tr("Add IBAN"));
   const named = (account) => printIban(account.iban) || account.bic;
-  const text = (account, main) => h("div", { class: "vendor-account-text" }, main ? h("div", { class: "small muted" }, "Default account") : null,
-    h("div", { class: "vendor-account-iban" }, printIban(account.iban) || "No IBAN"), h("div", { class: "small muted" }, account.bic || "No BIC"));
+  const text = (account, main) => h("div", { class: "vendor-account-text" }, main ? h("div", { class: "small muted" }, tr("Default account")) : null,
+    h("div", { class: "vendor-account-iban" }, printIban(account.iban) || tr("No IBAN")), h("div", { class: "small muted" }, account.bic || tr("No BIC")));
   const row = (account, index) => {
     if (editor && editor.account === account) return editor.element;
     return h("div", { class: index ? "vendor-account" : "vendor-account default" }, text(account, !index), h("div", { class: "vendor-account-actions" },
-      index ? h("button", { type: "button", class: "btn sm", "aria-label": `Make ${named(account)} the default`, onclick: () => {
+      index ? h("button", { type: "button", class: "btn sm", "aria-label": tr`Make ${named(account)} the default`, onclick: () => {
         if (!settle()) return;
         accounts = [account, ...accounts.filter((other) => other !== account)];
         draw();
         focus();
-      } }, "Make default") : null,
-      h("button", { type: "button", class: "icon-btn", title: "Edit", "aria-label": `Edit ${named(account)}`, onclick: () => edit(account) }, icon("pencil")),
-      h("button", { type: "button", class: "icon-btn", title: "Delete", "aria-label": `Delete ${named(account)}`, onclick: () => {
+      } }, tr("Make default")) : null,
+      h("button", { type: "button", class: "icon-btn", title: tr("Edit"), "aria-label": tr`Edit ${named(account)}`, onclick: () => edit(account) }, icon("pencil")),
+      h("button", { type: "button", class: "icon-btn", title: tr("Delete"), "aria-label": tr`Delete ${named(account)}`, onclick: () => {
         accounts = accounts.filter((other) => other !== account);
         draw();
         focus();
@@ -7795,7 +7788,7 @@ function vendorAccounts(vendor) {
   const draw = () => {
     const rows = accounts.map(row);
     if (editor && !editor.account) rows.push(editor.element);
-    body.replaceChildren(...rows.slice(0, 1), ...(rows.length > 1 ? [h("div", { class: "small muted vendor-account-others" }, "Also accepted"), ...rows.slice(1)] : []));
+    body.replaceChildren(...rows.slice(0, 1), ...(rows.length > 1 ? [h("div", { class: "small muted vendor-account-others" }, tr("Also accepted")), ...rows.slice(1)] : []));
     add.hidden = Boolean(editor && !editor.account);
   };
   // Takes over what the person typed. An error names what is wrong, and the fields stay open.
@@ -7805,10 +7798,10 @@ function vendorAccounts(vendor) {
     const iban = plainIban(ibanInput.value), bic = plainIban(bicInput.value);
     const untouched = account && iban === plainIban(account.iban) && bic === plainIban(account.bic);
     if (!untouched && (account || iban || bic)) {
-      if (!iban) throw new Error("Enter an IBAN, or delete the bank account.");
-      if (!validIban(iban)) throw new Error(`${printIban(iban)} is not a valid IBAN. Check it for a typo.`);
-      if (bic && !validBic(bic)) throw new Error(`${bic} is not a valid BIC. Correct it, or leave it empty.`);
-      if (accounts.some((other) => other !== account && plainIban(other.iban) === iban)) throw new Error(`${printIban(iban)} is already in the list.`);
+      if (!iban) throw new Error(tr("Enter an IBAN, or delete the bank account."));
+      if (!validIban(iban)) throw new Error(tr`${printIban(iban)} is not a valid IBAN. Check it for a typo.`);
+      if (bic && !validBic(bic)) throw new Error(tr`${bic} is not a valid BIC. Correct it, or leave it empty.`);
+      if (accounts.some((other) => other !== account && plainIban(other.iban) === iban)) throw new Error(tr`${printIban(iban)} is already in the list.`);
       if (account) Object.assign(account, { iban, bic });
       else append({ iban, bic });
     }
@@ -7833,17 +7826,17 @@ function vendorAccounts(vendor) {
     const bic = inp(account?.bic, { "aria-label": "BIC", autocomplete: "off", ...keys });
     const problem = h("div", { class: "small vendor-account-problem", role: "alert" });
     editor = { account, iban, bic, problem, element: h("div", { class: "vendor-account-editor", onkeydown: escape },
-      h("label", {}, h("span", { class: "small muted" }, "IBAN"), iban), h("label", {}, h("span", { class: "small muted" }, "BIC (optional)"), bic), problem,
+      h("label", {}, h("span", { class: "small muted" }, "IBAN"), iban), h("label", {}, h("span", { class: "small muted" }, tr("BIC (optional)")), bic), problem,
       h("div", { class: "vendor-account-actions" },
-        h("button", { type: "button", class: "btn sm ghost", onclick: cancel }, "Cancel"),
-        h("button", { type: "button", class: "btn sm primary", onclick: done }, "Done"))) };
+        h("button", { type: "button", class: "btn sm ghost", onclick: cancel }, tr("Cancel")),
+        h("button", { type: "button", class: "btn sm primary", onclick: done }, tr("Done")))) };
     draw();
     iban.focus();
   };
   draw();
   return {
-    element: h("fieldset", { class: "vendor-account-list" }, h("legend", {}, "Bank accounts"), body, add,
-      h("div", { class: "small muted" }, "Invoices with one of these IBANs count as known.")),
+    element: h("fieldset", { class: "vendor-account-list" }, h("legend", {}, tr("Bank accounts")), body, add,
+      h("div", { class: "small muted" }, tr("Invoices with one of these IBANs count as known."))),
     copy({ iban, bic }) {
       if (!settle()) return;
       if (!accounts.some((account) => plainIban(account.iban) === plainIban(iban))) append({ iban: plainIban(iban), bic });
@@ -7909,21 +7902,21 @@ function vendorUpdateNotice(doc, update) {
     const banks = rows.filter((row) => row.account);
     const other = banks.some((row) => row.other);
     const savedIbans = vendorIbans(vendor);
-    const ownIban = banks.length && !banks.some((row) => row.account.labeled) ? "Check that the IBAN on the invoice is the vendor's and not your own." : null;
-    const button = h("button", { type: "button", class: "btn sm primary" }, "Update vendor");
+    const ownIban = banks.length && !banks.some((row) => row.account.labeled) ? tr("Check that the IBAN on the invoice is the vendor's and not your own.") : null;
+    const button = h("button", { type: "button", class: "btn sm primary" }, tr("Update vendor"));
     const refresh = () => { button.disabled = !rows.some((row) => ticked.get(row)); };
     const line = (row) => {
       // A person has to choose what replaces a saved value, and which accounts to add if there are several.
       // An account without a label can belong to the customer, for example for a direct debit.
       if (ticked.get(row) === undefined) ticked.set(row, row.account ? row.sure : !row.saved);
       const box = h("input", { type: "checkbox", checked: ticked.get(row),
-        "aria-label": `${row.saved ? "Replace" : "Add"} ${row.label}${banks.length > 1 && row.account ? ` ${printIban(row.account.iban)}` : ""}`,
+        "aria-label": `${row.saved ? tr("Replace") : tr("Add")} ${row.label}${banks.length > 1 && row.account ? ` ${printIban(row.account.iban)}` : ""}`,
         onchange: () => { ticked.set(row, box.checked); refresh(); } });
       const place = row.evidence;
-      const page = h("span", {}, place ? h("button", { type: "button", class: "btn sm", "aria-label": `Source for ${row.label}, page ${place.page}`,
-        "data-reads": true, onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`) : null);
+      const page = h("span", {}, place ? h("button", { type: "button", class: "btn sm", "aria-label": tr`Source for ${row.label}, page ${place.page}`,
+        "data-reads": true, onclick: () => paymentSource(doc, place, org, null, tr("Invoice source")) }, tr`Page ${place.page}`) : null);
       return h("div", { class: "vendor-difference" }, box, h("b", {}, row.label),
-        h("div", {}, row.account && savedIbans.length ? h("span", { class: "muted" }, "new: ") : h("span", { class: "muted" }, row.saved || "empty", " → "), row.value), page);
+        h("div", {}, row.account && savedIbans.length ? h("span", { class: "muted" }, "new: ") : h("span", { class: "muted" }, row.saved || tr("empty"), " → "), row.value), page);
     };
     const save = async () => {
       const chosen = rows.filter((row) => ticked.get(row));
@@ -7937,33 +7930,33 @@ function vendorUpdateNotice(doc, update) {
         if (!vendor.iban || replace) Object.assign(payload, added.shift());
         if (added.length) payload.other_accounts = [...expected.other_accounts, ...added];
       }
-      if (currentOrg !== org) throw new Error("The organization changed. Open the invoice again.");
+      if (currentOrg !== org) throw new Error(tr("The organization changed. Open the invoice again."));
       await update(() => api("PATCH", `/api/vendors/${vendor.id}`, { ...payload, expected }));
-      toast(`${vendor.name} updated`);
+      toast(tr`${vendor.name} updated`);
     };
     button.onclick = async () => {
       const added = banks.filter((row) => ticked.get(row)).map((row) => printIban(row.account.iban));
-      const removed = `${printIban(vendor.iban)} is removed, so invoices that show only this IBAN wait for your review.`;
+      const removed = tr`${printIban(vendor.iban)} is removed, so invoices that show only this IBAN wait for your review.`;
       if (savedIbans.length && added.length) {
-        return confirmBox(replace ? "Replace the saved IBAN?" : "Add another IBAN?", [
-          h("span", { style: "display:block" }, `Saved for ${vendor.name}: ${savedIbans.map(printIban).join(", ")}`),
-          h("span", { style: "display:block" }, `New from this invoice: ${added.join(", ")}`),
-          h("span", { style: "display:block;margin-top:10px" }, replace ? `${added[0]} becomes the default IBAN. ${removed}`
-            : "The saved IBAN stays. Invoices with any of these IBANs then count as known."),
-          h("span", { style: "display:block;margin-top:10px" }, "Criminals send invoices with their own IBAN. Ask the vendor first, with a phone number or address that you already know and not one from this invoice."),
+        return confirmBox(replace ? tr("Replace the saved IBAN?") : tr("Add another IBAN?"), [
+          h("span", { style: "display:block" }, tr`Saved for ${vendor.name}: ${savedIbans.map(printIban).join(", ")}`),
+          h("span", { style: "display:block" }, tr`New from this invoice: ${added.join(", ")}`),
+          h("span", { style: "display:block;margin-top:10px" }, replace ? tr`${added[0]} becomes the default IBAN. ${removed}`
+            : tr("The saved IBAN stays. Invoices with any of these IBANs then count as known.")),
+          h("span", { style: "display:block;margin-top:10px" }, tr("Criminals send invoices with their own IBAN. Ask the vendor first, with a phone number or address that you already know and not one from this invoice.")),
           ownIban ? h("span", { style: "display:block;margin-top:10px" }, ownIban) : null,
-        ], replace ? "Replace IBAN" : "Add IBAN", save);
+        ], replace ? tr("Replace IBAN") : tr("Add IBAN"), save);
       }
       button.disabled = true;
       try { await save(); } catch (error) { fail(error); } finally { refresh(); }
     };
     element.replaceChildren(h("div", { class: "notice vendor-update" },
-      other ? h("p", {}, h("b", {}, `This invoice shows another IBAN than ${savedIbans.length > 1 ? "those" : "the one"} saved for ${vendor.name}.`), " Check with the vendor before you pay.") : null,
-      vendor.vat_id && rows.some((row) => row.key === "vat_id") ? h("p", {}, `The VAT ID is different. Check that ${vendor.name} is the right vendor.`) : null,
-      h("p", {}, `Details on this invoice that are missing or different for ${vendor.name}:`),
+      other ? h("p", {}, trParts`${h("b", {}, savedIbans.length > 1 ? tr`This invoice shows another IBAN than those saved for ${vendor.name}.` : tr`This invoice shows another IBAN than the one saved for ${vendor.name}.`)} Check with the vendor before you pay.`) : null,
+      vendor.vat_id && rows.some((row) => row.key === "vat_id") ? h("p", {}, tr`The VAT ID is different. Check that ${vendor.name} is the right vendor.`) : null,
+      h("p", {}, tr`Details on this invoice that are missing or different for ${vendor.name}:`),
       rows.map(line),
-      other ? h("label", { class: "small vendor-replace" }, h("input", { type: "checkbox", "aria-label": "Replace the default IBAN",
-        onchange: (event) => { replace = event.target.checked; } }), ` The vendor no longer uses ${printIban(vendor.iban)}, so replace it`) : null,
+      other ? h("label", { class: "small vendor-replace" }, trParts`${h("input", { type: "checkbox", "aria-label": tr("Replace the default IBAN"),
+        onchange: (event) => { replace = event.target.checked; } })} The vendor no longer uses ${printIban(vendor.iban)}, so replace it`) : null,
       ownIban ? h("p", { class: "small" }, ownIban) : null,
       h("div", { class: "row" }, button)));
     refresh();
@@ -7973,14 +7966,14 @@ function vendorUpdateNotice(doc, update) {
 
 function vendorBankAccountOptions(accounts, bank, invoice) {
   if (!accounts.length) return null;
-  return h("details", { class: "vendor-lookup" }, h("summary", {}, "Copy bank details from invoice"),
-    h("p", { class: "small muted" }, "Confirm that the account belongs to the vendor before copying."),
+  return h("details", { class: "vendor-lookup" }, h("summary", {}, tr("Copy bank details from invoice")),
+    h("p", { class: "small muted" }, tr("Confirm that the account belongs to the vendor before copying.")),
     accounts.map((account) => h("div", { class: "row vendor-lookup-result" },
-      h("div", {}, h("b", {}, account.payee || "Payee unavailable"),
+      h("div", {}, h("b", {}, account.payee || tr("Payee unavailable")),
         h("div", { class: "small" }, [account.iban, account.bic].filter(Boolean).join(" · ")),
         h("div", { class: "small muted" }, account.source)),
-      account.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, "Invoice account source") }, "Page " + account.evidence.page) : null,
-      h("button", { class: "btn sm", onclick: () => bank.copy(account) }, "Copy account"))));
+      account.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, tr("Invoice account source")) }, tr`Page ${account.evidence.page}`) : null,
+      h("button", { class: "btn sm", onclick: () => bank.copy(account) }, tr("Copy account")))));
 }
 
 // As the server does it: the name of a vendor counts more than another name of a merged one.
@@ -7994,10 +7987,10 @@ function vendorsNamed(vendors, name) {
 function inboxVendorPicker(doc, assign, detected) {
   const vendors = [...S.vendors].sort((a, b) => a.name.localeCompare(b.name));
   const current = vendors.find((vendor) => vendor.id === doc.vendor_id);
-  const title = h("summary", {}, current?.name || "Choose vendor");
+  const title = h("summary", {}, current?.name || tr("Choose vendor"));
   const suggestion = h("div", { class: "small muted", role: "status" });
   const results = h("div", { class: "vendor-options" });
-  const search = inp("", { type: "search", placeholder: "Search vendors", "aria-label": "Search vendors", oninput: () => draw() });
+  const search = inp("", { type: "search", placeholder: tr("Search vendors"), "aria-label": tr("Search vendors"), oninput: () => draw() });
   let suggested;
   const choose = async (event, assignment) => {
     const button = event.currentTarget;
@@ -8010,8 +8003,8 @@ function inboxVendorPicker(doc, assign, detected) {
       h("button", { class: "btn sm", onclick: () => {
         dropdown.open = false;
         vendorForm({ detected: detected(), sender: doc.email?.from_address, assign });
-      } }, "Create new vendor…"),
-      current || doc.vendor_id ? h("button", { class: "btn sm ghost", onclick: (event) => choose(event, { action: "clear" }) }, "Clear assignment") : null));
+      } }, tr("Create new vendor…")),
+      current || doc.vendor_id ? h("button", { class: "btn sm ghost", onclick: (event) => choose(event, { action: "clear" }) }, tr("Clear assignment")) : null));
   const draw = () => {
     const query = search.value.trim().toLowerCase();
     const matches = vendors.filter((vendor) => [vendor.name, ...(vendor.other_names || [])].some((name) => name.toLowerCase().includes(query)));
@@ -8019,10 +8012,10 @@ function inboxVendorPicker(doc, assign, detected) {
       const detail = vendor.contact_email || vendor.postal_address || vendor.sender_addresses?.[0] || vendor.domains?.[0];
       return h("button", { type: "button", class: "vendor-option", disabled: vendor.id === doc.vendor_id,
         onclick: (event) => choose(event, { action: "select", vendor_id: vendor.id }) },
-        h("span", {}, vendor.name, vendor.id === suggested?.id ? " · Suggested" : ""),
+        h("span", {}, vendor.name, vendor.id === suggested?.id ? tr(" · Suggested") : ""),
         detail ? h("span", { class: "small muted" }, detail) : null, registerSummary(vendor));
     }));
-    if (!matches.length) results.append(h("div", { class: "small muted" }, "No matching vendors"));
+    if (!matches.length) results.append(h("div", { class: "small muted" }, tr("No matching vendors")));
   };
   dropdown.addEventListener("toggle", () => { if (dropdown.open) search.focus(); });
   dropdown.addEventListener("keydown", (event) => {
@@ -8035,28 +8028,28 @@ function inboxVendorPicker(doc, assign, detected) {
   });
   const selectedSource = h("div", { class: "invoice-source field-origin" });
   const suggest = (candidate, org, savedSource) => {
-    selectedSource.replaceChildren(fieldSource(doc, savedSource, "Vendor", org));
+    selectedSource.replaceChildren(fieldSource(doc, savedSource, tr("Vendor"), org));
     const detectedName = candidate?.value || doc.vendor;
     if (!current) {
       const matches = vendorsNamed(vendors, detectedName);
       suggested = matches.length === 1 ? matches[0] : null;
-      title.textContent = suggested ? `Confirm ${suggested.name}` : "Choose vendor";
+      title.textContent = suggested ? tr`Confirm ${suggested.name}` : tr("Choose vendor");
     }
     const evidence = candidate?.evidence;
     suggestion.replaceChildren();
-    const page = evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for detected vendor, page ${evidence.page}`,
-      "data-reads": true, onclick: () => paymentSource(doc, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "";
+    const page = evidence ? h("button", { type: "button", class: "source-link", "aria-label": tr`Source for detected vendor, page ${evidence.page}`,
+      "data-reads": true, onclick: () => paymentSource(doc, evidence, org, null, tr("Invoice source")) }, tr`Page ${evidence.page}`) : "";
     // The name is only worth a line if the field shows another one.
     if (detectedName && detectedName !== (current || suggested)?.name) {
-      suggestion.append(`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, "OCR") : "", " ", page);
-    } else if (!savedSource?.kind || !fieldSource(doc, savedSource, "Vendor", org)) {
+      suggestion.append(tr`Detected vendor: ${detectedName}`, candidate?.ocr ? h("span", { class: "badge", "data-field-source": "ocr" }, tr("OCR")) : "", " ", page);
+    } else if (!savedSource?.kind || !fieldSource(doc, savedSource, tr("Vendor"), org)) {
       selectedSource.replaceChildren(page);
     }
     draw();
   };
   suggest();
-  return { suggest, element: field("Vendor", h("div", {},
-    doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, "Multiple vendors match this invoice. Choose the correct vendor below.") : null,
+  return { suggest, element: field(tr("Vendor"), h("div", {},
+    doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, tr("Multiple vendors match this invoice. Choose the correct vendor below.")) : null,
     dropdown, selectedSource, suggestion)), evidence: supplierReview(doc) };
 }
 
@@ -8064,13 +8057,13 @@ const supplierTermsLink = (terms, label) => h("a", { href: terms.url, target: "_
 
 function supplierTermsDialog(provider, label, accept, { note, pending, returnFocus } = {}) {
   const { terms } = provider;
-  const confirmed = checkbox("I have read the terms, and they permit our setup and use", false);
-  modal(`Service terms for ${provider.name}`, [
+  const confirmed = checkbox(tr("I have read the terms, and they permit our setup and use"), false);
+  modal(tr`Service terms for ${provider.name}`, [
     h("p", { class: "terms-notice", dir: "auto" }, terms.notice),
-    h("p", {}, "Terms: ", supplierTermsLink(terms, terms.url)),
-    h("p", { class: "small muted" }, `Last checked by the package author on ${fmtDate(terms.checkedOn)}. The terms may have changed since then.`),
-    h("p", {}, "Destinations that receive data:"),
-    supplierDestinations(provider.host_capability) || h("p", { class: "small" }, "None. Lookups run inside BillCraft."),
+    h("p", {}, trParts`Terms: ${supplierTermsLink(terms, terms.url)}`),
+    h("p", { class: "small muted" }, tr`Last checked by the package author on ${fmtDate(terms.checkedOn)}. The terms may have changed since then.`),
+    h("p", {}, tr("Destinations that receive data:")),
+    supplierDestinations(provider.host_capability) || h("p", { class: "small" }, tr("None. Lookups run inside BillCraft.")),
     note ? h("p", { class: "small muted" }, note) : null,
     confirmed,
   ], [{ label, pending, class: "primary", confirm: confirmed.input, onclick: accept }], false, null, { nativeDialog: true, returnFocus });
@@ -8079,40 +8072,40 @@ function supplierTermsDialog(provider, label, accept, { note, pending, returnFoc
 // The setup page of a data provider.
 function supplierSetup(plugin) {
   const org = currentOrg;
-  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, "Loading…"));
+  const wrap = h("div", { class: "content plugin-setup" }, h("p", { class: "muted" }, tr("Loading…")));
   // `entered` keeps unsaved activation choices when only the API key was saved.
   const draw = (provider, message, entered = {}) => {
     const charge = provider.capabilities.policy.charge;
     const capability = provider.host_capability;
     const simulated = !capability || capability.kind === "synthetic_receipt";
-    const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": "Monthly cap" }) : null;
+    const limit = charge ? inp(entered.limit ?? provider.monthly_limit ?? "", { type: "number", min: charge.maximum_minor, step: 1, "aria-label": tr("Monthly cap") }) : null;
     const caps = provider.capabilities;
-    const approve = checkbox(!caps.company_search ? "Show results in invoice review" : caps.identifiers.length || caps.name_and_locality ? "Show results in invoice review and when adding vendors" : "Show results when adding vendors", entered.approved ?? provider.active,
-      caps.policy.reuse_seconds ? `BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : caps.company_search ? "BillCraft stores only the vendor details that you save and their source." : "BillCraft uses the results during the review and does not store them.");
+    const approve = checkbox(!caps.company_search ? tr("Show results in invoice review") : caps.identifiers.length || caps.name_and_locality ? tr("Show results in invoice review and when adding vendors") : tr("Show results when adding vendors"), entered.approved ?? provider.active,
+      caps.policy.reuse_seconds ? tr`BillCraft keeps VAT results in memory for up to ${Math.ceil(caps.policy.reuse_seconds / 3600)} h, only for this organization.` : caps.company_search ? tr("BillCraft stores only the vendor details that you save and their source.") : tr("BillCraft uses the results during the review and does not store them."));
     const approvedFields = entered.fields ?? provider.approved_fields;
     const matchFields = (caps.match_fields || []).map((item) => ({ field: item.field,
-      box: checkbox(`Send the ${SUPPLIER_FIELDS[item.field]} for comparison`, approvedFields?.match_fields.includes(item.field) ?? false,
-        `Only for sellers in ${item.jurisdictions.map(supplierCountry).join(", ")}.`) }));
-    const requester = caps.requester_vat ? checkbox("Send this organization's VAT number", approvedFields?.requester_vat ?? false,
-      "The provider can then return a reference for the request.") : null;
+      box: checkbox(tr`Send the ${SUPPLIER_FIELDS[item.field]} for comparison`, approvedFields?.match_fields.includes(item.field) ?? false,
+        tr`Only for sellers in ${item.jurisdictions.map(supplierCountry).join(", ")}.`) }));
+    const requester = caps.requester_vat ? checkbox(tr("Send this organization's VAT number"), approvedFields?.requester_vat ?? false,
+      tr("The provider can then return a reference for the request.")) : null;
     const fieldChoice = () => ({ match_fields: matchFields.filter(({ box }) => box.input.checked).map(({ field }) => field),
       requester_vat: !!requester?.input.checked });
     const status = setupStatus(message);
-    const keyLabel = capability?.kind === "https" ? "Access token" : "API key";
+    const keyLabel = capability?.kind === "https" ? tr("Access token") : tr("API key");
     const keySaved = provider.credential_source === "saved";
     const key = provider.accepts_credential ? h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel,
-      placeholder: keySaved ? "Saved. Enter a new one to replace it." : provider.credential_source === "server" ? "Provided by the server" : "" }) : null;
+      placeholder: keySaved ? tr("Saved. Enter a new one to replace it.") : provider.credential_source === "server" ? tr("Provided by the server") : "" }) : null;
     const saveKey = async (credential) => {
       if (org !== currentOrg) return;
       if (credential === "") {
-        status.textContent = `Enter the ${keyLabel}.`;
+        status.textContent = tr`Enter the ${keyLabel}.`;
         return;
       }
       try {
         const updated = await api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}/credential`,
           { package_revision: provider.package_revision, credential });
         if (org !== currentOrg) return;
-        draw(updated, credential === null ? `The ${keyLabel} was removed` : `The ${keyLabel} was saved`, { approved: approve.input.checked, limit: limit?.value, fields: fieldChoice() });
+        draw(updated, credential === null ? tr`The ${keyLabel} was removed` : tr`The ${keyLabel} was saved`, { approved: approve.input.checked, limit: limit?.value, fields: fieldChoice() });
       } catch (error) { status.textContent = error.message; }
     };
     const keyButton = (label, credential, kind = "") => h("button", { class: `btn ${kind}`, onclick: async (event) => {
@@ -8121,16 +8114,16 @@ function supplierSetup(plugin) {
       try { await saveKey(credential()); } finally { target.disabled = false; }
     } }, label);
     const outdated = !provider.credential_outdated ? null : h("p", { class: "notice" },
-      key ? `The provider's endpoints changed, so the saved ${keyLabel} is not used. Enter it again or remove it.`
-        : "This provider no longer needs the saved credential.");
+      key ? tr`The provider's endpoints changed, so the saved ${keyLabel} is not used. Enter it again or remove it.`
+        : tr("This provider no longer needs the saved credential."));
     const save = async (enabled) => {
       if (org !== currentOrg) return;
       if (enabled && key?.value.trim()) {
-        status.textContent = `Save the ${keyLabel} first.`;
+        status.textContent = tr`Save the ${keyLabel} first.`;
         return;
       }
       if (enabled && limit && !Number.isSafeInteger(Number(limit.value))) {
-        status.textContent = "Enter a whole number of minor units.";
+        status.textContent = tr("Enter a whole number of minor units.");
         return;
       }
       const configure = (terms) => api("PUT", `/api/supplier-providers/${encodeURIComponent(plugin.id)}`, {
@@ -8140,22 +8133,22 @@ function supplierSetup(plugin) {
       });
       if (enabled && provider.terms && !provider.active) {
         // Settle everything else first, so accepting the terms is the last step.
-        const missing = !approve.input.checked ? "Tick “Show results in invoice review” first."
-          : limit && Number(limit.value) < charge.maximum_minor ? `Enter a monthly cap of at least ${charge.maximum_minor} minor units.`
-            : key && !provider.credential_source ? `Save the ${keyLabel} first.` : null;
+        const missing = !approve.input.checked ? tr("Tick “Show results in invoice review” first.")
+          : limit && Number(limit.value) < charge.maximum_minor ? tr`Enter a monthly cap of at least ${charge.maximum_minor} minor units.`
+            : key && !provider.credential_source ? tr`Save the ${keyLabel} first.` : null;
         if (missing) { status.textContent = missing; return; }
-        supplierTermsDialog(provider, "Accept and turn on", async (close) => {
-          if (org !== currentOrg) throw new Error("The organization changed. Open the plugin settings again.");
+        supplierTermsDialog(provider, tr("Accept and turn on"), async (close) => {
+          if (org !== currentOrg) throw new Error(tr("The organization changed. Open the plugin settings again."));
           const updated = await configure({ accept_terms: true });
           // Closing returns focus to the button, which drawing then replaces.
           close();
-          if (org === currentOrg) draw(updated, "The provider is on").focus();
+          if (org === currentOrg) draw(updated, tr("The provider is on")).focus();
         });
         return;
       }
       try {
         const updated = await configure();
-        if (org === currentOrg) draw(updated, !enabled ? "The provider is off" : provider.active ? "Saved" : "The provider is on");
+        if (org === currentOrg) draw(updated, !enabled ? tr("The provider is off") : provider.active ? tr("Saved") : tr("The provider is on"));
       } catch (error) { status.textContent = error.message; }
     };
     const reconcile = h("button", { class: "btn", onclick: async () => {
@@ -8164,84 +8157,84 @@ function supplierSetup(plugin) {
       try {
         const outcome = await api("POST", `/api/supplier-providers/${encodeURIComponent(plugin.id)}/reconcile`);
         if (org !== currentOrg) return;
-        status.textContent = outcome.settled ? "The charge was reconciled." : "A definitive charge outcome is unavailable.";
+        status.textContent = outcome.settled ? tr("The charge was reconciled.") : tr("A definitive charge outcome is unavailable.");
         if (outcome.settled) reconcile.remove();
       } catch (error) { status.textContent = SUPPLIER_STATUS[error.message] || error.message; }
       finally { reconcile.disabled = false; }
-    } }, "Reconcile pending charge");
+    } }, tr("Reconcile pending charge"));
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     wrap.replaceChildren(...setupLayout({
       name: provider.name, website: plugin.homepage, description: plugin.definition?.description,
-      meta: ["Data provider", plugin.version ? `Version ${displayVersion(plugin.version)}` : null],
+      meta: [tr("Data provider"), plugin.version ? tr`Version ${displayVersion(plugin.version)}` : null],
       state: providerState(provider),
-      action: provider.active ? button("Turn off", () => save(false)) : null, status,
+      action: provider.active ? button(tr("Turn off"), () => save(false)) : null, status,
     },
     setupSection("connection", outdated,
-      key ? field(keyLabel, key, "Used only for this organization and the requests below.") : h("p", {}, "This provider needs no account."),
-      h("div", { class: "row" }, key ? keyButton("Save", () => key.value.trim(), "primary") : null,
-        keySaved || (key && outdated) ? keyButton(`Remove ${keyLabel}`, () => null) : outdated ? keyButton("Remove saved credential", () => null) : null)),
+      key ? field(keyLabel, key, tr("Used only for this organization and the requests below.")) : h("p", {}, tr("This provider needs no account.")),
+      h("div", { class: "row" }, key ? keyButton(tr("Save"), () => key.value.trim(), "primary") : null,
+        keySaved || (key && outdated) ? keyButton(tr`Remove ${keyLabel}`, () => null) : outdated ? keyButton(tr("Remove saved credential"), () => null) : null)),
     setupSection("requests", setupRequests(supplierRequests(capability)),
-      provider.terms ? h("p", { class: "muted" }, provider.terms_accepted_at && provider.active ? `Terms accepted ${fmtTime(provider.terms_accepted_at)}. ` : "", supplierTermsLink(provider.terms, "Read the terms")) : null),
+      provider.terms ? h("p", { class: "muted" }, provider.terms_accepted_at && provider.active ? tr`Terms accepted ${fmtTime(provider.terms_accepted_at)}. ` : "", supplierTermsLink(provider.terms, tr("Read the terms"))) : null),
     setupSection("options", approve,
-      matchFields.length || requester ? h("fieldset", {}, h("legend", {}, "Optional details to send"), matchFields.map(({ box }) => box), requester) : null,
-      limit ? field(`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
-      h("div", { class: "row" }, provider.active ? button("Save options", () => save(true)) : null, provider.pending_charge ? reconcile : null)),
-    provider.active ? null : setupSection("enable", h("div", { class: "row" }, button("Turn on", () => save(true), "primary"))),
-    setupSection("remove", h("div", { class: "row" }, button("Delete plugin", () => deletePlugin(plugin), "danger")))));
+      matchFields.length || requester ? h("fieldset", {}, h("legend", {}, tr("Optional details to send")), matchFields.map(({ box }) => box), requester) : null,
+      limit ? field(tr`Monthly cap (${charge.currency} minor units${simulated ? ", simulated" : ""})`, limit) : null,
+      h("div", { class: "row" }, provider.active ? button(tr("Save options"), () => save(true)) : null, provider.pending_charge ? reconcile : null)),
+    provider.active ? null : setupSection("enable", h("div", { class: "row" }, button(tr("Turn on"), () => save(true), "primary"))),
+    setupSection("remove", h("div", { class: "row" }, button(tr("Delete plugin"), () => deletePlugin(plugin), "danger")))));
     return status;
   };
   api("GET", "/api/supplier-providers").then((providers) => {
     if (org !== currentOrg) return;
     const provider = providers.find((p) => p.id === plugin.id);
     if (provider) draw(provider);
-    else wrap.replaceChildren(h("p", { class: "notice" }, "BillCraft cannot run this provider. Check for an update of the plugin."));
+    else wrap.replaceChildren(h("p", { class: "notice" }, tr("BillCraft cannot run this provider. Check for an update of the plugin.")));
   }, (error) => { if (org === currentOrg) wrap.replaceChildren(h("p", { class: "notice" }, error.message)); });
   return wrap;
 }
 
-const SUPPLIER_FIELDS = { legal_name: "legal name", street: "street", postal_code: "postal code", city: "city", company_type: "company type" };
+const SUPPLIER_FIELDS = { legal_name: tr("legal name"), street: "street", postal_code: tr("postal code"), city: "city", company_type: tr("company type") };
 function supplierCountry(code) {
-  if (code === "XI") return "Northern Ireland";
-  return new Intl.DisplayNames(["en"], { type: "region" }).of(code === "EL" ? "GR" : code);
+  if (code === "XI") return tr("Northern Ireland");
+  return new Intl.DisplayNames([language], { type: "region" }).of(code === "EL" ? "GR" : code);
 }
 
 const SUPPLIER_STATUS = {
-  inactive: "The source reported an inactive or dormant trade. Continue with invoice evidence.",
-  no_result: "No record returned. Continue with the invoice evidence.",
-  ambiguous: "Multiple records returned. Compare each candidate.",
-  not_checked: "The provider could not check this input. This does not mean the number is invalid. Compare it with the invoice.",
-  vat_prefix_required: "Enter the VAT number with the prefix of the selected country, such as ATU12345678.",
-  vat_number_unreadable: "The VAT number contains characters that cannot be part of one. Compare it with the invoice.",
-  requester_vat_required: "Enter this organization's VAT number with its country prefix in the organization settings.",
-  company_type_invalid: "Enter the official company type code for the selected country, such as ES-3.",
-  match_field_invalid: "Shorten the details to compare, or remove line breaks.",
-  unsupported_jurisdiction: "The provider does not cover this country.",
-  retry_limit: "Several recent checks of this number got no answer. Try again in an hour.",
-  repeat_limit: "This organization checked this number several times recently. Try again later.",
-  unavailable: "The provider is unavailable. Continue with the invoice evidence.",
-  service_error: "The provider could not complete the lookup. Continue with the invoice evidence.",
-  provider_inactive: "Turn on this provider for the organization under Settings → Plugins.",
-  provider_unavailable: "The installed provider is unavailable.",
-  credential_scope_required: "Save the API key or access token for this provider under Settings → Plugins.",
-  identifier_or_holder_required: "Enter the identifier and the required registered holder name.",
-  supported_identifier_or_targeted_name_required: "Enter a supported identifier or a legal name and locality.",
-  quota_reached: "The provider request limit was reached. Try again later.",
-  provider_cooldown: "The provider requested a pause before another lookup.",
-  spend_limit: "This lookup exceeds the organization's monthly cap.",
-  duplicate_request: "This request was already submitted. Its evidence is no longer available. A new lookup may incur another charge.",
-  identifier_lookup_required: "Check the identifier before starting a name search.",
-  charge_pending: "The previous lookup may have incurred a charge. Reconcile it before trying again.",
-  activation_changed: "The provider settings changed during the lookup.",
-  invoice_changed: "The invoice date changed during the lookup.",
+  inactive: tr("The source reported an inactive or dormant trade. Continue with invoice evidence."),
+  no_result: tr("No record returned. Continue with the invoice evidence."),
+  ambiguous: tr("Multiple records returned. Compare each candidate."),
+  not_checked: tr("The provider could not check this input. This does not mean the number is invalid. Compare it with the invoice."),
+  vat_prefix_required: tr("Enter the VAT number with the prefix of the selected country, such as ATU12345678."),
+  vat_number_unreadable: tr("The VAT number contains characters that cannot be part of one. Compare it with the invoice."),
+  requester_vat_required: tr("Enter this organization's VAT number with its country prefix in the organization settings."),
+  company_type_invalid: tr("Enter the official company type code for the selected country, such as ES-3."),
+  match_field_invalid: tr("Shorten the details to compare, or remove line breaks."),
+  unsupported_jurisdiction: tr("The provider does not cover this country."),
+  retry_limit: tr("Several recent checks of this number got no answer. Try again in an hour."),
+  repeat_limit: tr("This organization checked this number several times recently. Try again later."),
+  unavailable: tr("The provider is unavailable. Continue with the invoice evidence."),
+  service_error: tr("The provider could not complete the lookup. Continue with the invoice evidence."),
+  provider_inactive: tr("Turn on this provider for the organization under Settings → Plugins."),
+  provider_unavailable: tr("The installed provider is unavailable."),
+  credential_scope_required: tr("Save the API key or access token for this provider under Settings → Plugins."),
+  identifier_or_holder_required: tr("Enter the identifier and the required registered holder name."),
+  supported_identifier_or_targeted_name_required: tr("Enter a supported identifier or a legal name and locality."),
+  quota_reached: tr("The provider request limit was reached. Try again later."),
+  provider_cooldown: tr("The provider requested a pause before another lookup."),
+  spend_limit: tr("This lookup exceeds the organization's monthly cap."),
+  duplicate_request: tr("This request was already submitted. Its evidence is no longer available. A new lookup may incur another charge."),
+  identifier_lookup_required: tr("Check the identifier before starting a name search."),
+  charge_pending: tr("The previous lookup may have incurred a charge. Reconcile it before trying again."),
+  activation_changed: tr("The provider settings changed during the lookup."),
+  invoice_changed: tr("The invoice date changed during the lookup."),
 };
 
 function supplierReview(doc) {
   const org = currentOrg;
   const content = h("div", {});
-  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Supplier evidence"), content);
+  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, tr("Supplier evidence")), content);
   panel.addEventListener("toggle", async () => {
     if (!panel.open || content.dataset.loaded || org !== currentOrg) return;
-    content.textContent = "Loading supplier providers…";
+    content.textContent = tr("Loading supplier providers…");
     try {
       const providers = await api("GET", "/api/supplier-providers");
       if (!panel.open || org !== currentOrg) return;
@@ -8251,35 +8244,35 @@ function supplierReview(doc) {
   });
   function draw(providers) {
     if (!providers.length) {
-      content.replaceChildren(h("p", { class: "small muted" }, "Turn on a data provider under Settings → Plugins to run a lookup."));
+      content.replaceChildren(h("p", { class: "small muted" }, tr("Turn on a data provider under Settings → Plugins to run a lookup.")));
       return;
     }
-    const providerSelect = h("select", { "aria-label": "Supplier provider" }, providers.map((p) => h("option", { value: p.id }, p.name)));
+    const providerSelect = h("select", { "aria-label": tr("Supplier provider") }, providers.map((p) => h("option", { value: p.id }, p.name)));
     const form = h("div", {});
-    content.replaceChildren(field("Provider", providerSelect), form);
+    content.replaceChildren(field(tr("Provider"), providerSelect), form);
     const drawForm = () => {
       const provider = providers.find((p) => p.id === providerSelect.value);
       const caps = provider.capabilities;
-      const namespace = h("select", { "aria-label": "Identifier type" }, caps.identifiers.map((item) =>
+      const namespace = h("select", { "aria-label": tr("Identifier type") }, caps.identifiers.map((item) =>
         h("option", { value: item.namespace }, item.namespace.replaceAll("-", " "))));
-      const identifier = inp("", { maxlength: 300, "aria-label": "Seller identifier" });
-      const legalName = inp("", { maxlength: 300, "aria-label": "Legal name or holder" });
-      const lookupHolder = inp("", { maxlength: 300, "aria-label": "Lookup holder name" });
-      const holderField = h("div", {}, field("Registered company name or holder surname for lookup", lookupHolder));
+      const identifier = inp("", { maxlength: 300, "aria-label": tr("Seller identifier") });
+      const legalName = inp("", { maxlength: 300, "aria-label": tr("Legal name or holder") });
+      const lookupHolder = inp("", { maxlength: 300, "aria-label": tr("Lookup holder name") });
+      const holderField = h("div", {}, field(tr("Registered company name or holder surname for lookup"), lookupHolder));
       const syncHolder = () => {
         holderField.hidden = !caps.identifiers.find((item) => item.namespace === namespace.value)?.requires_holder;
       };
       namespace.addEventListener("change", syncHolder);
       syncHolder();
-      const country = h("select", { "aria-label": "Seller country" }, caps.jurisdictions.map((code) =>
+      const country = h("select", { "aria-label": tr("Seller country") }, caps.jurisdictions.map((code) =>
         h("option", { value: code }, `${supplierCountry(code)} (${code})`)));
-      const locality = inp("", { maxlength: 300, "aria-label": "Locality" });
-      const street = inp("", { maxlength: 300, "aria-label": "Street and number" });
-      const postalCode = inp("", { maxlength: 300, "aria-label": "Postal code" });
-      const companyType = inp("", { maxlength: 300, "aria-label": "Company type code", placeholder: "ES-3" });
+      const locality = inp("", { maxlength: 300, "aria-label": tr("Locality") });
+      const street = inp("", { maxlength: 300, "aria-label": tr("Street and number") });
+      const postalCode = inp("", { maxlength: 300, "aria-label": tr("Postal code") });
+      const companyType = inp("", { maxlength: 300, "aria-label": tr("Company type code"), placeholder: tr("ES-3") });
       // The wrappers can be hidden. Fields set their own display.
-      const compared = Object.fromEntries([["street", "Street and number", street], ["postal_code", "Postal code", postalCode],
-        ["city", caps.name_and_locality ? "Locality" : "City", locality], ["company_type", "Company type code", companyType]]
+      const compared = Object.fromEntries([["street", tr("Street and number"), street], ["postal_code", tr("Postal code"), postalCode],
+        ["city", caps.name_and_locality ? tr("Locality") : tr("City"), locality], ["company_type", tr("Company type code"), companyType]]
         .map(([name, label, input]) => [name, h("div", {}, field(label, input))]));
       const comparison = h("p", { class: "small muted" });
       const syncCountry = () => {
@@ -8287,14 +8280,14 @@ function supplierReview(doc) {
           && item.jurisdictions.includes(country.value)).map((item) => item.field);
         for (const [name, element] of Object.entries(compared)) element.hidden = !sent.includes(name) && !(name === "city" && caps.name_and_locality);
         comparison.hidden = !sent.length;
-        comparison.textContent = `If filled in, these details are sent for comparison: ${sent.map((name) => SUPPLIER_FIELDS[name]).join(", ")}.`;
+        comparison.textContent = tr`If filled in, these details are sent for comparison: ${sent.map((name) => SUPPLIER_FIELDS[name]).join(", ")}.`;
       };
       country.addEventListener("change", syncCountry);
       syncCountry();
-      const tradingName = inp("", { maxlength: 300, "aria-label": "Trading name" });
-      const office = inp("", { maxlength: 300, "aria-label": "Registered office" });
-      const branch = inp("", { maxlength: 300, "aria-label": "Branch address" });
-      const tradeLocation = inp("", { maxlength: 300, "aria-label": "Trade location" });
+      const tradingName = inp("", { maxlength: 300, "aria-label": tr("Trading name") });
+      const office = inp("", { maxlength: 300, "aria-label": tr("Registered office") });
+      const branch = inp("", { maxlength: 300, "aria-label": tr("Branch address") });
+      const tradeLocation = inp("", { maxlength: 300, "aria-label": tr("Trade location") });
       const result = h("div", { class: "small", "aria-live": "polite" });
       let busy = false;
       let previousRequest;
@@ -8303,7 +8296,7 @@ function supplierReview(doc) {
       const lookup = async (fallbackAfter = null, refresh = false) => {
         if (busy || org !== currentOrg) return;
         busy = true;
-        result.textContent = "Looking up supplier…";
+        result.textContent = tr("Looking up supplier…");
         try {
           const pendingId = pendingKey ? sessionStorage.getItem(pendingKey) : null;
           const requestId = pendingId || Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -8324,7 +8317,7 @@ function supplierReview(doc) {
           }
           const reply = await api("POST", `/api/documents/${encodeURIComponent(doc.id)}/supplier-lookup`, request);
           if (typeof reply?.status !== "string" || (!reply.reason && !Array.isArray(reply.candidates))) {
-            throw new Error("The supplier lookup response could not be read.");
+            throw new Error(tr("The supplier lookup response could not be read."));
           }
           if (pendingKey && sessionStorage.getItem(pendingKey) === requestId
             && (!reply.reason || reply.reason === "duplicate_request" || (!pendingId && reply.submitted === false && reply.reason !== "charge_pending"))) {
@@ -8334,24 +8327,24 @@ function supplierReview(doc) {
             // Keep the request ID, but let the reviewer correct a rejected submission.
             previousRequest = undefined;
           }
-          if (org !== currentOrg || !result.isConnected || result.textContent !== "Looking up supplier…") return;
+          if (org !== currentOrg || !result.isConnected || result.textContent !== tr("Looking up supplier…")) return;
           if (request.seller !== seller && JSON.stringify(request.seller) !== JSON.stringify(seller) && !reply.reason) {
-            result.textContent = "The previous lookup finished. Run a new lookup to compare the current seller fields.";
+            result.textContent = tr("The previous lookup finished. Run a new lookup to compare the current seller fields.");
             return;
           }
           const status = SUPPLIER_STATUS[reply.reason || reply.status];
           result.replaceChildren(h("div", {}, status ? h("p", {}, status) : null,
-            reply.retry_after_seconds ? h("p", {}, `Try again in ${reply.retry_after_seconds} seconds.`) : null,
+            reply.retry_after_seconds ? h("p", {}, tr`Try again in ${reply.retry_after_seconds} seconds.`) : null,
             reply.vat ? supplierVat(reply) : null,
             ...(reply.candidates || []).map(supplierCandidate)));
           if (reply.reused) {
-            result.append(h("button", { class: "btn sm", onclick: () => lookup(null, true) }, "Check again"));
+            result.append(h("button", { class: "btn sm", onclick: () => lookup(null, true) }, tr("Check again")));
           }
           if (reply.name_fallback) {
-            result.append(h("button", { class: "btn sm", onclick: () => lookup(reply.name_fallback) }, "Search by legal name and locality"));
+            result.append(h("button", { class: "btn sm", onclick: () => lookup(reply.name_fallback) }, tr("Search by legal name and locality")));
           }
           if (reply.reason === "charge_pending") {
-            result.append(...reconcileCharge(provider, org, "Continue with invoice evidence."));
+            result.append(...reconcileCharge(provider, org, tr("Continue with invoice evidence.")));
           }
         } catch (error) { result.textContent = error.message; }
         finally { busy = false; }
@@ -8360,15 +8353,15 @@ function supplierReview(doc) {
         input.addEventListener("input", clear);
       }
       form.replaceChildren(h("div", {},
-        h("p", { class: "small muted" }, "Confirm the printed seller details before lookup."),
-        h("div", { class: "grid2" }, field("Seller country", country), field("Identifier type", namespace), field("Seller identifier", identifier),
-          field("Legal name or holder", legalName), holderField, Object.values(compared)), comparison,
-        h("details", {}, h("summary", {}, "Additional invoice fields to compare"),
-          field("Trading name", tradingName), field("Registered office", office), field("Branch address", branch),
-          field("Trade location", tradeLocation)),
+        h("p", { class: "small muted" }, tr("Confirm the printed seller details before lookup.")),
+        h("div", { class: "grid2" }, field(tr("Seller country"), country), field(tr("Identifier type"), namespace), field(tr("Seller identifier"), identifier),
+          field(tr("Legal name or holder"), legalName), holderField, Object.values(compared)), comparison,
+        h("details", {}, h("summary", {}, tr("Additional invoice fields to compare")),
+          field(tr("Trading name"), tradingName), field(tr("Registered office"), office), field(tr("Branch address"), branch),
+          field(tr("Trade location"), tradeLocation)),
         caps.policy.charge ? h("p", { class: "small muted" },
-          `Maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units${provider.host_capability?.kind === "https" ? "" : " (simulated)"}.`) : null,
-        h("button", { class: "btn sm", onclick: () => lookup() }, "Look up supplier"), result));
+          tr`Maximum per lookup ${caps.policy.charge.maximum_minor} ${caps.policy.charge.currency} minor units${provider.host_capability?.kind === "https" ? "" : " (simulated)"}.`) : null,
+        h("button", { class: "btn sm", onclick: () => lookup() }, tr("Look up supplier")), result));
     };
     providerSelect.addEventListener("change", drawForm);
     drawForm();
@@ -8377,30 +8370,30 @@ function supplierReview(doc) {
 }
 
 function reconcileCharge(provider, org, otherwise) {
-  if (!can("admin")) return [h("p", {}, "An administrator has to clear a pending charge first. ", otherwise)];
+  if (!can("admin")) return [h("p", {}, trParts`An administrator has to clear a pending charge first. ${otherwise}`)];
   const message = h("p", {});
   const reconcile = h("button", { class: "btn sm", onclick: async () => {
     if (org !== currentOrg) return;
     reconcile.disabled = true;
     try {
       const outcome = await api("POST", `/api/supplier-providers/${encodeURIComponent(provider.id)}/reconcile`);
-      message.textContent = outcome.settled ? "The charge was reconciled. You can retry the lookup." : `A definitive charge outcome is unavailable. ${otherwise}`;
+      message.textContent = outcome.settled ? tr("The charge was reconciled. You can retry the lookup.") : tr`A definitive charge outcome is unavailable. ${otherwise}`;
       if (outcome.settled) reconcile.remove();
     } catch (error) { message.textContent = error.message; }
     finally { reconcile.disabled = false; }
-  } }, "Reconcile pending charge");
+  } }, tr("Reconcile pending charge"));
   return [reconcile, message];
 }
 
 const COMPANY_SEARCH_STATUS = {
   ...SUPPLIER_STATUS,
-  no_result: "No company found. Check the name, or enter the vendor by hand.",
-  inactive: "The company is no longer registered. You can enter the vendor by hand.",
-  unavailable: "The company register is unavailable. You can enter the vendor by hand.",
-  service_error: "The company register could not complete the search. You can enter the vendor by hand.",
-  company_name_required: "Enter a company name.",
-  duplicate_request: "This search was already sent. Search again.",
-  company_search_unsupported: "This provider cannot search companies.",
+  no_result: tr("No company found. Check the name, or enter the vendor by hand."),
+  inactive: tr("The company is no longer registered. You can enter the vendor by hand."),
+  unavailable: tr("The company register is unavailable. You can enter the vendor by hand."),
+  service_error: tr("The company register could not complete the search. You can enter the vendor by hand."),
+  company_name_required: tr("Enter a company name."),
+  duplicate_request: tr("This search was already sent. Search again."),
+  company_search_unsupported: tr("This provider cannot search companies."),
 };
 
 // The value that a source returned for a field and that still applies.
@@ -8419,24 +8412,24 @@ function currentEntry(candidate, name) {
 function companySearch(inputs, register) {
   const org = currentOrg;
   const content = h("div", {});
-  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, "Search company register"), content);
+  const panel = h("details", { class: "vendor-lookup" }, h("summary", {}, tr("Search company register")), content);
   panel.addEventListener("toggle", async () => {
     if (!panel.open || content.dataset.loaded || org !== currentOrg) return;
-    content.textContent = "Loading…";
+    content.textContent = tr("Loading…");
     try {
       const providers = (await api("GET", "/api/supplier-providers")).filter((provider) => provider.active && provider.capabilities.company_search);
       if (org !== currentOrg) return;
       content.dataset.loaded = "true";
       if (!providers.length) {
-        content.replaceChildren(h("p", { class: "small muted" }, "Turn on a data provider that can search companies under Settings → Plugins. You can always enter the vendor by hand."));
+        content.replaceChildren(h("p", { class: "small muted" }, tr("Turn on a data provider that can search companies under Settings → Plugins. You can always enter the vendor by hand.")));
         return;
       }
-      const choice = sel(providers[0].id, providers.map((provider) => [provider.id, provider.name]), { "aria-label": "Company register" });
+      const choice = sel(providers[0].id, providers.map((provider) => [provider.id, provider.name]), { "aria-label": tr("Company register") });
       const form = h("div", {});
       const draw = () => form.replaceChildren(companySearchForm(providers.find((provider) => provider.id === choice.value), inputs, org, register));
       choice.addEventListener("change", draw);
       draw();
-      content.replaceChildren(field("Company register", choice), form);
+      content.replaceChildren(field(tr("Company register"), choice), form);
     } catch (error) { content.textContent = error.message; }
   });
   return panel;
@@ -8444,9 +8437,9 @@ function companySearch(inputs, register) {
 
 function companySearchForm(provider, inputs, org, register) {
   const caps = provider.capabilities;
-  const country = sel(caps.jurisdictions[0], caps.jurisdictions.map((code) => [code, `${supplierCountry(code)} (${code})`]), { "aria-label": "Company country" });
-  const name = inp(inputs.name.value, { maxlength: 300, "aria-label": "Company name" });
-  const locality = inp("", { maxlength: 300, "aria-label": "Company locality" });
+  const country = sel(caps.jurisdictions[0], caps.jurisdictions.map((code) => [code, `${supplierCountry(code)} (${code})`]), { "aria-label": tr("Company country") });
+  const name = inp(inputs.name.value, { maxlength: 300, "aria-label": tr("Company name") });
+  const locality = inp("", { maxlength: 300, "aria-label": tr("Company locality") });
   const result = h("div", { class: "small", "aria-live": "polite" });
   let busy = false;
   // Asks once for each click, because a request can count towards a quota or cost money.
@@ -8464,9 +8457,9 @@ function companySearchForm(provider, inputs, org, register) {
       if (org !== currentOrg || !form.isConnected) return;
       status.remove();
       if (reply.candidates?.length) return show(reply);
-      result.append(h("p", { role: "alert" }, COMPANY_SEARCH_STATUS[reply.reason || reply.status] || "The search failed."));
-      if (reply.retry_after_seconds) result.append(h("p", {}, `Try again in ${reply.retry_after_seconds} seconds.`));
-      if (reply.reason === "charge_pending") result.append(...reconcileCharge(provider, org, "You can enter the vendor by hand."));
+      result.append(h("p", { role: "alert" }, COMPANY_SEARCH_STATUS[reply.reason || reply.status] || tr("The search failed.")));
+      if (reply.retry_after_seconds) result.append(h("p", {}, tr`Try again in ${reply.retry_after_seconds} seconds.`));
+      if (reply.reason === "charge_pending") result.append(...reconcileCharge(provider, org, tr("You can enter the vendor by hand.")));
     } catch (error) { status.textContent = error.message; }
     finally {
       busy = false;
@@ -8487,7 +8480,7 @@ function companySearchForm(provider, inputs, org, register) {
     register.fill({ source, jurisdiction, namespace, id, retrieved_at }, values);
     const filled = Object.keys(values).map((target) => REGISTER_FIELDS[target]);
     result.replaceChildren(h("p", { class: "notice" },
-      filled.length ? `Filled in the ${filled.join(" and ")}. Review the form before you save it.` : "The source gave no details that can be saved. Enter them by hand."));
+      filled.length ? tr`Filled in the ${listText(filled)}. Review the form before you save it.` : tr("The source gave no details that can be saved. Enter them by hand.")));
   };
   const query = () => JSON.stringify([country.value, name.value, locality.value]);
   const select = (candidate) => {
@@ -8497,12 +8490,12 @@ function companySearchForm(provider, inputs, org, register) {
     const item = caps.identifiers.find((entry) => entry.namespace === namespace);
     if (!item) return fill(candidate);
     return ask({ jurisdiction, identifier: { namespace, value: id }, lookup_holder: item.requires_holder ? currentField(candidate, "legal_name") : null },
-      "Loading the company…", (reply) => {
+      tr("Loading the company…"), (reply) => {
         const same = reply.candidates.length === 1
           && ["jurisdiction", "namespace", "id"].every((key) => reply.candidates[0].record[key] === candidate.record[key]);
         // The person has moved on to another search, so the selection no longer counts.
-        const problem = query() !== selectedFor ? "The search changed, so nothing was filled in. Search again, or select a company from the list."
-          : same ? null : "The source returned another company. Search again.";
+        const problem = query() !== selectedFor ? tr("The search changed, so nothing was filled in. Search again, or select a company from the list.")
+          : same ? null : tr("The source returned another company. Search again.");
         if (problem) result.append(h("p", { role: "alert" }, problem));
         else fill(reply.candidates[0]);
       });
@@ -8511,33 +8504,33 @@ function companySearchForm(provider, inputs, org, register) {
     // Enter works while the button is off. The message of the running request must stay.
     if (busy) return;
     result.replaceChildren();
-    return ask({ legal_name: name.value, locality: locality.value }, "Searching…", (reply) => result.replaceChildren(
-      ...(reply.more ? [h("p", {}, "The source found more companies. Enter a longer name or a locality to see others.")] : []),
+    return ask({ legal_name: name.value, locality: locality.value }, tr("Searching…"), (reply) => result.replaceChildren(
+      ...(reply.more ? [h("p", {}, tr("The source found more companies. Enter a longer name or a locality to see others."))] : []),
       ...reply.candidates.map((candidate) => {
         const { record } = candidate;
         const title = currentField(candidate, "legal_name") || candidate.fields.find((entry) => entry.field === "legal_name")?.value || record.id;
         return h("div", { class: "vendor-lookup-result row" }, h("div", { class: "grow" }, h("strong", {}, title),
           ["registered_office", "branch", "trade_location"].map((key) => currentField(candidate, key)).filter(Boolean).slice(0, 1).map((place) => h("div", {}, place)),
           h("div", { class: "muted" }, `${record.source} · ${record.namespace} ${record.id}`)),
-        h("button", { class: "btn sm", "aria-label": `Select ${title}, ${record.id}`, onclick: () => select(candidate) }, "Select"));
+        h("button", { class: "btn sm", "aria-label": tr`Select ${title}, ${record.id}`, onclick: () => select(candidate) }, tr("Select")));
       })));
   };
-  const button = h("button", { class: "btn sm", onclick: search }, "Search");
+  const button = h("button", { class: "btn sm", onclick: search }, tr("Search"));
   for (const input of [name, locality]) input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); search(); }
   });
   const charge = caps.policy.charge;
   const form = h("div", {},
-    h("div", { class: "grid2" }, field("Company name", name), field("Locality (optional)", locality), caps.jurisdictions.length > 1 ? field("Country", country) : null),
-    h("p", { class: "muted small" }, "Only these details are sent to the register.", charge ? ` Each search and each selection can cost up to ${charge.maximum_minor} ${charge.currency} minor units.` : null),
+    h("div", { class: "grid2" }, field(tr("Company name"), name), field(tr("Locality (optional)"), locality), caps.jurisdictions.length > 1 ? field(tr("Country"), country) : null),
+    h("p", { class: "muted small" }, tr("Only these details are sent to the register."), charge ? tr` Each search and each selection can cost up to ${charge.maximum_minor} ${charge.currency} minor units.` : null),
     button, result);
   return form;
 }
 
-const REGISTER_FIELDS = { name: "name", postal_address: "address" };
-const registerChanges = (fields) => fields.length ? `Changed in BillCraft: ${fields.map((key) => REGISTER_FIELDS[key]).join(", ")}` : "";
+const REGISTER_FIELDS = { name: tr("name"), postal_address: tr("address") };
+const registerChanges = (fields) => fields.length ? tr`Changed in BillCraft: ${fields.map((key) => REGISTER_FIELDS[key]).join(", ")}` : "";
 const registerFields = (source) => Object.keys(REGISTER_FIELDS).filter((key) => source[key]);
-const registerLabel = (source) => `Source of the ${registerFields(source).map((key) => REGISTER_FIELDS[key]).join(" and ")}`;
+const registerLabel = (source) => tr`Source of the ${listText(registerFields(source).map((key) => REGISTER_FIELDS[key]))}`;
 
 // One line for lists. The vendor form shows the full source.
 function registerSummary({ register_source: source }) {
@@ -8564,9 +8557,9 @@ function registerDetails(inputs, source) {
     if (!source) return note.replaceChildren();
     note.replaceChildren(h("div", { class: "notice register-source" },
       h("div", {}, `${registerLabel(source)}: ${source.source}`),
-      h("div", {}, `${source.namespace} ${source.id} · Looked up ${fmtDate(source.retrieved_at)}`),
-      changes ? h("div", {}, h("strong", {}, changes), h("div", { class: "small" }, "When you save, the note goes away if the values were replaced completely.")) : null,
-      h("button", { type: "button", class: "btn sm", onclick: () => { source = null; draw(); } }, "Remove note")));
+      h("div", {}, tr`${source.namespace} ${source.id} · Looked up ${fmtDate(source.retrieved_at)}`),
+      changes ? h("div", {}, h("strong", {}, changes), h("div", { class: "small" }, tr("When you save, the note goes away if the values were replaced completely."))) : null,
+      h("button", { type: "button", class: "btn sm", onclick: () => { source = null; draw(); } }, tr("Remove note"))));
   };
   // An empty field needs no answer, but Undo can bring the value back, so its entry stays.
   const unresolved = (key) => !!filledIn.get(key)?.carried && !!inputs[key].value.trim();
@@ -8577,10 +8570,10 @@ function registerDetails(inputs, source) {
     if (!unresolved(key)) return beside[key].replaceChildren();
     if (beside[key].childElementCount) return;
     beside[key].replaceChildren(h("div", { class: "notice register-source" },
-      h("div", {}, `This ${label} was filled in from ${filledIn.get(key).from} and then edited. The company that you selected now has no ${label}. Clear it, unless you entered another one yourself.`),
+      h("div", {}, tr`This ${label} was filled in from ${filledIn.get(key).from} and then edited. The company that you selected now has no ${label}. Clear it, unless you entered another one yourself.`),
       h("div", { class: "row" },
-        h("button", { type: "button", class: "btn sm", onclick: () => { inputs[key].value = ""; settle(key); } }, `Clear ${label}`),
-        h("button", { type: "button", class: "btn sm", onclick: () => settle(key) }, "I entered it myself"))));
+        h("button", { type: "button", class: "btn sm", onclick: () => { inputs[key].value = ""; settle(key); } }, tr`Clear ${label}`),
+        h("button", { type: "button", class: "btn sm", onclick: () => settle(key) }, tr("I entered it myself")))));
   };
   const fill = (record, values) => {
     for (const [key, entry] of [...filledIn]) {
@@ -8609,20 +8602,20 @@ function registerDetails(inputs, source) {
   return { note, beside, fill, source: () => source, unresolved: () => Object.keys(REGISTER_FIELDS).find(unresolved) };
 }
 
-const SUPPLIER_MATCH = { valid: "confirmed by the source", invalid: "rejected by the source", not_processed: "not compared by the source" };
-const supplierAssessment = (assessment) => assessment === "review" ? "differs, please review" : assessment;
+const SUPPLIER_MATCH = { valid: tr("confirmed by the source"), invalid: tr("rejected by the source"), not_processed: tr("not compared by the source") };
+const supplierAssessment = (assessment) => assessment === "review" ? tr("differs, please review") : assessment;
 
 // VAT validity, compared details and returned details are separate answers.
 function supplierVat({ vat, submitted_vat_number: number, reused }) {
   return h("div", {},
-    h("p", {}, `VAT check · ${vat.validity} · ${vat.registration.source} · ${fmtTime(vat.checked_at)}`),
-    number && number.printed !== number.submitted ? h("p", {}, `Printed as ${number.printed} · Checked as ${number.submitted}`) : null,
-    reused ? h("p", {}, "This is the result of an earlier lookup.") : null,
-    vat.request_reference ? h("p", {}, `Request reference ${vat.request_reference}`) : null,
-    vat.as_of_lookup_date ? h("p", { class: "muted" }, "The result applies to the lookup date, not the invoice date. A valid number does not confirm the seller's name or address.") : null,
-    vat.matches.length ? h("div", {}, h("p", {}, "Submitted details"), h("ul", {}, vat.matches.map((item) =>
+    h("p", {}, tr`VAT check · ${vat.validity} · ${vat.registration.source} · ${fmtTime(vat.checked_at)}`),
+    number && number.printed !== number.submitted ? h("p", {}, tr`Printed as ${number.printed} · Checked as ${number.submitted}`) : null,
+    reused ? h("p", {}, tr("This is the result of an earlier lookup.")) : null,
+    vat.request_reference ? h("p", {}, tr`Request reference ${vat.request_reference}`) : null,
+    vat.as_of_lookup_date ? h("p", { class: "muted" }, tr("The result applies to the lookup date, not the invoice date. A valid number does not confirm the seller's name or address.")) : null,
+    vat.matches.length ? h("div", {}, h("p", {}, tr("Submitted details")), h("ul", {}, vat.matches.map((item) =>
       h("li", {}, `${SUPPLIER_FIELDS[item.field]} · ${item.submitted} · ${SUPPLIER_MATCH[item.result]} · ${supplierAssessment(item.assessment)}`)))) : null,
-    vat.respondent_observations.length ? h("div", {}, h("p", {}, "Details in the response"),
+    vat.respondent_observations.length ? h("div", {}, h("p", {}, tr("Details in the response")),
       h("ul", {}, vat.respondent_observations.map(supplierObservation))) : null);
 }
 
@@ -8631,50 +8624,50 @@ function supplierCandidate(candidate) {
   const holder = candidate.registered_holder;
   return h("div", { class: "vendor-lookup-result" },
     h("p", {}, `${record.source} · ${record.kind.replaceAll("_", " ")} · ${record.namespace} ${record.id}`),
-    holder ? h("p", {}, `Registered holder reference reported by ${holder.source} · ${holder.namespace} ${holder.id}`) : null,
+    holder ? h("p", {}, tr`Registered holder reference reported by ${holder.source} · ${holder.namespace} ${holder.id}`) : null,
     h("ul", {}, candidate.fields.map(supplierObservation)));
 }
 
 function supplierObservation(field) {
-  return h("li", {}, `${field.field.replaceAll("_", " ")} · ${field.value}${field.origin === "echoed" ? " · repeated from the request" : ""} · ${supplierAssessment(field.assessment)}`,
+  return h("li", {}, `${field.field.replaceAll("_", " ")} · ${field.value}${field.origin === "echoed" ? tr(" · repeated from the request") : ""} · ${supplierAssessment(field.assessment)}`,
     h("div", { class: "muted" },
-      `Retrieved ${fmtTime(field.retrieved_at)}${field.effective_from ? ` · Effective from ${field.effective_from}` : ""}${field.effective_to ? ` through ${field.effective_to}` : ""}`));
+      [tr`Retrieved ${fmtTime(field.retrieved_at)}`, field.effective_from ? tr`Effective from ${field.effective_from}` : "", field.effective_to ? tr`Effective through ${field.effective_to}` : ""].filter(Boolean).join(" · ")));
 }
 
 /** What a person said about PDFs of this vendor. BillCraft uses it for the next ones. */
 function mailDecisions(vendor) {
   const box = h("div");
   const draw = (decisions) => box.replaceChildren(...(decisions?.length ? [
-    h("h4", {}, "Remembered decisions"),
-    h("p", { class: "small muted" }, "You said that these PDFs are invoices. BillCraft treats similar ones from this vendor the same way."),
+    h("h4", {}, tr("Remembered decisions")),
+    h("p", { class: "small muted" }, tr("You said that these PDFs are invoices. BillCraft treats similar ones from this vendor the same way.")),
     ...decisions.map((decision) => h("div", { class: "row mail-decision" },
       h("div", {}, h("div", {}, decision.document),
-        h("div", { class: "small muted" }, [decision.heading && `Heading “${decision.heading}”`, decision.file && `File name “${decision.file}”`, fmtDate(decision.created_at)].filter(Boolean).join(" · "))),
-      h("button", { type: "button", class: "btn sm", "aria-label": `Remove the decision about ${decision.document}`, onclick: async () => {
+        h("div", { class: "small muted" }, [decision.heading && tr`Heading “${decision.heading}”`, decision.file && tr`File name “${decision.file}”`, fmtDate(decision.created_at)].filter(Boolean).join(" · "))),
+      h("button", { type: "button", class: "btn sm", "aria-label": tr`Remove the decision about ${decision.document}`, onclick: async () => {
         try { await api("DELETE", `/api/vendors/${vendor.id}/mail-decisions/${decision.id}`); } catch (error) { return fail(error); }
         vendor.mail_decisions = vendor.mail_decisions.filter((known) => known !== decision);
         draw(vendor.mail_decisions);
         await reload("docs").catch(fail);
-      } }, "Remove"))),
+      } }, tr("Remove")))),
   ] : []));
   draw(vendor.mail_decisions);
   return box;
 }
 
-const RHYTHMS = [["automatic", "Automatic, from the invoice dates"], ["monthly", "Every month"], ["two_months", "Every two months"], ["quarterly", "Every three months"],
-  ["half_yearly", "Every six months"], ["yearly", "Every year"], ["off", "No warning"]];
+const RHYTHMS = [["automatic", tr("Automatic, from the invoice dates")], ["monthly", tr("Every month")], ["two_months", tr("Every two months")], ["quarterly", tr("Every three months")],
+  ["half_yearly", tr("Every six months")], ["yearly", tr("Every year")], ["off", tr("No warning")]];
 
-const PRICE_NOTICES = [["on", "Point out"], ["off", "Do not point out"]];
+const PRICE_NOTICES = [["on", tr("Point out")], ["off", tr("Do not point out")]];
 
 function vendorForm({ vendor, detected, sender, assign } = {}) {
   const sourceOrg = currentOrg;
   const data = vendor || detected?.fields || {};
   const labels = {
-    name: "Vendor name", contact_email: "Contact email", website: "Website",
-    postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID",
-    other_names: "Other names", sender_addresses: "Exact sender addresses", domains: "Email domains",
+    name: tr("Vendor name"), contact_email: tr("Contact email"), website: tr("Website"),
+    postal_address: tr("Postal address"), tax_id: tr("Tax ID"), vat_id: tr("VAT ID"),
+    other_names: tr("Other names"), sender_addresses: tr("Exact sender addresses"), domains: tr("Email domains"),
   };
-  const rhythm = vendor ? sel(vendor.rhythm || "automatic", RHYTHMS, { "aria-label": "Regular invoices" }) : null;
+  const rhythm = vendor ? sel(vendor.rhythm || "automatic", RHYTHMS, { "aria-label": tr("Regular invoices") }) : null;
   const inputs = Object.fromEntries(Object.entries(labels).map(([key, label]) => {
     const value = Array.isArray(data[key]) ? data[key].join("\n") : data[key] || "";
     const attrs = { "aria-label": label };
@@ -8684,7 +8677,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   }));
   const bank = vendorAccounts(data);
   if (rhythm) inputs.rhythm = rhythm;
-  const price = vendor ? sel(vendor.price_notice || "on", PRICE_NOTICES, { "aria-label": "Much higher invoices" }) : null;
+  const price = vendor ? sel(vendor.price_notice || "on", PRICE_NOTICES, { "aria-label": tr("Much higher invoices") }) : null;
   if (price) inputs.price_notice = price;
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
@@ -8699,7 +8692,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   const opened = entered();
   const register = registerDetails(inputs, vendor?.register_source);
   const body = [
-    detected ? h("p", { class: "notice small" }, "Review the details copied from the invoice before creating the vendor.") : null,
+    detected ? h("p", { class: "notice small" }, tr("Review the details copied from the invoice before creating the vendor.")) : null,
     // Beside invoice details, a register could mix the data of two companies.
     vendor || detected ? null : companySearch(inputs, register),
     register.note,
@@ -8711,24 +8704,24 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     h("div", { class: "grid2" }, inputField("tax_id"), inputField("vat_id")),
     bank.element,
     detected ? vendorBankAccountOptions(detected.accounts, bank, detected) : null,
-    vendor ? inputField("other_names", "Use one name per line. New invoices with one of these names belong to this vendor.") : null,
-    inputField("sender_addresses", "Use one address per line. Exact addresses take priority over domain rules."),
+    vendor ? inputField("other_names", tr("Use one name per line. New invoices with one of these names belong to this vendor.")) : null,
+    inputField("sender_addresses", tr("Use one address per line. Exact addresses take priority over domain rules.")),
     sender ? h("button", { class: "btn sm", onclick: () => {
       inputs.sender_addresses.value = [...new Set([...addresses(), sender])].join("\n");
-    } }, `Use sender address · ${sender}`) : null,
-    inputField("domains", "Use one domain per line. Shared domain matches go to Inbox review."),
-    rhythm ? field("Regular invoices", rhythm, "BillCraft lists an invoice under Open Issues when it does not arrive in time.") : null,
-    price ? field("Much higher invoices", price, "BillCraft compares each invoice with the earlier ones of the vendor.") : null,
+    } }, tr`Use sender address · ${sender}`) : null,
+    inputField("domains", tr("Use one domain per line. Shared domain matches go to Inbox review.")),
+    rhythm ? field(tr("Regular invoices"), rhythm, tr("BillCraft lists an invoice under Open Issues when it does not arrive in time.")) : null,
+    price ? field(tr("Much higher invoices"), price, tr("BillCraft compares each invoice with the earlier ones of the vendor.")) : null,
     vendor ? mailDecisions(vendor) : null,
   ];
-  modal(vendor ? "Edit vendor" : "Add vendor", body, [{
-    label: assign ? "Create and assign" : "Save vendor", class: "primary", onclick: async () => {
-      if (currentOrg !== sourceOrg) throw new Error("The organization changed. Open the vendor form again.");
-      if (!inputs.contact_email.reportValidity()) throw new Error("Enter a valid contact email.");
+  modal(vendor ? tr("Edit vendor") : tr("Add vendor"), body, [{
+    label: assign ? tr("Create and assign") : tr("Save vendor"), class: "primary", onclick: async () => {
+      if (currentOrg !== sourceOrg) throw new Error(tr("The organization changed. Open the vendor form again."));
+      if (!inputs.contact_email.reportValidity()) throw new Error(tr("Enter a valid contact email."));
       const unresolved = register.unresolved();
       if (unresolved) {
         inputs[unresolved].focus();
-        throw new Error(`Check the ${REGISTER_FIELDS[unresolved]}. It was filled in for the company that you selected before.`);
+        throw new Error(tr`Check the ${REGISTER_FIELDS[unresolved]}. It was filled in for the company that you selected before.`);
       }
       const payload = entered();
       if (vendor) {
@@ -8750,7 +8743,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
           if (vendor) await reload("vendors").then(renderInPlace, () => {});
           throw error;
         }
-        toast(vendor ? "Vendor updated" : "Vendor added");
+        toast(vendor ? tr("Vendor updated") : tr("Vendor added"));
         await reload("docs", "vendors");
         render();
       }
@@ -8758,23 +8751,22 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   }], false, undefined, { nativeDialog: true });
 }
 
-const MERGE_LABELS = { name: "Name", contact_email: "Contact email", website: "Website", postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID",
-  bank: "Default bank account", acceptance: "Email invoices", rhythm: "Regular invoices", price_notice: "Much higher invoices" };
-const ACCEPTANCE_LABELS = { manual_review: "Manual review", auto_accepted: "Auto accepted", ignored: "Ignored" };
+const MERGE_LABELS = { name: tr("Name"), contact_email: tr("Contact email"), website: tr("Website"), postal_address: tr("Postal address"), tax_id: tr("Tax ID"), vat_id: tr("VAT ID"),
+  bank: tr("Default bank account"), acceptance: tr("Email invoices"), rhythm: tr("Regular invoices"), price_notice: tr("Much higher invoices") };
+const ACCEPTANCE_LABELS = { manual_review: tr("Manual review"), auto_accepted: tr("Auto accepted"), ignored: tr("Ignored") };
 
 // What a merge does apart from the details that the person chooses.
 function mergeSummary({ keep, duplicate, invoices, pending, rules, disabled_rules: disabled, completes_mapping: completes }) {
-  const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
   const addresses = [...(duplicate.sender_addresses || []), ...(duplicate.domains || [])];
   const ibans = new Set([keep, duplicate].flatMap(vendorIbans));
   return [
-    `${count(invoices, "invoice moves", "invoices move")} to ${keep.name}.${pending ? ` ${count(pending, "of them is", "of them are")} in the Inbox and will wait there for your review.` : ""}`,
-    addresses.length ? `Emails from ${addresses.join(", ")} will belong to it, too.` : null,
-    ibans.size > 1 ? `All ${ibans.size} IBANs stay saved: ${[...ibans].map(printIban).join(", ")}. Remove one that is no longer valid under Edit afterwards.` : null,
-    rules.length ? `These tagging rules move: ${rules.join(", ")}.` : null,
-    disabled.length ? `These tagging rules test for both vendors and will be turned off: ${disabled.join(", ")}.` : null,
-    completes ? "Only one of the vendors has an ERP vendor. It will count for all invoices, so accepted invoices that waited for one can be sent to the ERP." : null,
-    "Both names stay known, so new invoices with either name go to this vendor.",
+    [trn(invoices, "{0} invoice moves to {1}.", "{0} invoices move to {1}.", invoices, keep.name), pending ? trn(pending, "{0} of them is in the Inbox and will wait there for your review.", "{0} of them are in the Inbox and will wait there for your review.", pending) : ""].filter(Boolean).join(" "),
+    addresses.length ? tr`Emails from ${addresses.join(", ")} will belong to it, too.` : null,
+    ibans.size > 1 ? tr`All ${ibans.size} IBANs stay saved: ${[...ibans].map(printIban).join(", ")}. Remove one that is no longer valid under Edit afterwards.` : null,
+    rules.length ? tr`These tagging rules move: ${rules.join(", ")}.` : null,
+    disabled.length ? tr`These tagging rules test for both vendors and will be turned off: ${disabled.join(", ")}.` : null,
+    completes ? tr("Only one of the vendors has an ERP vendor. It will count for all invoices, so accepted invoices that waited for one can be sent to the ERP.") : null,
+    tr("Both names stay known, so new invoices with either name go to this vendor."),
   ].filter(Boolean);
 }
 
@@ -8784,13 +8776,13 @@ function mergeVendors(vendor) {
   const others = S.vendors.filter((other) => other.id !== vendor.id).sort((a, b) => a.name.localeCompare(b.name));
   const details = (other) => [other.name, other.vat_id || other.postal_address || other.contact_email || other.sender_addresses?.[0] || other.domains?.[0]].filter(Boolean).join(" · ");
   const result = h("div", { "aria-live": "polite" });
-  const confirmed = checkbox("I checked the details. A merge cannot be undone.", false);
+  const confirmed = checkbox(tr("I checked the details. A merge cannot be undone."), false);
   confirmed.hidden = true;
   let review = null, choices = {}, erp = {};
   const options = (name, label, sides, selected, choose) => h("fieldset", { class: "merge-choice" }, h("legend", {}, label),
     sides.map(([side, value, from]) => h("label", { class: "check" },
       h("input", { type: "radio", name, checked: side === selected, onchange: () => choose(side) }),
-      h("div", {}, h("div", { class: "merge-value" }, value || "Empty"), value === from ? null : h("div", { class: "muted small" }, from)))));
+      h("div", {}, h("div", { class: "merge-value" }, value || tr("Empty")), value === from ? null : h("div", { class: "muted small" }, from)))));
   const shown = (field, values) => field === "acceptance" ? ACCEPTANCE_LABELS[values[0]]
     : field === "rhythm" ? new Map(RHYTHMS).get(values[0] || "automatic")
     : field === "price_notice" ? new Map(PRICE_NOTICES).get(values[0] || "on")
@@ -8806,11 +8798,11 @@ function mergeVendors(vendor) {
         return options(`merge-${name}`, MERGE_LABELS[name], [["keep", shown(name, mine), keep.name], ["duplicate", shown(name, other), duplicate.name]],
           choices[name], (side) => { choices[name] = side; });
       }),
-      ...review.erp.map(({ key, erp: plugin, company, keep: mine, duplicate: other }, index) => options(`merge-erp-${index}`, `ERP vendor in ${company} (${plugin})`,
+      ...review.erp.map(({ key, erp: plugin, company, keep: mine, duplicate: other }, index) => options(`merge-erp-${index}`, tr`ERP vendor in ${company} (${plugin})`,
         [["keep", mine, keep.name], ["duplicate", other, duplicate.name]].map(([side, target, from]) =>
           [side, [target.label, target.id !== target.label && target.id, target.detail].filter(Boolean).join(" · "), from]),
         null, (side) => { erp[key] = side; })),
-      review.erp.length ? h("p", { class: "small muted" }, "Invoices that were already sent stay linked to their ERP invoice. If their ERP vendor changes, ERP Sync shows it, and automatic sending updates drafts.") : "",
+      review.erp.length ? h("p", { class: "small muted" }, tr("Invoices that were already sent stay linked to their ERP invoice. If their ERP vendor changes, ERP Sync shows it, and automatic sending updates drafts.")) : "",
       ...sources.filter(Boolean),
       h("ul", { class: "small" }, mergeSummary(review).map((line) => h("li", {}, line))));
   };
@@ -8833,15 +8825,15 @@ function mergeVendors(vendor) {
       if (picker.value === id) result.replaceChildren(h("p", { class: "notice small", role: "alert" }, error.message));
     }
   };
-  const picker = sel("", [["", "Choose a vendor…"], ...others.map((other) => [other.id, details(other)])], { "aria-label": "Duplicate", onchange: load });
-  modal(`Merge into ${vendor.name}`, [
-    h("p", {}, h("b", {}, vendor.name), " stays. The duplicate is removed, and its invoices, tagging rules and email addresses move."),
-    field("Duplicate", picker), result, confirmed,
-  ], [{ label: "Merge vendors", class: "primary", pending: "Merging…", confirm: confirmed.input, onclick: async () => {
-    if (currentOrg !== org) throw new Error("The organization changed. Open the merge again.");
-    if (!review) throw new Error("Choose the duplicate first.");
-    if (review.erp.some(({ key }) => !erp[key])) throw new Error("Choose which ERP vendor to keep.");
-    if (review.differences.some(({ field: name }) => !choices[name])) throw new Error("Choose what happens with email invoices.");
+  const picker = sel("", [["", tr("Choose a vendor…")], ...others.map((other) => [other.id, details(other)])], { "aria-label": tr("Duplicate"), onchange: load });
+  modal(tr`Merge into ${vendor.name}`, [
+    h("p", {}, trParts`${h("b", {}, vendor.name)} stays. The duplicate is removed, and its invoices, tagging rules and email addresses move.`),
+    field(tr("Duplicate"), picker), result, confirmed,
+  ], [{ label: tr("Merge vendors"), class: "primary", pending: tr("Merging…"), confirm: confirmed.input, onclick: async () => {
+    if (currentOrg !== org) throw new Error(tr("The organization changed. Open the merge again."));
+    if (!review) throw new Error(tr("Choose the duplicate first."));
+    if (review.erp.some(({ key }) => !erp[key])) throw new Error(tr("Choose which ERP vendor to keep."));
+    if (review.differences.some(({ field: name }) => !choices[name])) throw new Error(tr("Choose what happens with email invoices."));
     const { version, duplicate } = review;
     let merged;
     // The details that were confirmed must not change while they are sent.
@@ -8855,14 +8847,14 @@ function mergeVendors(vendor) {
     } finally {
       result.inert = picker.disabled = confirmed.input.disabled = false;
     }
-    toast(`${duplicate.name} was merged into ${merged.vendor.name}${disabledRulesNote(merged)}`);
+    toast(tr`${duplicate.name} was merged into ${merged.vendor.name}${disabledRulesNote(merged)}`);
     await reload("vendors", "docs", "rules", "state");
     render();
   } }], false, undefined, { nativeDialog: true });
 }
 
 function vendorsPage() {
-  const search = inp("", { placeholder: "Search vendors", style: "width:300px" });
+  const search = inp("", { placeholder: tr("Search vendors"), style: "width:300px" });
   const table = h("div");
   const draw = () => {
     const q = search.value.toLowerCase();
@@ -8874,43 +8866,42 @@ function vendorsPage() {
       docsByVendor.get(doc.vendor_id).push(doc);
     }
     const groups = new Map([
-      ["Integration Vendors", []],
-      ["Email Vendors", []],
-      ["Email and Integration Vendors", []],
-      ["Other Vendors", []],
+      ["integration", [tr("Integration Vendors"), []]],
+      ["email", [tr("Email Vendors"), []]],
+      [tr("email integration"), [tr("Email and Integration Vendors"), []]],
+      ["", [tr("Other Vendors"), []]],
     ]);
     for (const vendor of vs) {
       const docs = docsByVendor.get(vendor.id) || [];
       const email = docs.some((doc) => doc.provider === "email") || vendor.domains?.length || vendor.sender_addresses?.length;
       const integration = docs.some((doc) => doc.provider !== "email" && doc.integration_id);
       const channels = [];
-      if (email) channels.push("Email");
-      if (integration) channels.push("Integration");
-      const group = channels.length ? `${channels.join(" and ")} Vendors` : "Other Vendors";
-      groups.get(group).push({ vendor, count: docs.length, channels });
+      if (email) channels.push("email");
+      if (integration) channels.push("integration");
+      groups.get(channels.join(" "))[1].push({ vendor, count: docs.length, channels });
     }
-    const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Vendor"), h("th", {}, "Channel"), h("th", {}, "Acceptance"), h("th", { style: "text-align:right" }, "Invoices"), h("th", { style: "text-align:right" }, "Actions"))));
+    const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, tr("Vendor")), h("th", {}, tr("Channel")), h("th", {}, tr("Acceptance")), h("th", { style: "text-align:right" }, tr("Invoices")), h("th", { style: "text-align:right" }, tr("Actions")))));
     const tb = h("tbody");
-    for (const [title, list] of groups) {
+    for (const [title, list] of groups.values()) {
       if (!list.length) continue;
       tb.append(h("tr", {}, h("td", { colspan: 5, class: "small muted", style: "text-transform:uppercase;letter-spacing:.04em;font-weight:600" }, title)));
       for (const { vendor: v, count, channels } of list) {
-        const acc = channels.includes("Email") ? sel(v.acceptance, [["manual_review", "Manual review"], ["auto_accepted", "Auto accepted"], ["ignored", "Ignored"]], { disabled: !can("editor"), onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast("Vendor updated"); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
+        const acc = channels.includes("email") ? sel(v.acceptance, [["manual_review", tr("Manual review")], ["auto_accepted", tr("Auto accepted")], ["ignored", tr("Ignored")]], { disabled: !can("editor"), onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast(tr("Vendor updated")); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
         tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), h("div", { class: "small muted" }, [...(v.sender_addresses || []), ...(v.domains || [])].join(", ")), registerSummary(v)))),
-          h("td", {}, channels.length ? h("div", { class: "row" }, channels.map((channel) => h("span", { class: "pill" }, channel))) : h("span", { class: "muted" }, "—")), h("td", {}, acc), h("td", { class: "num" }, count),
+          h("td", {}, channels.length ? h("div", { class: "row" }, channels.map((channel) => h("span", { class: "pill" }, channel === "email" ? tr("Email") : tr("Integration")))) : h("span", { class: "muted" }, "—")), h("td", {}, acc), h("td", { class: "num" }, count),
           h("td", {}, h("div", { class: "row", style: "justify-content:flex-end;flex-wrap:nowrap" },
-            h("button", { class: "btn sm", onclick: () => goToInvoices({ vendor: v.id, integration: "" }) }, "Open ↗"),
-            only("editor", h("button", { class: "btn sm ghost", onclick: () => vendorForm({ vendor: v }) }, "Edit")),
-            S.vendors.length > 1 && can("editor") ? h("button", { class: "btn sm ghost", "aria-label": `Merge a duplicate into ${v.name}`, onclick: () => mergeVendors(v) }, "Merge") : null,
-            only("editor", h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Delete vendor", `Delete ${v.name}? Its invoices stay.`, "Delete", async () => { const r = await api("DELETE", `/api/vendors/${v.id}`); toast(`${v.name} has been deleted${disabledRulesNote(r)}`); await reload("vendors", "docs", "rules"); render(); }) }, "Delete"))))));
+            h("button", { class: "btn sm", onclick: () => goToInvoices({ vendor: v.id, integration: "" }) }, tr("Open ↗")),
+            only("editor", h("button", { class: "btn sm ghost", onclick: () => vendorForm({ vendor: v }) }, tr("Edit"))),
+            S.vendors.length > 1 && can("editor") ? h("button", { class: "btn sm ghost", "aria-label": tr`Merge a duplicate into ${v.name}`, onclick: () => mergeVendors(v) }, tr("Merge")) : null,
+            only("editor", h("button", { class: "btn sm ghost danger", onclick: () => confirmBox(tr("Delete vendor"), tr`Delete ${v.name}? Its invoices stay.`, tr("Delete"), async () => { const r = await api("DELETE", `/api/vendors/${v.id}`); toast(tr`${v.name} has been deleted${disabledRulesNote(r)}`); await reload("vendors", "docs", "rules"); render(); }) }, tr("Delete")))))));
       }
     }
     tbl.append(tb);
-    table.replaceChildren(vs.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, tbl) : h("div", { class: "card empty" }, h("h3", {}, q ? "No vendors found" : "No vendors yet")));
+    table.replaceChildren(vs.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, tbl) : h("div", { class: "card empty" }, h("h3", {}, q ? tr("No vendors found") : tr("No vendors yet"))));
   };
   search.addEventListener("input", draw); draw();
   return h("main", { class: "main" },
-    pageHead("Vendors", null, only("editor", h("button", { class: "btn primary", onclick: () => vendorForm() }, "Add vendor"))),
+    pageHead(tr("Vendors"), null, only("editor", h("button", { class: "btn primary", onclick: () => vendorForm() }, tr("Add vendor")))),
     h("div", { class: "page-body" }, h("div", { class: "row vendor-toolbar" }, search), table));
 }
 
@@ -8921,41 +8912,41 @@ function exporterDefinitions() {
 
 function exportSettings() {
   const wrap = h("div", { class: "content", style: "max-width:900px" });
-  wrap.append(h("h2", { style: "margin:0 0 4px" }, "One-time export"), h("div", { class: "muted", style: "margin-bottom:12px" }, "Download invoices as a ZIP and choose how files are named and organized."),
+  wrap.append(h("h2", { style: "margin:0 0 4px" }, tr("One-time export")), h("div", { class: "muted", style: "margin-bottom:12px" }, tr("Download invoices as a ZIP and choose how files are named and organized.")),
     h("div", { class: "row" },
-      h("button", { class: "btn primary", onclick: oneTimeExport }, icon("upload"), "Export"),
-      h("button", { class: "btn", onclick: patternDialog }, icon("gear"), "Configure pattern")),
+      h("button", { class: "btn primary", onclick: oneTimeExport }, icon("upload"), tr("Export")),
+      h("button", { class: "btn", onclick: patternDialog }, icon("gear"), tr("Configure pattern"))),
     h("hr", { style: "border:0;border-top:1px dashed var(--border);margin:26px 0" }),
-    h("h2", { style: "margin:0 0 4px" }, "Automatic export"), h("div", { class: "muted", style: "margin-bottom:12px" }, "Automatically export documents to a folder or accounting software."));
+    h("h2", { style: "margin:0 0 4px" }, tr("Automatic export")), h("div", { class: "muted", style: "margin-bottom:12px" }, tr("Automatically export documents to a folder or accounting software.")));
   const box = h("div", { style: "display:grid;gap:10px" });
   const definitions = exporterDefinitions();
   const ids = new Set([...definitions.keys(), ...S.destinations.map((d) => d.exporter_id)]);
   if (!ids.size) {
-    box.append(h("div", { class: "rows" }, rowItem("Add an exporter", "Install a plugin to set up automatic delivery.",
-      h("a", { class: "btn primary", href: "#/settings/plugins/exporter" }, "Browse exporter plugins"))));
+    box.append(h("div", { class: "rows" }, rowItem(tr("Add an exporter"), tr("Install a plugin to set up automatic delivery."),
+      h("a", { class: "btn primary", href: "#/settings/plugins/exporter" }, tr("Browse exporter plugins")))));
   }
   for (const id of ids) {
     const definition = definitions.get(id);
     const title = definition?.name || id;
     const mine = S.destinations.filter((d) => d.exporter_id === id);
     box.append(h("div", { class: "rows" },
-      h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition ? definition.description : "This exporter is not installed. New invoices wait until you install it.")),
-        definition ? h("button", { class: "btn", onclick: () => newDestination(definition) }, icon("plus"), "Add destination")
-          : h("a", { class: "btn", href: pluginSearchPath("exporter", id) }, "Find exporter")),
+      h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition ? definition.description : tr("This exporter is not installed. New invoices wait until you install it."))),
+        definition ? h("button", { class: "btn", onclick: () => newDestination(definition) }, icon("plus"), tr("Add destination"))
+          : h("a", { class: "btn", href: pluginSearchPath("exporter", id) }, tr("Find exporter"))),
       mine.map((d) => {
         const sent = S.docs.filter((x) => x.exports?.[d.id]?.status === "completed").length;
         const failedIds = S.docs.filter((x) => !x.deleted_at && x.exports?.[d.id]?.status === "failed").map((x) => x.id);
-        const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: "On", "aria-label": `Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await refreshDestinations(); } });
+        const tog = h("input", { type: "checkbox", role: "switch", checked: d.enabled, title: tr("On"), "aria-label": tr`Enable ${d.name || title}`, onchange: async (e) => { await api("PATCH", `/api/destinations/${d.id}`, { enabled: e.target.checked }); await refreshDestinations(); } });
         return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
-          h("div", { class: "t" }, h("div", {}, d.name || title, d.booking ? h("span", { class: "pill", style: "margin-left:6px" }, "by booking month") : d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, "only when asked") : null),
-            h("div", { class: "d" }, d.booking ? d.booking.schedule && !d.booking.schedule.paused ? "Automatic monthly packages" : "Monthly packages" : `${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, ` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
+          h("div", { class: "t" }, h("div", {}, d.name || title, d.booking ? h("span", { class: "pill", style: "margin-left:6px" }, tr("by booking month")) : d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, tr("only when asked")) : null),
+            h("div", { class: "d" }, d.booking ? d.booking.schedule && !d.booking.schedule.paused ? tr("Automatic monthly packages") : tr("Monthly packages") : tr`${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, tr` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
             d.exporter_error ? h("div", { class: "plugin-incompatible" }, d.exporter_error) : null),
-          h("label", { class: "row small" }, tog, "On"),
-          definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, "Test") : null,
-          definition && d.booking && d.enabled ? h("button", { class: "btn sm", onclick: () => bookingDialog(d) }, "Export month") : null,
-          definition && failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, "Retry failed") : null,
-          definition ? h("button", { class: "btn sm", onclick: () => editDestination(d) }, "Settings") : null,
-          h("button", { class: "btn sm ghost danger", onclick: () => confirmBox("Remove destination", "Remove this destination?", "Remove", async () => { await api("DELETE", `/api/destinations/${d.id}`); await reload("destinations", "state"); render(); }) }, "Remove"));
+          h("label", { class: "row small" }, tog, tr("On")),
+          definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, tr("Test")) : null,
+          definition && d.booking && d.enabled ? h("button", { class: "btn sm", onclick: () => bookingDialog(d) }, tr("Export month")) : null,
+          definition && failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, tr("Retry failed")) : null,
+          definition ? h("button", { class: "btn sm", onclick: () => editDestination(d) }, tr("Settings")) : null,
+          h("button", { class: "btn sm ghost danger", onclick: () => confirmBox(tr("Remove destination"), tr("Remove this destination?"), tr("Remove"), async () => { await api("DELETE", `/api/destinations/${d.id}`); await reload("destinations", "state"); render(); }) }, tr("Remove")));
       })));
   }
   wrap.append(box);
@@ -8968,10 +8959,10 @@ async function downloadInvoices(ids) {
 function oneTimeExport() {
   const docs = S.docs.filter((d) => !d.deleted_at && d.status === "accepted");
   const periods = [...new Set(docs.map(periodKey))].filter(Boolean).sort().reverse();
-  const p = sel("all", [["all", "All invoices"], ...periods.map((x) => [x, periodLabel(x)])]);
-  modal("One-time export", [field("Invoices", p, "Files are named with the export pattern.")], [{ label: "Download ZIP", class: "primary", onclick: async () => {
+  const p = sel("all", [["all", tr("All invoices")], ...periods.map((x) => [x, periodLabel(x)])]);
+  modal(tr("One-time export"), [field(tr("Invoices"), p, tr("Files are named with the export pattern."))], [{ label: tr("Download ZIP"), class: "primary", onclick: async () => {
     const ids = docs.filter((d) => p.value === "all" || periodKey(d) === p.value).map((d) => d.id);
-    if (!ids.length) throw new Error("No invoices found for selected period.");
+    if (!ids.length) throw new Error(tr("No invoices found for selected period."));
     await downloadInvoices(ids);
   } }]);
 }
@@ -8981,7 +8972,7 @@ const exactMoney = (m) => m ? `${m.amount} ${m.currency}` : "–";
 function bookingDialog(d, chosen) {
   const org = currentOrg;
   const now = new Date(), last = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-  const month = h("input", { type: "month", value: chosen || `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`, placeholder: "YYYY-MM", "aria-label": "Booking month" });
+  const month = h("input", { type: "month", value: chosen || `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}`, placeholder: tr("YYYY-MM"), "aria-label": tr("Booking month") });
   const box = h("div", { "aria-live": "polite" });
   const past = h("div");
   const history = async (reply) => {
@@ -8998,7 +8989,7 @@ function bookingDialog(d, chosen) {
   let request = 0;
   const load = async () => {
     const current = ++request;
-    box.replaceChildren(h("p", { class: "muted" }, "Loading…"));
+    box.replaceChildren(h("p", { class: "muted" }, tr("Loading…")));
     try {
       const report = await api("POST", "/api/booking-exports/preview", { destination_id: d.id, month: month.value });
       if (current === request) show(report);
@@ -9006,7 +8997,7 @@ function bookingDialog(d, chosen) {
   };
   const show = (report, note) => box.replaceChildren(...bookingReport(report, note, deliver).filter(Boolean));
   const deliver = async (report, output, repeat) => {
-    if (org !== currentOrg) throw new Error("The organization changed. Open the export again.");
+    if (org !== currentOrg) throw new Error(tr("The organization changed. Open the export again."));
     const buttons = [...box.querySelectorAll("button")];
     buttons.forEach((button) => { button.disabled = true; });
     try {
@@ -9017,26 +9008,26 @@ function bookingDialog(d, chosen) {
       if (!response.ok) {
         const reply = await response.json().catch(() => ({}));
         if (reply.preview) { show(reply.preview, reply.error); return; }
-        throw new Error(reply.error || "The export failed");
+        throw new Error(reply.error || tr("The export failed"));
       }
       if (output === "zip") {
         const url = URL.createObjectURL(await response.blob());
         h("a", { href: url, download: `${report.month}.zip` }).click();
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      } else toast(`${report.month} was saved to the folder`);
+      } else toast(tr`${report.month} was saved to the folder`);
       await Promise.all([load(), history()]);
     } catch (error) { fail(error); }
     finally { buttons.forEach((button) => { button.disabled = false; }); }
   };
   month.addEventListener("change", load);
-  modal(`Export month · ${d.name || "Folder"}`, [field("Booking month", month), box, past], [], true);
+  modal(tr`Export month · ${d.name || tr("Folder")}`, [field(tr("Booking month"), month), box, past], [], true);
   load();
   history();
 }
 
 const BOOKING_JOB = {
-  waiting: ["Waiting for data", "warn"], running: ["Running", "warn"], failed: ["Failed", "warn"],
-  needs_review: ["Needs your review", "warn"], complete: ["Exported", "on"], empty: ["Nothing was paid", "on"],
+  waiting: [tr("Waiting for data"), "warn"], running: [tr("Running"), "warn"], failed: [tr("Failed"), "warn"],
+  needs_review: [tr("Needs your review"), "warn"], complete: [tr("Exported"), "on"], empty: [tr("Nothing was paid"), "on"],
 };
 
 // What was exported, what still waits, and what a person has to decide.
@@ -9044,64 +9035,65 @@ function bookingHistory(data, actions) {
   const { schedule, next, months } = data;
   if (!schedule && !months.length) return [];
   return [
-    h("h3", {}, "History"),
-    next ? h("p", { class: "small muted" }, `${next.month} is exported automatically on ${fmtDate(next.date)}.`) : null,
-    schedule?.paused ? h("p", { class: "notice" }, "The automatic export is paused, because this installation was restored from a backup. Turn it on again in the settings of the destination.") : null,
+    h("h3", {}, tr("History")),
+    next ? h("p", { class: "small muted" }, tr`${next.month} is exported automatically on ${fmtDate(next.date)}.`) : null,
+    schedule?.paused ? h("p", { class: "notice" }, tr("The automatic export is paused, because this installation was restored from a backup. Turn it on again in the settings of the destination.")) : null,
     months.length ? h("div", { class: "rows" }, months.map(({ month, job, changed, revisions }) => {
       const latest = revisions[0];
       const waits = job && !["complete", "empty"].includes(job.status);
-      const [label, color] = changed ? ["Changed since the export", "warn"]
+      const [label, color] = changed ? [tr("Changed since the export"), "warn"]
         : job && (waits || !latest) ? BOOKING_JOB[job.status]
-        : latest?.complete ? latest.incomplete.length ? ["Exported, incomplete", "warn"] : ["Exported", "on"] : ["Not finished", "warn"];
+        : latest?.complete ? latest.incomplete.length ? [tr("Exported, incomplete"), "warn"] : [tr("Exported"), "on"] : [tr("Not finished"), "warn"];
       const problems = waits ? job.problems : latest?.incomplete || [];
       return h("div", { class: "rowi" }, h("div", { class: "t" },
         h("div", {}, h("b", {}, month), " ", h("span", { class: `pill ${color}` }, label)),
         problems.map((text) => h("div", { class: "small" }, text)),
-        waits && job.next_attempt ? h("div", { class: "d" }, `Next check ${fmtTime(job.next_attempt)}`) : null,
-        revisions.map((run) => h("div", { class: "d" }, `Revision ${run.revision} · ${fmtTime(run.created_at)} · ${run.invoices} ${run.invoices === 1 ? "invoice" : "invoices"} · ${run.folder ? "saved to the folder" : run.unknown_channel ? "folder or ZIP not recorded" : run.complete ? "downloaded as ZIP" : "not finished"} · run ${run.id}`))),
-      waits ? h("button", { class: "btn sm", onclick: () => actions.retry(month) }, "Try again now") : null,
-      h("button", { class: "btn sm", onclick: () => actions.open(month) }, "Open"));
+        waits && job.next_attempt ? h("div", { class: "d" }, tr`Next check ${fmtTime(job.next_attempt)}`) : null,
+        revisions.map((run) => h("div", { class: "d" }, trn(run.invoices, "Revision {0} · {1} · {2} invoice · {3} · run {4}", "Revision {0} · {1} · {2} invoices · {3} · run {4}", run.revision, fmtTime(run.created_at), run.invoices, run.folder ? tr("saved to the folder") : run.unknown_channel ? tr("folder or ZIP not recorded") : run.complete ? tr("downloaded as ZIP") : tr("not finished"), run.id)))),
+      waits ? h("button", { class: "btn sm", onclick: () => actions.retry(month) }, tr("Try again now")) : null,
+      h("button", { class: "btn sm", onclick: () => actions.open(month) }, tr("Open")));
     })) : null,
   ];
 }
 
 function bookingReport(report, note, deliver) {
-  const who = (x) => [h("b", {}, x.vendor || "Unknown Vendor"), " ", x.invoice_number || fmtDate(x.invoice_date), x.kind === "credit_note" ? h("span", { class: "pill", style: "margin-left:6px" }, "Credit note") : null];
+  const who = (x) => [h("b", {}, x.vendor || tr("Unknown Vendor")), " ", x.invoice_number || fmtDate(x.invoice_date), x.kind === "credit_note" ? h("span", { class: "pill", style: "margin-left:6px" }, tr("Credit note")) : null];
   const reasons = (title, rows, open) => rows.length ? h("details", { open }, h("summary", {}, `${title} (${rows.length})`),
-    h("ul", {}, rows.map((x) => h("li", {}, who(x), h("span", { class: "muted" }, " · " + x.reason))))) : null;
+    h("ul", {}, rows.map((x) => h("li", {}, who(x), h("span", { class: "muted" }, ` · ${x.reason}`))))) : null;
   const attention = report.blocked;
-  const changes = { added: "new", changed: "changed" };
+  const changes = { added: tr("new"), changed: tr("changed") };
   const previous = report.previous;
   const correction = report.change === "correction";
   const button = (label, output, repeat, main) => h("button", { class: "btn" + (main ? " primary" : ""), onclick: () => deliver(report, output, repeat) }, label);
-  const partial = report.incomplete.length ? " incomplete month" : "";
-  const verb = correction ? "Export correction" : report.change === "none" ? "Repeat" : `Export${partial}`;
+  const [toFolder, asZip] = correction ? [tr("Export correction to folder"), tr("Export correction as ZIP")]
+    : report.change === "none" ? [tr("Repeat to folder"), tr("Repeat as ZIP")]
+    : report.incomplete.length ? [tr("Export incomplete month to folder"), tr("Export incomplete month as ZIP")] : [tr("Export to folder"), tr("Export as ZIP")];
   return [
     note ? h("p", { class: "notice", role: "alert" }, note) : null,
-    previous ? h("p", { class: "small muted" }, `Revision ${previous.revision} from ${fmtTime(previous.created_at)}${previous.complete ? "" : " was not finished"}. `,
-      correction ? "Something changed since. A correction adds new files with a new manifest. The earlier files stay." : report.change === "none" ? "Nothing changed since." : "") : null,
-    report.incomplete.length ? h("div", { class: "notice" }, h("b", {}, "This month is incomplete. "), "If you export it now, the manifest and the report say so.", h("ul", {}, report.incomplete.map((text) => h("li", {}, text)))) : null,
-    h("p", {}, `${report.items.length} ${report.items.length === 1 ? "invoice" : "invoices"} selected`, report.totals.map((t) => h("span", { class: "pill", style: "margin-left:6px" }, `${t.tag}: ${t.amount} ${t.currency}`))),
+    previous ? h("p", { class: "small muted" }, previous.complete ? tr`Revision ${previous.revision} from ${fmtTime(previous.created_at)}.` : tr`Revision ${previous.revision} from ${fmtTime(previous.created_at)} was not finished.`, " ",
+      correction ? tr("Something changed since. A correction adds new files with a new manifest. The earlier files stay.") : report.change === "none" ? tr("Nothing changed since.") : "") : null,
+    report.incomplete.length ? h("div", { class: "notice" }, h("b", {}, tr("This month is incomplete.")), " ", tr("If you export it now, the manifest and the report say so."), h("ul", {}, report.incomplete.map((text) => h("li", {}, text)))) : null,
+    h("p", {}, trn(report.items.length, "{0} invoice selected", "{0} invoices selected", report.items.length), report.totals.map((t) => h("span", { class: "pill", style: "margin-left:6px" }, `${t.tag}: ${t.amount} ${t.currency}`))),
     report.items.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", {}, "Booked"), h("th", {}, "Invoice"), h("th", { style: "text-align:right" }, "Paid this month"), h("th", { style: "text-align:right" }, "Invoice total"), h("th", {}, "File"))),
+      h("thead", {}, h("tr", {}, h("th", {}, tr("Booked")), h("th", {}, tr("Invoice")), h("th", { style: "text-align:right" }, tr("Paid this month")), h("th", { style: "text-align:right" }, tr("Invoice total")), h("th", {}, tr("File")))),
       h("tbody", {}, report.items.map((x) => h("tr", {}, h("td", {}, [...new Set(x.payments.map((p) => p.booking_date))].map(fmtDate).join(", ")),
         h("td", {}, who(x), correction && changes[x.change] ? h("span", { class: "pill", style: "margin-left:6px" }, changes[x.change]) : null,
-          x.other_months.length ? h("div", { class: "small muted" }, `Also paid in ${x.other_months.join(", ")}`) : null,
-          x.missing_groups.length ? h("div", { class: "small muted" }, `Missing recommended tag: ${x.missing_groups.join(", ")}`) : null,
+          x.other_months.length ? h("div", { class: "small muted" }, tr`Also paid in ${x.other_months.join(", ")}`) : null,
+          x.missing_groups.length ? h("div", { class: "small muted" }, tr`Missing recommended tag: ${x.missing_groups.join(", ")}`) : null,
           x.notes.map((text) => h("div", { class: "small", style: "color:var(--red)" }, text))),
         h("td", { class: "num" }, exactMoney(x.paid)), h("td", { class: "num" }, exactMoney(x.total)), h("td", { class: "small mono", style: "overflow-wrap:anywhere" }, x.path)))))) : null,
-    reasons("Blocked: not in the package until you fix them", report.blocked, true),
-    reasons("Skipped", report.skipped, false),
-    reasons("Left out by tag, and not mentioned in the package", report.left_out, true),
-    correction && report.obsolete.length ? h("details", {}, h("summary", {}, `Earlier files that no longer count (${report.obsolete.length})`), h("ul", {}, report.obsolete.map((x) => h("li", { class: "small mono" }, x.path, x.withheld ? h("span", { class: "muted" }, " · not named in the package") : null)))) : null,
-    report.unknown_invoices ? h("p", { class: "small muted" }, `The ERP has ${report.unknown_invoices} more paid ${report.unknown_invoices === 1 ? "invoice or refunded credit note" : "invoices or refunded credit notes"} in this month that BillCraft does not have.`) : null,
+    reasons(tr("Blocked: not in the package until you fix them"), report.blocked, true),
+    reasons(tr("Skipped"), report.skipped, false),
+    reasons(tr("Left out by tag, and not mentioned in the package"), report.left_out, true),
+    correction && report.obsolete.length ? h("details", {}, h("summary", {}, tr`Earlier files that no longer count (${report.obsolete.length})`), h("ul", {}, report.obsolete.map((x) => h("li", { class: "small mono" }, x.path, x.withheld ? h("span", { class: "muted" }, tr(" · not named in the package")) : null)))) : null,
+    report.unknown_invoices ? h("p", { class: "small muted" }, trn(report.unknown_invoices, "The ERP has {0} more paid invoice or refunded credit note in this month that BillCraft does not have.", "The ERP has {0} more paid invoices or refunded credit notes in this month that BillCraft does not have.", report.unknown_invoices)) : null,
     h("div", { class: "row", style: "margin-top:12px" },
-      report.exportable ? [button(`${verb} to folder`, "folder", null, true), button(`${verb} as ZIP`, "zip", null)] : h("span", { class: "muted" }, "There is nothing to export for this month."),
-      correction ? button(`Repeat revision ${previous.revision} as ZIP`, "zip", previous.id) : null,
+      report.exportable ? [button(toFolder, "folder", null, true), button(asZip, "zip", null)] : h("span", { class: "muted" }, tr("There is nothing to export for this month.")),
+      correction ? button(tr`Repeat revision ${previous.revision} as ZIP`, "zip", previous.id) : null,
       attention.length ? h("button", { class: "btn", onclick: () => {
         document.querySelectorAll(".modal-back").forEach((m) => m.remove());
         showExportScope(attention.map((x) => ({ id: x.document, group_ids: x.groups.map((g) => g.id), groups: x.groups.map((g) => g.name) })));
-      } }, "Open blocked invoices") : null),
+      } }, tr("Open blocked invoices")) : null),
   ];
 }
 // Organization and custom folder patterns use the same group picker and server preview.
@@ -9115,28 +9107,28 @@ function patternEditor(sub, file, byBooking = () => false) {
       const result = await api("POST", "/api/export/preview", { sub_path_pattern: sub.value, file_pattern: file.value, booking: byBooking() });
       if (current !== revision) return;
       preview.textContent = result.path;
-      sample.textContent = result.sample_invoice ? "Preview uses an existing invoice and its effective tags." : "Example invoice. Unassigned groups use the Unassigned folder.";
+      sample.textContent = result.sample_invoice ? tr("Preview uses an existing invoice and its effective tags.") : tr("Example invoice. Unassigned groups use the Unassigned folder.");
     } catch (e) { if (current === revision) { preview.textContent = e.message; sample.textContent = ""; } }
   };
   sub.addEventListener("input", update); file.addEventListener("input", update); update();
-  const group = sel("", [["", "Choose a tag group…"], ...S.tags.groups.map((g) => [g.id, g.name])], { "aria-label": "Tag group for folder" });
+  const group = sel("", [["", tr("Choose a tag group…")], ...S.tags.groups.map((g) => [g.id, g.name])], { "aria-label": tr("Tag group for folder") });
   group.addEventListener("change", () => {
     if (!group.value) return;
     sub.value = (sub.value ? sub.value.replace(/\/$/, "") + "/" : "") + `{{groups.${group.value}}}`;
     group.value = ""; update(); sub.focus();
   });
-  return [h("div", { class: "grid2" }, field("Folder pattern", sub), field("File name pattern", file)),
-    S.tags.groups.length ? field("Add a group folder", group, "Uses the invoice's effective tag. Missing permitted assignments use Unassigned. Existing exported files stay in place.") : h("p", { class: "muted small" }, "Create tag groups in Settings → Tags to file invoices by classification."),
-    h("div", { class: "small muted", style: "margin-bottom:10px" }, "Available variables: {{vendor}}, {{invoiceId}}, {{documentId}}, {{year}}, {{month}}, {{day}}, {{quarter}}, {{amount}}, {{currency}}, {{type}}. Only by bank booking month: {{bookingDate}}, {{bookingPeriod}}, {{bookingYear}}, {{bookingMonth}}, {{bookingDay}}, {{paidAmount}}"),
-    field("Example", preview), sample];
+  return [h("div", { class: "grid2" }, field(tr("Folder pattern"), sub), field(tr("File name pattern"), file)),
+    S.tags.groups.length ? field(tr("Add a group folder"), group, tr("Uses the invoice's effective tag. Missing permitted assignments use Unassigned. Existing exported files stay in place.")) : h("p", { class: "muted small" }, tr("Create tag groups in Settings → Tags to file invoices by classification.")),
+    h("div", { class: "small muted", style: "margin-bottom:10px" }, tr("Available variables: {{vendor}}, {{invoiceId}}, {{documentId}}, {{year}}, {{month}}, {{day}}, {{quarter}}, {{amount}}, {{currency}}, {{type}}. Only by bank booking month: {{bookingDate}}, {{bookingPeriod}}, {{bookingYear}}, {{bookingMonth}}, {{bookingDay}}, {{paidAmount}}")),
+    field(tr("Example"), preview), sample];
 }
 
 function patternDialog() {
   const org = S.orgs.find((o) => o.id === currentOrg) || { export_pattern: {} };
   const p = org.export_pattern || {};
   const sub = inp(p.sub_path_pattern, { placeholder: "{{vendor}}" }), file = inp(p.file_pattern, { placeholder: "{{invoiceId}}" });
-  modal("Export pattern", patternEditor(sub, file),
-    [{ label: "Save Export Pattern", class: "primary", onclick: async () => { await api("PATCH", `/api/orgs/${org.id}`, { export_pattern: { sub_path_pattern: sub.value, file_pattern: file.value } }); toast("Export pattern saved"); await reload("orgs"); } }]);
+  modal(tr("Export pattern"), patternEditor(sub, file),
+    [{ label: tr("Save Export Pattern"), class: "primary", onclick: async () => { await api("PATCH", `/api/orgs/${org.id}`, { export_pattern: { sub_path_pattern: sub.value, file_pattern: file.value } }); toast(tr("Export pattern saved")); await reload("orgs"); } }]);
 }
 function editDestination(d, isNew) {
   const name = inp(d.name);
@@ -9153,13 +9145,13 @@ function editDestination(d, isNew) {
     }
     if (type === "headers") {
       const ta = h("textarea", { style: "min-height:60px", class: "mono", "aria-label": label });
-      const clear = Object.keys(v || {}).length ? checkbox("Clear saved headers", false) : null;
+      const clear = Object.keys(v || {}).length ? checkbox(tr("Clear saved headers"), false) : null;
       inputs[k] = () => {
         if (clear?.input.checked) return {};
         if (!ta.value.trim()) return undefined;
         return Object.fromEntries(ta.value.split("\n").filter((line) => line.trim()).map((line) => {
           const colon = line.indexOf(":");
-          if (colon < 1) throw new Error("Enter each header as Name: Value.");
+          if (colon < 1) throw new Error(tr("Enter each header as Name: Value."));
           return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()];
         }));
       };
@@ -9167,8 +9159,8 @@ function editDestination(d, isNew) {
     }
     const saved = (type === "password" && !!v) || v === "********";
     const el = h("input", { type: type === "password" || type === "number" ? type : "text",
-      value: saved ? "" : v ?? "", placeholder: saved ? "Saved" : undefined, autocomplete: "off", "aria-label": label });
-    const clear = type === "password" && saved ? checkbox(`Clear saved ${label.toLowerCase()}`, false) : null;
+      value: saved ? "" : v ?? "", placeholder: saved ? tr("Saved") : undefined, autocomplete: "off", "aria-label": label });
+    const clear = type === "password" && saved ? checkbox(tr`Clear saved ${midSentence(label)}`, false) : null;
     inputs[k] = () => type === "number" && !(saved && !el.value) ? (el.value === "" ? null : Number(el.value))
       : clear?.input.checked ? "" : saved && !el.value ? undefined : el.value;
     const input = field(label, type === "password" ? secretField(el) : el, hint);
@@ -9177,30 +9169,30 @@ function editDestination(d, isNew) {
   let patternEls = [], bookingEls = [], booking = () => undefined;
   const invoiceOnly = h("div", {});
   if (fields.some((f) => f.type === "folder_pattern")) {
-    const mode = sel(d.fields?.patternMode || "inherit", [["inherit", "Same as organization default"], ["custom", "Custom pattern"]]);
+    const mode = sel(d.fields?.patternMode || "inherit", [["inherit", tr("Same as organization default")], ["custom", tr("Custom pattern")]]);
     const sp = inp(d.fields?.subPathPattern || "", { placeholder: "{{year}}/{{month}}" }), fp = inp(d.fields?.filePattern || "", { placeholder: "{{vendor}}-{{invoiceId}}" });
     inputs.patternMode = () => mode.value; inputs.subPathPattern = () => sp.value; inputs.filePattern = () => fp.value;
-    const basis = sel(d.booking ? "booking" : "invoice", [["invoice", "Invoice date"], ["booking", "Bank booking month"]]);
+    const basis = sel(d.booking ? "booking" : "invoice", [["invoice", tr("Invoice date")], ["booking", tr("Bank booking month")]]);
     const byBooking = () => basis.value === "booking";
-    const group = sel(d.booking?.group || "", [["", "Choose a tag group…"], ...S.tags.groups.map((g) => [g.id, g.name])]);
+    const group = sel(d.booking?.group || "", [["", tr("Choose a tag group…")], ...S.tags.groups.map((g) => [g.id, g.name])]);
     // Tags that stay out of the ERP are private, so a new export leaves them out until a person decides.
     const left = S.tags.tags.map((t) => { const c = checkbox(t.name, d.booking ? (d.booking.excluded_tags || []).includes(t.id) : !!t.exclude_from_erp); c.key = t.id; return c; });
     const plan = d.booking?.schedule;
-    const automatic = checkbox("Export every month automatically", !!plan && !plan.paused, "Starts with the current month. BillCraft writes to the folder only if the month is complete, and never sends a correction by itself.", true);
+    const automatic = checkbox(tr("Export every month automatically"), !!plan && !plan.paused, tr("Starts with the current month. BillCraft writes to the folder only if the month is complete, and never sends a correction by itself."), true);
     const day = inp(String(plan?.day ?? 5), { type: "number", min: 1, max: 28 }), grace = inp(String(plan?.grace_days ?? 10), { type: "number", min: 0, max: 60 });
-    const timing = h("div", { class: "grid2" }, field("Day of the next month", day, "From 1 to 28."), field("Days to wait for missing data", grace, "After that, the month needs your review."));
+    const timing = h("div", { class: "grid2" }, field(tr("Day of the next month"), day, tr("From 1 to 28.")), field(tr("Days to wait for missing data"), grace, tr("After that, the month needs your review.")));
     const drawTiming = () => { timing.hidden = !automatic.input.checked; };
     automatic.input.addEventListener("change", drawTiming);
     drawTiming();
     const settings = h("div", {},
-      h("p", { class: "small muted" }, "You export whole months with Export month. Each month folder has the invoices that the bank paid in it, a manifest and a report. The dates come from the ERP bank data."),
-      field("Folders and totals by", group, "Every invoice needs exactly one tag of this group."),
-      left.length ? field("Leave out invoices tagged", h("div", { class: "grid2" }, left), "For example private invoices in the package for your tax adviser. The manifest and the report do not mention them.") : null,
+      h("p", { class: "small muted" }, tr("You export whole months with Export month. Each month folder has the invoices that the bank paid in it, a manifest and a report. The dates come from the ERP bank data.")),
+      field(tr("Folders and totals by"), group, tr("Every invoice needs exactly one tag of this group.")),
+      left.length ? field(tr("Leave out invoices tagged"), h("div", { class: "grid2" }, left), tr("For example private invoices in the package for your tax adviser. The manifest and the report do not mention them.")) : null,
       automatic, timing);
     const custom = h("div", {}, patternEditor(sp, fp, byBooking));
     const draw = () => {
       settings.hidden = !byBooking(); invoiceOnly.hidden = byBooking();
-      mode.options[0].textContent = byBooking() ? "Tag, then booking date, vendor and paid amount" : "Same as organization default";
+      mode.options[0].textContent = byBooking() ? tr("Tag, then booking date, vendor and paid amount") : tr("Same as organization default");
       sp.placeholder = byBooking() ? "{{vendor}}" : "{{year}}/{{month}}";
       fp.placeholder = byBooking() ? "{{bookingDate}}_{{vendor}}_{{paidAmount}}" : "{{vendor}}-{{invoiceId}}";
     };
@@ -9208,15 +9200,15 @@ function editDestination(d, isNew) {
     draw();
     booking = () => {
       if (!byBooking()) return d.booking ? null : undefined;
-      if (!group.value) throw new Error("Choose a tag group for the folders.");
+      if (!group.value) throw new Error(tr("Choose a tag group for the folders."));
       return { group: group.value, excluded_tags: left.filter((t) => t.input.checked).map((t) => t.key),
         // Without a choice, a paused schedule stays as it is.
         schedule: automatic.input.checked ? { day: Number(day.value), grace_days: Number(grace.value) } : plan?.paused ? undefined : null };
     };
-    bookingEls = [field("Organize by", basis), settings];
+    bookingEls = [field(tr("Organize by"), basis), settings];
     custom.hidden = mode.value !== "custom";
     mode.addEventListener("change", () => { custom.hidden = mode.value !== "custom"; });
-    patternEls = [field("Export pattern", mode), custom];
+    patternEls = [field(tr("Export pattern"), mode), custom];
   }
   const collectFields = () => Object.fromEntries(Object.entries(inputs).map(([k, fn]) => [k, fn()]));
   // Settings that nobody changed are not sent, because the server may not be able to read all of them.
@@ -9227,33 +9219,33 @@ function editDestination(d, isNew) {
   const bookingBefore = bookingState();
   const changedBooking = () => (!isNew && bookingState() !== null && bookingState() === bookingBefore ? undefined : booking());
   const changedFields = () => Object.fromEntries(Object.entries(collectFields()).filter(([k, v]) => isNew || JSON.stringify(v) !== JSON.stringify(before[k])));
-  const manual = checkbox("Only export when I ask", d.manual_only, "Otherwise every new accepted invoice is sent automatically.", true);
+  const manual = checkbox(tr("Only export when I ask"), d.manual_only, tr("Otherwise every new accepted invoice is sent automatically."), true);
   const start = h("input", { type: "date", value: d.start_date || "" });
   const types = Object.entries(TYPE_LABELS).map(([k, l]) => { const c = checkbox(l, (d.document_types || []).includes(k)); c.key = k; return c; });
-  invoiceOnly.append(manual, field("Only documents from", start, "Empty: all documents."));
+  invoiceOnly.append(manual, field(tr("Only documents from"), start, tr("Empty: all documents.")));
   const body = () => ({ type: d.type, exporter_version: definition?.version, fields: changedFields() });
   const secret = fields.some((f) => ["password", "headers"].includes(f.type) || d.fields?.[f.key] === MASK);
   const gate = testGate(() => (secret && !isEmpty(changedFields()) ? changedFields() : null),
     async () => (await api("POST", "/api/destinations/test", { ...body(), ...(isNew ? {} : { id: d.id }) })).message);
-  modal(isNew ? `Add ${d.name}` : `${d.name || d.type} settings`, [definition?.hostCapability?.kind === "mail" ? mailServerNotice() : null, field("Name", name), fieldEls, bookingEls, patternEls,
+  modal(isNew ? tr`Add ${d.name}` : tr`${d.name || d.type} settings`, [definition?.hostCapability?.kind === "mail" ? mailServerNotice() : null, field(tr("Name"), name), fieldEls, bookingEls, patternEls,
       d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
-      invoiceOnly, field("Document types", h("div", { class: "grid2" }, types), "None selected: all types except Other.")],
-    [{ label: "Test", keep: true, onclick: () => gate.test() },
-    { label: "Save", class: "primary", gate, onclick: async () => {
+      invoiceOnly, field(tr("Document types"), h("div", { class: "grid2" }, types), tr("None selected: all types except Other."))],
+    [{ label: tr("Test"), keep: true, onclick: () => gate.test() },
+    { label: tr("Save"), class: "primary", gate, onclick: async () => {
       const wanted = { ...body(), name: name.value, manual_only: manual.input.checked, start_date: start.value, document_types: types.filter((t) => t.input.checked).map((t) => t.key), booking: changedBooking() };
       if (isNew) await api("POST", "/api/destinations", { ...wanted, enabled: true }); else await api("PATCH", `/api/destinations/${d.id}`, wanted);
-      toast("Saved"); await reload("destinations", "state"); render();
+      toast(tr("Saved")); await reload("destinations", "state"); render();
     } }], true);
 }
 
 // ---------- integrations ----------
 function newEmailIntegration() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
-  integrationDialog({ kind: "email", name: "Email", in_run_all: true, email: { imap_server: "", imap_port: 993, tls: true, username: "", password: "", mailboxes: ["INBOX"], start_date: "", recipients: [] }, credentials: {}, config: {} });
+  integrationDialog({ kind: "email", name: tr("Email"), in_run_all: true, email: { imap_server: "", imap_port: 993, tls: true, username: "", password: "", mailboxes: ["INBOX"], start_date: "", recipients: [] }, credentials: {}, config: {} });
 }
 function newTestIntegration() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
-  integrationDialog({ kind: "test", name: "Test invoices", in_run_all: false, credentials: {}, config: {} });
+  integrationDialog({ kind: "test", name: tr("Test invoices"), in_run_all: false, credentials: {}, config: {} });
 }
 function newPluginIntegration(p) {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
@@ -9263,31 +9255,31 @@ function testInvoicesForm(config) {
   const c = { language: "mixed", files: "text", arrival: "inbox", content: "single", count: 5, credit_notes: true, months: 12, missing: false, twice: false, expensive: false, allow_export: false, ...config };
   const number = (value, max, min) => h("input", { type: "number", value, min, max });
   const f = {
-    content: sel(c.content, [["single", "Single invoices from different suppliers"], ["series", "A monthly series from one supplier"]]),
-    language: sel(c.language, [["mixed", "German and English"], ["de", "German"], ["en", "English"]]),
-    files: sel(c.files, [["text", "PDF with text"], ["scan", "Scans, only a picture of the page"], ["e_invoice", "PDF with e-invoice data (like ZUGFeRD)"], ["xml", "E-invoices as XML (like XRechnung)"], ["mixed", "A mix of all"]]),
-    arrival: sel(c.arrival, [["inbox", "In the Inbox, like emails"], ["accepted", "Accepted and complete, like from a website"]]),
+    content: sel(c.content, [["single", tr("Single invoices from different suppliers")], ["series", tr("A monthly series from one supplier")]]),
+    language: sel(c.language, [["mixed", tr("German and English")], ["de", tr("German")], ["en", tr("English")]]),
+    files: sel(c.files, [["text", tr("PDF with text")], ["scan", tr("Scans, only a picture of the page")], ["e_invoice", tr("PDF with e-invoice data (like ZUGFeRD)")], ["xml", tr("E-invoices as XML (like XRechnung)")], ["mixed", tr("A mix of all")]]),
+    arrival: sel(c.arrival, [["inbox", tr("In the Inbox, like emails")], ["accepted", tr("Accepted and complete, like from a website")]]),
     count: number(c.count, 50, 1), months: number(c.months, 36, 3),
-    credit_notes: checkbox("Include credit notes", c.credit_notes, null, true),
-    missing: checkbox("Leave out the newest invoice", c.missing, "The next invoice is at least two weeks late.", true),
-    twice: checkbox("Send one invoice twice", c.twice, "The copy is a different file and arrives the other way: in the Inbox if the others are accepted, and accepted if they are in the Inbox.", true),
-    expensive: checkbox("Make the newest invoice expensive", c.expensive, "It costs about two and a half times as much as the others.", true),
-    allow_export: checkbox("Allow exports and the ERP", c.allow_export, "Off (recommended): the invoices stay in BillCraft. On: they are sent to your destinations and the ERP like real ones.", true),
+    credit_notes: checkbox(tr("Include credit notes"), c.credit_notes, null, true),
+    missing: checkbox(tr("Leave out the newest invoice"), c.missing, tr("The next invoice is at least two weeks late."), true),
+    twice: checkbox(tr("Send one invoice twice"), c.twice, tr("The copy is a different file and arrives the other way: in the Inbox if the others are accepted, and accepted if they are in the Inbox."), true),
+    expensive: checkbox(tr("Make the newest invoice expensive"), c.expensive, tr("It costs about two and a half times as much as the others."), true),
+    allow_export: checkbox(tr("Allow exports and the ERP"), c.allow_export, tr("Off (recommended): the invoices stay in BillCraft. On: they are sent to your destinations and the ERP like real ones."), true),
   };
-  const single = h("div", {}, field("Invoices per run", f.count, "1 to 50."), f.credit_notes);
-  const series = h("div", {}, field("Months", f.months, "3 to 36. Each run makes a new series."), f.missing, f.twice, f.expensive);
+  const single = h("div", {}, field(tr("Invoices per run"), f.count, tr("1 to 50.")), f.credit_notes);
+  const series = h("div", {}, field(tr("Months"), f.months, tr("3 to 36. Each run makes a new series.")), f.missing, f.twice, f.expensive);
   const show = () => { single.hidden = f.content.value !== "single"; series.hidden = !single.hidden; };
   f.content.addEventListener("change", show);
   show();
   const collect = () => ({ config: Object.fromEntries(Object.entries(f).map(([key, el]) => [key, el.input ? el.input.checked : el.type === "number" ? Number(el.value) : el.value])) });
   return [[
-    h("p", { class: "muted small", style: "margin-top:0" }, "Random invoices from made-up suppliers, marked with TEST. If text recognition uses a paid service, it also reads them."),
-    field("Make", f.content), single, series,
-    field("Files", f.files, "BillCraft needs text recognition (OCR) for scans. In a mix, a monthly series has one kind, chosen at random."),
-    h("div", { class: "grid2" }, field("Language", f.language), field("They arrive", f.arrival)), f.allow_export,
+    h("p", { class: "muted small", style: "margin-top:0" }, tr("Random invoices from made-up suppliers, marked with TEST. If text recognition uses a paid service, it also reads them.")),
+    field(tr("Make"), f.content), single, series,
+    field(tr("Files"), f.files, tr("BillCraft needs text recognition (OCR) for scans. In a mix, a monthly series has one kind, chosen at random.")),
+    h("div", { class: "grid2" }, field(tr("Language"), f.language), field(tr("They arrive"), f.arrival)), f.allow_export,
   ], collect];
 }
-const TEST_FIELDS = { type: "Type", vendor: "Vendor", invoice_id: "Invoice number", date: "Date", amount: "Total", currency: "Currency", subtotal: "Subtotal", due_date: "Due date", service_start: "First day of service", service_end: "Last day of service", credited_invoice: "Credited invoice", iban: "IBAN" };
+const TEST_FIELDS = { type: tr("Type"), vendor: tr("Vendor"), invoice_id: tr("Invoice number"), date: tr("Date"), amount: tr("Total"), currency: tr("Currency"), subtotal: tr("Subtotal"), due_date: tr("Due date"), service_start: tr("First day of service"), service_end: tr("Last day of service"), credited_invoice: tr("Credited invoice"), iban: "IBAN" };
 /** What BillCraft read in the test invoices, compared with what they say. */
 const testComparisons = new Map();
 function testInvoiceResults(i) {
@@ -9309,26 +9301,26 @@ function testInvoiceResults(i) {
   // The page is drawn again every few seconds. The last result stays, so that it does not jump.
   const known = testComparisons.get(i.id);
   if (known) draw(known.found);
-  else panel.append(h("div", { class: "muted" }, "Loading…"));
+  else panel.append(h("div", { class: "muted" }, tr("Loading…")));
   // The text of new invoices is read some seconds after the run.
   const changing = S.state?.running || known?.found.invoices.some((row) => row.state === "waiting");
   if (!known || changing || Date.now() - known.at > 30000) load();
   return panel;
 }
 function testResultsContent({ invoices, total }) {
-  if (!invoices.length) return [h("div", { class: "muted" }, "No test invoices yet. Click Start to make some.")];
+  if (!invoices.length) return [h("div", { class: "muted" }, tr("No test invoices yet. Click Start to make some."))];
   const right = (rows) => rows.filter((field) => field.correct).length;
   const all = invoices.flatMap((row) => row.fields);
-  const text = (name, value) => name === "type" ? { invoice: "Invoice", credit_note: "Credit note" }[value] || value : value;
+  const text = (name, value) => name === "type" ? { invoice: tr("Invoice"), credit_note: tr("Credit note") }[value] || value : value;
   return [
-    h("p", { style: "margin-top:0" }, all.length ? h("b", {}, `${right(all)} of ${all.length} values read correctly`) : "BillCraft has not read the invoices yet.",
-      total > invoices.length ? h("span", { class: "muted" }, ` in the newest ${invoices.length} of ${total} invoices`) : null),
+    h("p", { style: "margin-top:0" }, all.length ? h("b", {}, tr`${right(all)} of ${all.length} values read correctly`) : tr("BillCraft has not read the invoices yet."),
+      total > invoices.length ? h("span", { class: "muted" }, " ", tr`in the newest ${invoices.length} of ${total} invoices`) : null),
     h("div", { class: "rows" }, invoices.map((row) => {
       const wrong = row.fields.filter((field) => !field.correct);
-      const state = { waiting: "Waiting for the text", no_tool: "The PDF tools are missing" }[row.state] || `${right(row.fields)} of ${row.fields.length}`;
+      const state = { waiting: tr("Waiting for the text"), no_tool: tr("The PDF tools are missing") }[row.state] || tr`${right(row.fields)} of ${row.fields.length}`;
       return h("div", { class: "rowi" },
-        h("div", { class: "t" }, h("div", {}, h("a", { href: `/api/documents/${row.id}/pdf`, target: "_blank" }, row.number), ` ${row.vendor} `, h("span", { class: "muted small" }, row.format === "xml" ? "XML e-invoice" : `Layout “${row.layout}”${{ scan: ", scan", e_invoice: ", with e-invoice data" }[row.format] || ""}`)),
-          wrong.map((field) => h("div", { class: "d" }, `${TEST_FIELDS[field.field] || field.field}: ${field.read ? `read ${text(field.field, field.read)}` : "not found"}, printed ${text(field.field, field.expected)}`))),
+        h("div", { class: "t" }, h("div", {}, h("a", { href: `/api/documents/${row.id}/pdf`, target: "_blank" }, row.number), ` ${row.vendor} `, h("span", { class: "muted small" }, row.format === "xml" ? tr("XML e-invoice") : tr`Layout “${row.layout}”${{ scan: `, ${tr("scan")}`, e_invoice: `, ${tr("with e-invoice data")}` }[row.format] || ""}`)),
+          wrong.map((field) => h("div", { class: "d" }, field.read ? tr`${TEST_FIELDS[field.field] || field.field}: read ${text(field.field, field.read)}, printed ${text(field.field, field.expected)}` : tr`${TEST_FIELDS[field.field] || field.field}: not found, printed ${text(field.field, field.expected)}`))),
         h("span", { class: `badge ${row.state !== "read" ? "" : wrong.length ? "amber" : "green"}` }, state));
     })),
   ];
@@ -9342,9 +9334,9 @@ function integrationForm(i, section) {
     const e = i.email || {};
     const f = {
       server: inp(e.imap_server, { placeholder: "imap.example.com" }), port: h("input", { type: "number", value: e.imap_port || 993 }),
-      tls: checkbox("Secure connection (TLS)", e.tls !== false, null, true), user: inp(e.username, { placeholder: "you@example.com" }),
-      pass: h("input", { type: "password", value: e.password || "", placeholder: "Password or app password", "aria-label": "Password" }),
-      boxes: inp((e.mailboxes || ["INBOX"]).join(", ")), start: h("input", { type: "date", value: e.start_date || "" }), rcpt: inp((e.recipients || []).join(", "), { placeholder: "optional" }),
+      tls: checkbox(tr("Secure connection (TLS)"), e.tls !== false, null, true), user: inp(e.username, { placeholder: "you@example.com" }),
+      pass: h("input", { type: "password", value: e.password || "", placeholder: tr("Password or app password"), "aria-label": tr("Password") }),
+      boxes: inp((e.mailboxes || ["INBOX"]).join(", ")), start: h("input", { type: "date", value: e.start_date || "" }), rcpt: inp((e.recipients || []).join(", "), { placeholder: tr("optional") }),
     };
     const collect = () => ({ email: { imap_server: f.server.value.trim(), imap_port: Number(f.port.value) || 993, tls: f.tls.input.checked, username: f.user.value.trim(), password: f.pass.value,
       mailboxes: f.boxes.value.split(",").map((s) => s.trim()).filter(Boolean), start_date: f.start.value, recipients: f.rcpt.value.split(",").map((s) => s.trim()).filter(Boolean) } });
@@ -9352,12 +9344,12 @@ function integrationForm(i, section) {
     const before = JSON.stringify(saved);
     const preset = (server) => { f.server.value = server; f.port.value = 993; f.tls.input.checked = true; };
     return [[
-      h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, "Presets:"),
+      h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, tr("Presets:")),
         ...[["Gmail", "imap.gmail.com"], ["Outlook", "outlook.office365.com"], ["iCloud", "imap.mail.me.com"], ["GMX", "imap.gmx.net"]].map(([l, s]) => h("button", { class: "btn sm", onclick: () => preset(s) }, l))),
-      h("div", { class: "grid2" }, field("Mail server (IMAP)", f.server), field("Port", f.port)), f.tls,
-      h("div", { class: "grid2" }, field("Username", f.user), field("Password", secretField(f.pass), "Gmail and Outlook need an app password.")),
-      field("Mailboxes", f.boxes, "Folders to look through, separated by commas."),
-      h("div", { class: "grid2" }, field("Only emails since", f.start, "Empty: the organization's Skip-before date, else the last 90 days."), field("Only emails to", f.rcpt, "Addresses, separated by commas.")),
+      h("div", { class: "grid2" }, field(tr("Mail server (IMAP)"), f.server), field(tr("Port"), f.port)), f.tls,
+      h("div", { class: "grid2" }, field(tr("Username"), f.user), field(tr("Password"), secretField(f.pass), tr("Gmail and Outlook need an app password."))),
+      field(tr("Mailboxes"), f.boxes, tr("Folders to look through, separated by commas.")),
+      h("div", { class: "grid2" }, field(tr("Only emails since"), f.start, tr("Empty: the organization's Skip-before date, else the last 90 days.")), field(tr("Only emails to"), f.rcpt, tr("Addresses, separated by commas."))),
     ], collect, {
       tested: () => { const { imap_server, imap_port, tls, username, password } = collect().email; return [imap_server, imap_port, tls, username, !!password]; },
       connection: () => {
@@ -9366,12 +9358,12 @@ function integrationForm(i, section) {
       },
       test: async () => {
         const found = await api("POST", "/api/email/test", { ...collect().email, integration: i.id });
-        return `Connected. Mailboxes: ${found.mailboxes.slice(0, 8).join(", ")}`;
+        return tr`Connected. Mailboxes: ${found.mailboxes.slice(0, 8).join(", ")}`;
       },
     }];
   }
   const c = i.credentials || {};
-  const user = inp(c.username, { autocomplete: "off" }), pass = h("input", { type: "password", value: c.password || "", autocomplete: "new-password", "aria-label": "Password" }), otp = inp(c.otp_secret || "", { placeholder: "Enter your TOTP secret" });
+  const user = inp(c.username, { autocomplete: "off" }), pass = h("input", { type: "password", value: c.password || "", autocomplete: "new-password", "aria-label": tr("Password") }), otp = inp(c.otp_secret || "", { placeholder: tr("Enter your TOTP secret") });
   const cfgInputs = {};
   const loadable = new Set(plugin?.option_keys || []);
   const cfgFields = Object.entries(def.configSchema || {}).filter(([, s]) => !s.hidden).map(([k, s]) => {
@@ -9385,7 +9377,7 @@ function integrationForm(i, section) {
       let changed = false;
       for (const event of ["input", "change"]) el.addEventListener(event, () => { changed = true; });
       cfgInputs[k] = () => (changed ? read() : saved);
-      return h("div", {}, el, h("div", { class: "muted small" }, "A hidden value is saved. Change this setting to replace it."));
+      return h("div", {}, el, h("div", { class: "muted small" }, tr("A hidden value is saved. Change this setting to replace it.")));
     };
     if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description, true); cfgInputs[k] = () => el.input.checked; return keepHidden(el); }
     const found = (i.config_options || {})[k];
@@ -9395,19 +9387,19 @@ function integrationForm(i, section) {
     cfgInputs[k] = () => (s.type === "number" && !found?.length ? Number(el.value) : el.value);
     let hint = s.description;
     if (loadable.has(k)) {
-      const note = !i.id ? "The choices are loaded from the site after the first sign-in." : !found ? "Use “Load choices” to pick from your accounts on the site." : !found.length ? `No choices were found on the site (${ago(i.config_options_at)}); enter the value yourself.` : `${found.length} ${found.length === 1 ? "choice" : "choices"} loaded from the site ${ago(i.config_options_at)}.`;
+      const note = !i.id ? tr("The choices are loaded from the site after the first sign-in.") : !found ? tr("Use “Load choices” to pick from your accounts on the site.") : !found.length ? tr`No choices were found on the site (${ago(i.config_options_at)}); enter the value yourself.` : trn(found.length, "{0} choice loaded from the site {1}.", "{0} choices loaded from the site {1}.", found.length, ago(i.config_options_at));
       hint = [s.description, note].filter(Boolean).join(" ");
     }
     return keepHidden(field((s.title || k) + (s.required ? " *" : ""), el, hint));
   });
   if (i.id && loadable.size && cfgFields.length) {
-    cfgFields.push(h("div", { class: "row", style: "margin-top:4px" }, h("button", { class: "btn sm", disabled: !!S.state?.running, title: "Open the site, sign in and list the values you can choose from", onclick: () => loadChoices(i.id) }, icon("play"), "Load choices")));
+    cfgFields.push(h("div", { class: "row", style: "margin-top:4px" }, h("button", { class: "btn sm", disabled: !!S.state?.running, title: tr("Open the site, sign in and list the values you can choose from"), onclick: () => loadChoices(i.id) }, icon("play"), tr("Load choices"))));
   }
-  const autofill = [h("div", { class: "grid2" }, field("Username or email", user), field("Password", secretField(pass))),
-    field("One-time code secret (2FA)", otp, "Long alphanumeric string from your password manager, not the 6-digit code."),
-    h("div", { class: "muted small" }, "🔒 Stored on this server and filled in automatically when the site asks for it.")];
-  const config = cfgFields.length ? cfgFields : [h("div", { class: "muted" }, "This plugin has no settings.")];
-  const els = section === "autofill" ? autofill : section === "config" ? config : [h("div", { class: "section-title" }, icon("key"), "Set up autofill"), autofill, cfgFields.length ? [h("div", { class: "section-title" }, icon("gear"), "Configuration"), cfgFields] : null];
+  const autofill = [h("div", { class: "grid2" }, field(tr("Username or email"), user), field(tr("Password"), secretField(pass))),
+    field(tr("One-time code secret (2FA)"), otp, tr("Long alphanumeric string from your password manager, not the 6-digit code.")),
+    h("div", { class: "muted small" }, tr("🔒 Stored on this server and filled in automatically when the site asks for it."))];
+  const config = cfgFields.length ? cfgFields : [h("div", { class: "muted" }, tr("This plugin has no settings."))];
+  const els = section === "autofill" ? autofill : section === "config" ? config : [h("div", { class: "section-title" }, icon("key"), tr("Set up autofill")), autofill, cfgFields.length ? [h("div", { class: "section-title" }, icon("gear"), tr("Configuration")), cfgFields] : null];
   const collect = () => ({ credentials: { username: user.value, password: pass.value, otp_secret: otp.value }, config: Object.fromEntries(Object.entries(cfgInputs).map(([k, fn]) => [k, fn()])) });
   return [els, collect];
 }
@@ -9415,15 +9407,15 @@ function integrationForm(i, section) {
 function configChoices(value, found) {
   const list = found.map((o) => [o.value, o.label === o.value ? o.label : `${o.label} (${o.value})`]);
   const v = value === undefined || value === null ? "" : String(value);
-  if (v && !found.some((o) => o.value === v)) list.unshift([v, `${v} (current, not found on the site)`]);
-  if (!v) list.unshift(["", "Choose…"]);
+  if (v && !found.some((o) => o.value === v)) list.unshift([v, tr`${v} (current, not found on the site)`]);
+  if (!v) list.unshift(["", tr("Choose…")]);
   return list;
 }
 async function loadChoices(id) {
   try {
     S.ui.vncHidden = false;
     await api("POST", `/api/integrations/${id}/load-options`);
-    toast("Loading choices from the site…");
+    toast(tr("Loading choices from the site…"));
     await reload("state", "run");
     render();
   } catch (e) { fail(e); }
@@ -9437,15 +9429,15 @@ function choiceDialog(it, again) {
   if ($(".modal-back[data-prompt]")) return;
   shownPrompts.add(p.id);
   const answer = async (body) => { await api("POST", `/api/integrations/${it.integration_id}/choose`, { prompt: p.id, ...body }); await reload("state", "run", "integrations"); render(); };
-  const pick = sel("", [["", "Choose…"], ...p.options.map((o) => [o.value, o.label === o.value ? o.label : `${o.label} (${o.value})`])]);
-  const close = modal(`Choose ${p.title}`, [
-    h("p", {}, `${it.name} found ${p.options.length} values for ${p.title}. Choose the one to use; it is saved in the integration's Configuration.`),
+  const pick = sel("", [["", tr("Choose…")], ...p.options.map((o) => [o.value, o.label === o.value ? o.label : `${o.label} (${o.value})`])]);
+  const close = modal(tr`Choose ${p.title}`, [
+    h("p", {}, tr`${it.name} found ${p.options.length} values for ${p.title}. Choose the one to use; it is saved in the integration's Configuration.`),
     field(p.title, pick),
-  ], [{ label: "Save", class: "primary", onclick: async () => { if (!pick.value) throw new Error("Choose a value"); await answer({ value: pick.value }); back.dataset.done = "1"; } }], false, "Cancel");
+  ], [{ label: tr("Save"), class: "primary", onclick: async () => { if (!pick.value) throw new Error(tr("Choose a value")); await answer({ value: pick.value }); back.dataset.done = "1"; } }], false, tr("Cancel"));
   const back = [...document.querySelectorAll(".modal-back")].pop();
   back.dataset.prompt = p.id;
   // Cancel, a click outside or a closed dialog: tell the run nothing was chosen.
-  new MutationObserver((_, obs) => { if (!back.isConnected) { obs.disconnect(); if (!back.dataset.done) answer({ cancel: true }).then(() => toast("No value chosen")).catch(() => {}); } }).observe(document.body, { childList: true });
+  new MutationObserver((_, obs) => { if (!back.isConnected) { obs.disconnect(); if (!back.dataset.done) answer({ cancel: true }).then(() => toast(tr("No value chosen"))).catch(() => {}); } }).observe(document.body, { childList: true });
   return close;
 }
 function integrationDialog(i) {
@@ -9453,39 +9445,39 @@ function integrationDialog(i) {
   const [els, collect, mailbox] = integrationForm(i, "all");
   const gate = mailbox && testGate(mailbox.connection, mailbox.test);
   const body = () => ({ kind: i.kind, plugin_id: i.plugin_id, name: name.value, in_run_all: i.in_run_all, ...collect() });
-  modal(`Add ${i.name}`, [field("Name", name), els], [
-    ...(gate ? [{ label: "Test connection", keep: true, onclick: () => gate.test() }] : []),
-    { label: "Save and run", gate, onclick: async () => { const r = await api("POST", "/api/integrations", body()); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; startRun("force", [r.id]); } },
-    { label: "Save", class: "primary", gate, onclick: async () => { const r = await api("POST", "/api/integrations", body()); toast("Saved"); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; render(); } },
+  modal(tr`Add ${i.name}`, [field(tr("Name"), name), els], [
+    ...(gate ? [{ label: tr("Test connection"), keep: true, onclick: () => gate.test() }] : []),
+    { label: tr("Save and run"), gate, onclick: async () => { const r = await api("POST", "/api/integrations", body()); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; startRun("force", [r.id]); } },
+    { label: tr("Save"), class: "primary", gate, onclick: async () => { const r = await api("POST", "/api/integrations", body()); toast(tr("Saved")); await reload("integrations", "state"); location.hash = "#/integration/" + r.id; render(); } },
   ], true);
 }
 
 function integrationPage(id) {
   const i = S.integrations.find((x) => x.id === id);
-  if (!i) return h("div", { class: "content" }, h("div", { class: "card empty" }, "Plugin Instance Not Loaded"));
+  if (!i) return h("div", { class: "content" }, h("div", { class: "card empty" }, tr("Plugin Instance Not Loaded")));
   const tab = S.ui.integTab === (i.kind === "test" ? "config" : "results") ? "autofill" : S.ui.integTab;
   const plugin = S.plugins.find((p) => p.id === i.plugin_id);
   const runItemNow = S.run?.run?.items?.find((x) => x.integration_id === i.id);
   const runningThis = S.run?.running && runItemNow && ["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(runItemNow.status);
   const lr = i.last_run || {};
   const test = i.kind === "test";
-  const tabs = test ? [["autofill", "gear", "Settings"], ["results", "doc", "Values read"], ["advanced", "gear", "Advanced"]] : i.kind === "email" ? [["autofill", "key", "Mailbox"], ["advanced", "doc", "Advanced"]] : [["autofill", "key", "Autofill"], ["config", "gear", "Configuration"], ["advanced", "doc", "Advanced"]];
+  const tabs = test ? [["autofill", "gear", tr("Settings")], ["results", "doc", tr("Values read")], ["advanced", "gear", tr("Advanced")]] : i.kind === "email" ? [["autofill", "key", tr("Mailbox")], ["advanced", "doc", tr("Advanced")]] : [["autofill", "key", tr("Autofill")], ["config", "gear", tr("Configuration")], ["advanced", "doc", tr("Advanced")]];
   const [els, collect, mailbox] = integrationForm(i, tab === "config" ? "config" : "autofill");
-  const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast("Saved"); await reload("integrations"); render(); };
+  const save = async () => { await api("PATCH", `/api/integrations/${i.id}`, collect()); toast(tr("Saved")); await reload("integrations"); render(); };
   let tabBody;
   if (tab === "advanced") {
-    const inRun = h("input", { type: "checkbox", role: "switch", checked: i.in_run_all, "aria-label": "Part of Run all", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast("Saved"); await reload("integrations"); } });
+    const inRun = h("input", { type: "checkbox", role: "switch", checked: i.in_run_all, "aria-label": tr("Part of Run all"), onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { in_run_all: e.target.checked }); toast(tr("Saved")); await reload("integrations"); } });
     tabBody = h("div", {},
       h("div", { class: "rows" },
-        rowItem("Part of Run all", "Run all and automatic collecting start this integration when it is its turn.", inRun),
-        i.kind === "plugin" ? rowItem("Fresh browser for every run", "Off (recommended): the browser keeps its cookies, so the site remembers the sign-in and collecting can run on its own at night. On: every run starts signed out; that needs the saved password (and one-time code secret) or you signing in each time.",
-          h("input", { type: "checkbox", role: "switch", checked: !!i.fresh_session, "aria-label": "Fresh browser for every run", onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast("Saved"); await reload("integrations"); } })) : null,
-        rowItem("Show invoices", "Only this integration's invoices in the invoice list.", h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, "Open ↗")),
-        i.kind === "plugin" ? rowItem("Clear saved cookies", "The browser forgets all cookies and the sign-in for this integration; the next run starts signed out.", h("button", { class: "btn sm", onclick: () => confirmBox("Clear saved cookies", "Forget this integration's cookies and sign-in? The next run starts signed out.", "Clear cookies", async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast("Cookies cleared"); }) }, "Clear cookies")) : null,
-        i.kind === "email" ? rowItem("Read emails again", "The next run also reads emails that BillCraft has already seen. Use it to find invoices that were skipped.", h("button", { class: "btn sm", onclick: () => readMailsAgain(i) }, "Read again")) : null,
-        test ? rowItem("Delete test invoices", "All invoices that this integration made, and vendors that have no others.", h("button", { class: "btn sm danger", disabled: runningThis, onclick: () => confirmBox("Delete test invoices", "Delete all invoices of this integration for good? They do not go to Recently Deleted. Copies that were already exported or sent to the ERP stay there.", "Delete", async () => { const { deleted } = await api("DELETE", `/api/integrations/${i.id}/test-invoices`); testComparisons.delete(i.id); toast(`${deleted} test ${deleted === 1 ? "invoice" : "invoices"} deleted`); await reload("docs", "vendors", "state", "orgs"); render(); }) }, "Delete")) : null,
-        rowItem("Remove integration", test ? "Its invoices stay, but can no longer be exported. Delete them first if you do not need them." : "Its invoices stay.", h("button", { class: "btn sm danger", onclick: () => confirmBox("Remove integration", `Remove ${i.name}? Its invoices stay.`, "Remove", async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, "Remove"))),
-      plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), "Plugin steps"), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, "Edit plugin")) : null);
+        rowItem(tr("Part of Run all"), tr("Run all and automatic collecting start this integration when it is its turn."), inRun),
+        i.kind === "plugin" ? rowItem(tr("Fresh browser for every run"), tr("Off (recommended): the browser keeps its cookies, so the site remembers the sign-in and collecting can run on its own at night. On: every run starts signed out; that needs the saved password (and one-time code secret) or you signing in each time."),
+          h("input", { type: "checkbox", role: "switch", checked: !!i.fresh_session, "aria-label": tr("Fresh browser for every run"), onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast(tr("Saved")); await reload("integrations"); } })) : null,
+        rowItem(tr("Show invoices"), tr("Only this integration's invoices in the invoice list."), h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, tr("Open ↗"))),
+        i.kind === "plugin" ? rowItem(tr("Clear saved cookies"), tr("The browser forgets all cookies and the sign-in for this integration; the next run starts signed out."), h("button", { class: "btn sm", onclick: () => confirmBox(tr("Clear saved cookies"), tr("Forget this integration's cookies and sign-in? The next run starts signed out."), tr("Clear cookies"), async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast(tr("Cookies cleared")); }) }, tr("Clear cookies"))) : null,
+        i.kind === "email" ? rowItem(tr("Read emails again"), tr("The next run also reads emails that BillCraft has already seen. Use it to find invoices that were skipped."), h("button", { class: "btn sm", onclick: () => readMailsAgain(i) }, tr("Read again"))) : null,
+        test ? rowItem(tr("Delete test invoices"), tr("All invoices that this integration made, and vendors that have no others."), h("button", { class: "btn sm danger", disabled: runningThis, onclick: () => confirmBox(tr("Delete test invoices"), tr("Delete all invoices of this integration for good? They do not go to Recently Deleted. Copies that were already exported or sent to the ERP stay there."), tr("Delete"), async () => { const { deleted } = await api("DELETE", `/api/integrations/${i.id}/test-invoices`); testComparisons.delete(i.id); toast(trn(deleted, "{0} test invoice deleted", "{0} test invoices deleted", deleted)); await reload("docs", "vendors", "state", "orgs"); render(); }) }, tr("Delete"))) : null,
+        rowItem(tr("Remove integration"), test ? tr("Its invoices stay, but can no longer be exported. Delete them first if you do not need them.") : tr("Its invoices stay."), h("button", { class: "btn sm danger", onclick: () => confirmBox(tr("Remove integration"), tr`Remove ${i.name}? Its invoices stay.`, tr("Remove"), async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, tr("Remove")))),
+      plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), tr("Plugin steps")), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, tr("Edit plugin"))) : null);
   } else if (tab === "results") {
     tabBody = testInvoiceResults(i);
   } else {
@@ -9494,29 +9486,29 @@ function integrationPage(id) {
   const bar = ["advanced", "results"].includes(tab) ? null : saveBar(tabBody, { save, changed: tracked(collect), kept: keptTest(i.id, i.email), ...mailbox });
   if (bar?.testRow) tabBody.append(bar.testRow);
   // A run uses the saved settings.
-  const whenSaved = (action) => () => bar?.changed() ? toast("Save your changes first.", true) : action();
+  const whenSaved = (action) => () => bar?.changed() ? toast(tr("Save your changes first."), true) : action();
   const testDone = !runningThis && runItemNow && S.run?.run?.mode === "sign-in";
   const optionsDone = !runningThis && runItemNow && S.run?.run?.mode === "options";
   const missing = i.kind === "plugin" && missingPlugin("collector", i.plugin_id);
-  const statusText = missing ? "Plugin not installed" : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || "Choices loaded" : "Loading choices: " + (runItemNow.reason || runItemNow.status)) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || "Sign-in works" : "Sign-in test: " + (runItemNow.reason || runItemNow.status)) : lr.status === "success" ? `Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? `Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? "Needs sign-in" : lr.status === "needs_choice" ? lr.message || "Needs a choice in Configuration" : lr.status ? `Last run ${ago(lr.at)}` : "Ready to run";
+  const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Choices loaded") : tr`Loading choices: ${runItemNow.reason || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Sign-in works") : tr`Sign-in test: ${runItemNow.reason || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? lr.message || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
   const live = (S.run?.live || []).includes(i.id);
   return Object.assign(h("div", { class: "content", style: "max-width:900px" },
-    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, "The settings stay, but nothing is collected until you install it.")) : null,
+    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, tr("The settings stay, but nothing is collected until you install it."))) : null,
     h("div", { class: "card", style: "padding:0;overflow:hidden" },
       h("div", { class: "row", style: "padding:18px 20px 6px" }, integrationAvatar(i, "avatar"),
-        h("b", { style: "font-size:17px;cursor:pointer", title: "Rename", onclick: () => { const n = inp(i.name); modal("Rename", [field("Name", n)], [{ label: "Save", class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", icon("pencil")),
+        h("b", { style: "font-size:17px;cursor:pointer", title: tr("Rename"), onclick: () => { const n = inp(i.name); modal(tr("Rename"), [field(tr("Name"), n)], [{ label: tr("Save"), class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", icon("pencil")),
         plugin?.homepage ? h("a", { class: "muted small", href: plugin.homepage, target: "_blank" }, plugin.homepage.replace(/^https?:\/\//, "")) : null),
       h("div", { class: "tabs", style: "padding:0 16px;margin-bottom:0" }, tabs.map(([k, ic, l]) => h("button", { class: tab === k ? "active" : "", onclick: () => { S.ui.integTab = k; render(); } }, l))),
       h("div", { style: "padding:18px 20px" }, tabBody),
       h("div", { class: "row", style: "padding:14px 20px;border-top:1px solid var(--border)" },
         h("span", { class: "dot " + (runningThis ? "green pulse" : lr.status === "failed" ? "red" : ["needs_sign_in", "needs_choice"].includes(lr.status) ? "amber" : "") }), h("span", {}, statusText), h("span", { class: "spacer" }),
-        runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop Run")
+        runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast(tr("Stopping…")); } }, tr("Stop Run"))
           : h("div", { class: "row" },
-            test ? null : h("button", { class: "btn", disabled: S.state.running || !!missing, title: "Open the site and sign in, without collecting", onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), "Test sign-in"),
-            h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), "Start")))),
-    runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, "Choose")) : null,
+            test ? null : h("button", { class: "btn", disabled: S.state.running || !!missing, title: tr("Open the site and sign in, without collecting"), onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), tr("Test sign-in")),
+            h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), tr("Start"))))),
+    runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, tr("Choose"))) : null,
     live ? liveView(i.id, runItemNow) : null,
-    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, "Run log"), h("div", { class: "log mono", "data-log": i.id }, (runItemNow.log || []).join("\n") || "Nothing yet")) : null), { headActions: bar });
+    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, tr("Run log")), h("div", { class: "log mono", "data-log": i.id }, (runItemNow.log || []).join("\n") || tr("Nothing yet"))) : null), { headActions: bar });
 }
 
 // ---------- login & start ----------
@@ -9646,7 +9638,7 @@ async function poll() {
     // A whole run can pass between two looks, for example while the computer sleeps.
     const missed = !wasRunning && !S.state.running && before && before.run?.id !== S.run?.run?.id;
     let changed = missed || wasRunning !== S.state.running;
-    if (missed || wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); if (wasRunning) toast("Collecting finished"); }
+    if (missed || wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); if (wasRunning) toast(tr("Collecting finished")); }
     else if (S.state.running) await reload("docs", "integrations");
     else if (a === "inbox") await refreshMailChecks();
     else if ((!a || a === "invoices") && !S.ui.selected && invoiceResults?.accepted !== S.state.counts?.invoices) {
