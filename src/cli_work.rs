@@ -504,8 +504,17 @@ async fn invoices(client: &ApiClient, status: &str, search: Option<&str>) -> Res
                     .any(|key| str_of(&doc[key]).to_lowercase().contains(search))
             })
     });
+    let mut text = format!("{} documents", docs.len());
+    for doc in &mut docs {
+        text += &invoice_lines(std::slice::from_ref(doc));
+        if doc["status"] == "pending" {
+            let reasons = waits_for(doc);
+            text += &format!("\n      Waits for: {}", reasons.join("; "));
+            doc["waits_for"] = json!(reasons);
+        }
+    }
     Ok(Output {
-        text: format!("{} documents{}", docs.len(), invoice_lines(&docs)),
+        text,
         value: json!({"total": docs.len(), "invoices": docs}),
     })
 }
@@ -523,6 +532,31 @@ fn missing(doc: &Value) -> Vec<&'static str> {
     let empty = |value: &Value| value.is_null() || value == "";
     let fields = NEEDED.iter().filter(|(key, _)| empty(&doc[key]));
     fields.map(|(_, name)| *name).collect()
+}
+
+/// Why a document is still in the Inbox. Somebody has to look at it in any case.
+fn waits_for(doc: &Value) -> Vec<String> {
+    let mut reasons: Vec<String> = Vec::new();
+    if doc["not_invoice"] == true {
+        reasons.push("check whether it is an invoice".into());
+    }
+    let missing = missing(doc);
+    if !missing.is_empty() {
+        reasons.push(format!("missing {}", missing.join(", ")));
+    }
+    for group in doc["missing_groups"].as_array().into_iter().flatten() {
+        reasons.push(format!("tag of {}", str_of(&group["name"])));
+    }
+    if doc["type_question"] == true {
+        reasons.push("answer: invoice or credit note".into());
+    }
+    for other in doc["same_invoice"].as_array().into_iter().flatten() {
+        reasons.push(format!("answer: same invoice as {}", str_of(other)));
+    }
+    if reasons.is_empty() {
+        reasons.push("review".into());
+    }
+    reasons
 }
 
 async fn show(client: &ApiClient, id: &str) -> Result<Output> {

@@ -1707,6 +1707,8 @@ fn safe_document(doc: &Document) -> Value {
         "service_period": period, "item_service_periods": items, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
         "not_invoice": doc.email.as_ref().and_then(|email| email.check.as_ref()).is_some_and(|check| check.verdict == crate::mail_check::Verdict::NotInvoice),
+        "type_question": crate::type_check::open(doc) == Some(crate::type_check::Open::Question),
+        "same_invoice": crate::same_invoice::others(doc).unwrap_or_default(),
         "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
 }
 
@@ -1740,9 +1742,6 @@ async fn doc_get(
         crate::price_notice::notices(s, &org, |other| other.id == doc.id).remove(&doc.id)
     });
     value["source"] = json!(doc.provider);
-    value["type_question"] =
-        json!(crate::type_check::open(&doc) == Some(crate::type_check::Open::Question));
-    value["same_invoice"] = json!(crate::same_invoice::others(&doc).unwrap_or_default());
     if credential.is_none_or(|credential| credential.has("edit")) {
         value["price_notice"] = json!(price);
         value["other_iban"] =

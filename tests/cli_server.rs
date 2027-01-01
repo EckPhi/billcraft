@@ -278,6 +278,8 @@ async fn an_invoice_is_reviewed_without_the_web_page() {
 
     let inbox = cli.json(&["invoices", "list", "--status", "pending"], 0);
     assert_eq!(inbox["invoices"][0]["id"], id);
+    let waits_for = json!(["missing vendor, number, date, total, currency"]);
+    assert_eq!(inbox["invoices"][0]["waits_for"], waits_for);
     let shown = cli.json(&["invoices", "show", id], 0);
     assert_eq!(shown["invoice"]["source"], "scan");
     assert_eq!(

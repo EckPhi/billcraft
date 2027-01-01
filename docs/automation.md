@@ -34,6 +34,9 @@ billcraft erp failed
 billcraft erp retry ID
 ```
 
+- To work through the Inbox, start with `invoices list --status pending`. `waits_for` says for each
+  document what is missing or asked, or `review` if it only has to be checked. Warnings that need the
+  PDF or older invoices are in `invoices show`.
 - `invoices set` fails if the vendor or a tag does not exist. `--new-vendor` creates the vendor.
   A correction that fails halfway can leave the earlier part saved; run `invoices show`.
 - `invoices accept` accepts nothing if one of the invoices has no vendor, number, date, total or
