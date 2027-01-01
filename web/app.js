@@ -4038,7 +4038,7 @@ function itemText(it) {
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
   overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], higher_price: ["Higher than usual", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_invoice: ["Missing invoice", "amber"],
-  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"], backup: ["Backup", "red"],
+  export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], erp_key: ["ERP key expires", "red"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"], backup: ["Backup", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
 
@@ -4143,6 +4143,7 @@ function issueRow(issue, decide) {
       return vendor && can("editor") ? h("button", { class: "btn sm", title: "Change how often invoices are expected, or turn the warning off", onclick: () => vendorForm({ vendor }) }, "Edit vendor") : null;
     }
     if (issue.kind === "plugin_missing") return link("Find plugin", pluginSearchPath(...issue.plugin));
+    if (issue.kind === "erp_key") return link("Open ERP connection", pluginSetupPath(issue.plugin[1]));
     if (issue.kind === "backup") return link("Open backups", "#/settings/backup");
     if (issue.kind === "collection") return link("Open integration", "#/integration/" + issue.integration);
     return issue.kind === "bank_data" ? link("Open bank data", "#/settings/erp-bank") : null;
@@ -4415,7 +4416,18 @@ const ERP_COMPANY_HINTS = {
   erpnext: "ERPNext expects the exact name of the company, not its abbreviation.",
 };
 
-function erpTestResult(saved, packageId, company) {
+// BillCraft warns this long before a key expires, like the open issues.
+const ERP_KEY_WARNING = 21 * 86400000;
+function erpKeyDate(expires, keyLabel) {
+  if (!expires) return null;
+  const left = new Date(expires) - Date.now();
+  return h("p", { class: left <= ERP_KEY_WARNING ? "notice" : "small muted" }, left <= 0
+    ? `The ${keyLabel} expired on ${fmtDate(expires)}. Create a new one in the ERP and save it here.`
+    : `The ${keyLabel} expires on ${fmtDate(expires)}.${left <= ERP_KEY_WARNING ? " Create a new one in the ERP and save it here before then." : ""}`);
+}
+
+// The result says when the key expires, unless the page does already.
+function erpTestResult(saved, packageId, company, keyLabel) {
   // Older versions stored every 403 as a rejected credential.
   const test = saved.outcome === "credential_rejected" && saved.http_status === 403 ? { ...saved, outcome: "not_allowed" } : saved;
   const wrongCompany = company?.trim() && ["company_refused", "not_allowed"].includes(test.outcome)
@@ -4431,6 +4443,7 @@ function erpTestResult(saved, packageId, company) {
     h("p", { class: "small muted" }, `Last tested ${fmtTime(test.tested_at)}`),
     test.health ? h("p", {}, `Health: ${ERP_HEALTH[test.health.state]} · ${test.health.provider_version}`)
       : test.operations && !test.operations.includes("health") ? h("p", {}, "Health: not supported by this adapter") : null,
+    keyLabel ? erpKeyDate(test.health?.credential_expires_at, keyLabel) : null,
     test.operations ? h("details", {}, h("summary", {}, "Supported features"), h("p", {}, h("b", {}, "Supported: "), list(supported)), h("p", {}, h("b", {}, "Not supported: "), list(missing))) : null,
   ];
 }
@@ -4649,7 +4662,7 @@ function erpSetup(packageId, plugin) {
     const lastTried = keptTest("erp", [connection, adapter?.package_revision]);
     const showLast = () => {
       const last = !changed() && (lastTried.details || connection?.last_test);
-      result.replaceChildren(...(last ? erpTestResult(last, packageId, connection?.company).filter(Boolean) : []));
+      result.replaceChildren(...(last ? erpTestResult(last, packageId, connection?.company, !connection?.credential_expires_at && keyLabel).filter(Boolean) : []));
     };
     company.oninput = () => { matchPicker(); if (picker?.value) companyNote.textContent = ""; showLast(); };
     origin.oninput = credential.oninput = () => { dropChoices(); companyNote.textContent = ""; showLast(); };
@@ -4667,7 +4680,7 @@ function erpSetup(packageId, plugin) {
       const tried = await api("POST", "/api/erp-connection/try", { package: packageId, package_revision: adapter.package_revision, ...sent });
       if (JSON.stringify(sent) === JSON.stringify(values())) {
         if (!changed()) lastTried.details = tried;
-        result.replaceChildren(...erpTestResult(tried, packageId, sent.company).filter(Boolean));
+        result.replaceChildren(...erpTestResult(tried, packageId, sent.company, (changed() || !connection?.credential_expires_at) && keyLabel).filter(Boolean));
       }
       if (tried.outcome !== "connected") throw new Error("The test failed.");
       if (tried.health && tried.health.state !== "ready") throw new Error("The credential works, but the ERP reports a problem.");
@@ -4762,6 +4775,7 @@ function erpSetup(packageId, plugin) {
     adapter ? setupSection("connection",
       field("ERP address", origin, "The address where you open the ERP, starting with https://."),
       field(keyLabel, secretField(credential), `${adapter.authorization === "token" ? "Enter it as key:secret, without “token”." : "Enter it without “Bearer”."} Use an ERP account with access to this company only.`),
+      erpKeyDate(connection?.credential_expires_at, keyLabel),
       field("Company", h("div", {}, h("div", { class: "row" }, company, canList ? loadCompanies : null), companyNote, companyChoice),
         `${ERP_COMPANY_HINTS[packageId] ?? "The company's ID or name, as the ERP identifies it."}${canList ? " Load companies shows the ones that the account can use, and fills this in." : ""}`),
       h("div", { class: "row" },
@@ -5862,7 +5876,7 @@ function notificationForm(data, redraw, body) {
     collection: toggle("Collecting invoices", "An integration failed, or its sign-in expired.", settings.collection),
     missing_invoices: toggle("Missing invoices", "A regular invoice of a vendor did not arrive.", settings.missing_invoices),
     backup: toggle("Backups", "The scheduled backup of the whole installation failed or is overdue.", settings.backup),
-    other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records and old bank data.", settings.other),
+    other: toggle("Missing data and other failures", "Missing tags, PDFs and due dates, failed exports, ERP records, ERP keys that expire and old bank data.", settings.other),
   };
   const details = toggle("Name the invoices", "Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers.", settings.details);
   const email = rowItem("Email address", null, recipient), noServer = h("div", {}, mailServerNotice());

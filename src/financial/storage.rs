@@ -1,6 +1,7 @@
 //! ERP connections and their credentials. They stay out of the application state, so listings
 //! and portable backups never contain them.
 use crate::secrets::{erp_place, Vault};
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -31,6 +32,13 @@ pub const SCHEMA: &str = "
     );
     CREATE TABLE IF NOT EXISTS erp_credentials (
         connection_id TEXT PRIMARY KEY NOT NULL, secret TEXT NOT NULL
+    );
+    -- When the saved credential expires, as the ERP last said. Without a date, it does not expire or the
+    -- ERP does not tell. Only connections that are on, or that stopped by themselves, have an entry.
+    CREATE TABLE IF NOT EXISTS erp_credential_expiry (
+        connection_id TEXT PRIMARY KEY NOT NULL,
+        -- Seconds since 1970.
+        expires_at INTEGER, checked_at INTEGER NOT NULL
     );
     -- The ERP record of a vendor or tag. The label is only for display.
     CREATE TABLE IF NOT EXISTS erp_mappings (
@@ -246,6 +254,7 @@ pub fn save_credential(
             [&record.id],
         )?,
     };
+    forget_expiry(&tx, &record.id)?;
     for table in TABLES {
         tx.execute(
             &format!(
@@ -283,6 +292,54 @@ pub fn has_credential(db: &Connection, vault: &Vault, connection: &str) -> rusql
     Ok(credential(db, vault, connection)?.is_some())
 }
 
+/// What the ERP said about the end of the saved credential.
+pub struct Expiry {
+    pub expires_at: Option<DateTime<Utc>>,
+    pub checked_at: DateTime<Utc>,
+}
+
+/// The end of the year 9999.
+const LAST_DAY: i64 = 253_402_300_799;
+
+pub fn expiry(db: &Connection, id: &str) -> rusqlite::Result<Option<Expiry>> {
+    let at = |seconds| DateTime::from_timestamp(seconds, 0);
+    db.query_row(
+        "SELECT expires_at, checked_at FROM erp_credential_expiry WHERE connection_id = ?1",
+        [id],
+        |row| {
+            Ok(Expiry {
+                expires_at: row.get::<_, Option<i64>>(0)?.and_then(at),
+                checked_at: at(row.get(1)?).unwrap_or_default(),
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn set_expiry(db: &Connection, id: &str, expiry: &Expiry) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO erp_credential_expiry (connection_id, expires_at, checked_at)
+         VALUES (?1, ?2, ?3)",
+        params![
+            id,
+            // A date that no calendar shows would stop the open issues.
+            expiry
+                .expires_at
+                .map(|at| at.timestamp().clamp(0, LAST_DAY)),
+            expiry.checked_at.timestamp()
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn forget_expiry(db: &Connection, id: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM erp_credential_expiry WHERE connection_id = ?1",
+        [id],
+    )?;
+    Ok(())
+}
+
 pub fn set_last_test(db: &Connection, id: &str, result: &str) -> rusqlite::Result<()> {
     for table in TABLES {
         db.execute(
@@ -309,7 +366,7 @@ pub fn remove_connection(db: &Connection, org: &str, id: &str) -> rusqlite::Resu
     super::bank::storage::forget(db, org, id)?;
     super::live::forget(db, id)?;
     super::link::storage::clear_work(db, id)?;
-    for table in ["erp_credentials", "erp_mappings"] {
+    for table in ["erp_credentials", "erp_credential_expiry", "erp_mappings"] {
         db.execute(
             &format!("DELETE FROM {table} WHERE connection_id = ?1"),
             [id],
@@ -497,13 +554,15 @@ pub fn move_vendor(
 /// Call it in a transaction.
 pub fn forget_package(db: &Connection, package: &str) -> rusqlite::Result<()> {
     for table in TABLES {
-        db.execute(
-            &format!(
-                "DELETE FROM erp_credentials WHERE connection_id IN
-                 (SELECT id FROM {table} WHERE package = ?1)"
-            ),
-            [package],
-        )?;
+        for saved in ["erp_credentials", "erp_credential_expiry"] {
+            db.execute(
+                &format!(
+                    "DELETE FROM {saved} WHERE connection_id IN
+                     (SELECT id FROM {table} WHERE package = ?1)"
+                ),
+                [package],
+            )?;
+        }
         db.execute(
             &format!(
                 "UPDATE {table} SET approval = NULL, last_test = NULL,

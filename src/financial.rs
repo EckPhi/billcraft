@@ -6,6 +6,7 @@ pub(crate) mod backup;
 pub mod bank;
 pub mod contract;
 pub mod credits;
+pub(crate) mod expiry;
 pub mod link;
 pub mod live;
 pub mod mapping;

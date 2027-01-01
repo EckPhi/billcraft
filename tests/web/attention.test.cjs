@@ -51,6 +51,14 @@ test('a missing invoice leads to the vendor, but only for people who can edit it
   assert.equal(button(missing(), 'Edit vendor'), undefined);
 });
 
+test('a key that expires leads to the page of its plugin', () => {
+  const { context } = harness();
+  context.pluginSetupPath = (id) => '#/settings/plugin/' + id;
+  const key = () => context.issueRow(issue({ kind: 'erp_key', document: null, plugin: ['erp', 'odoo-community'], amount: null, due: null, detail: 'The key for Odoo expires on 2027-01-20' }), actions.decide);
+  assert.match(text(key()), /The key for Odoo expires/);
+  assert.equal(button(key(), 'Open ERP connection').attrs.href, '#/settings/plugin/odoo-community');
+});
+
 test('unknown payments are never shown as paid or unpaid', () => {
   const { context } = harness();
   const doubt = issue({ id: 'payment_unknown:a', kind: 'payment_unknown', detail: 'x', amount: null, doubt: 'not_posted' });

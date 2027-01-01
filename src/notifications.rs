@@ -87,7 +87,7 @@ pub struct Settings {
     /// The scheduled backup failed or is overdue.
     #[serde(default)]
     pub backup: bool,
-    /// Missing tags and PDFs, failed exports, ERP records and bank data.
+    /// Missing tags and PDFs, failed exports, ERP records, keys and bank data.
     #[serde(default)]
     pub other: bool,
     /// Also names vendors, invoices, amounts and accounts, instead of only numbers.
@@ -170,6 +170,7 @@ impl Settings {
                 | Kind::ExportFailed
                 | Kind::ErpSync
                 | Kind::VendorSync
+                | Kind::ErpKey
                 | Kind::PluginMissing => self.other,
                 Kind::Overpaid | Kind::PaymentUnknown => false,
             }
@@ -195,6 +196,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::MonthlyExport => "Monthly exports that need a review",
         Kind::ErpSync => "ERP records that need a decision",
         Kind::VendorSync => "Vendors that need a decision about the ERP",
+        Kind::ErpKey => "ERP keys that expire soon or have expired",
         Kind::BankData => "Bank accounts without recent data",
         Kind::PluginMissing => "Plugins that are not installed",
         Kind::Collection => "Integrations that could not collect invoices",
