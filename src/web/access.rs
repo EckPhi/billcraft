@@ -120,6 +120,14 @@ impl Caller {
         }
     }
 
+    pub fn has_right(&self, right: &str) -> bool {
+        match self {
+            Caller::Server => true,
+            Caller::Person(person) => person.has_right(right),
+            Caller::Setup | Caller::Unsecured(_) => false,
+        }
+    }
+
     pub fn sees(&self, org: &str) -> bool {
         match self {
             Caller::Server => true,
@@ -278,6 +286,65 @@ const EDITOR: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Requests for editors whom an administrator gave the right. See `people::RIGHTS`.
+const RIGHTS: &[(&str, &[(&str, &[&str])])] = &[
+    (
+        "tags:change",
+        &[
+            ("POST", &["/api/tags", "/api/tag-groups"]),
+            ("PATCH", &["/api/tags/{}", "/api/tag-groups/{}"]),
+            ("DELETE", &["/api/tags/{}", "/api/tag-groups/{}"]),
+        ],
+    ),
+    (
+        "rules:change",
+        &[
+            (
+                "POST",
+                &[
+                    "/api/tagging-rules",
+                    "/api/tagging-rules/order",
+                    "/api/tagging-rules/reevaluate",
+                ],
+            ),
+            ("PATCH", &["/api/tagging-rules/{}"]),
+            ("DELETE", &["/api/tagging-rules/{}"]),
+        ],
+    ),
+    (
+        "mappings:read",
+        &[
+            ("GET", &["/api/erp-sync", "/api/erp-vendors"]),
+            // Only compares with the ERP.
+            ("POST", &["/api/erp-mappings/check"]),
+        ],
+    ),
+    (
+        "mappings:change",
+        &[
+            ("PUT", &["/api/erp-mappings", "/api/erp-mappings/exclusion"]),
+            (
+                "POST",
+                &[
+                    "/api/erp-mappings/search",
+                    "/api/erp-sync/check",
+                    "/api/erp-backfill",
+                    "/api/erp-backfill/send",
+                    "/api/erp-vendors/start",
+                    "/api/erp-vendors/decide",
+                    "/api/erp-vendors/unlinked",
+                    "/api/erp-vendors/create",
+                ],
+            ),
+            ("DELETE", &["/api/erp-backfill"]),
+        ],
+    ),
+    (
+        "organizations:change",
+        &[("POST", &["/api/orgs"]), ("PATCH", &["/api/orgs/{}"])],
+    ),
+];
+
 fn matches(pattern: &str, path: &str) -> bool {
     let (mut pattern, mut path) = (pattern.split('/'), path.split('/'));
     loop {
@@ -290,21 +357,31 @@ fn matches(pattern: &str, path: &str) -> bool {
     }
 }
 
-/// The least role that may send a request.
-pub(super) fn needed(method: &Method, path: &str) -> Role {
+fn listed(table: &[(&str, &[&str])], method: &Method, path: &str) -> bool {
     // axum answers HEAD with the GET handler.
     let method = if method == Method::HEAD {
         "GET"
     } else {
         method.as_str()
     };
-    let listed = |table: &[(&str, &[&str])]| {
-        table
+    table
+        .iter()
+        .filter(|(listed, _)| *listed == method)
+        .flat_map(|(_, patterns)| patterns.iter())
+        .any(|pattern| matches(pattern, path))
+}
+
+/// Whether the role or the rights of a person permit a request.
+pub(super) fn permits(person: &Person, method: &Method, path: &str) -> bool {
+    person.role >= needed(method, path)
+        || RIGHTS
             .iter()
-            .filter(|(listed, _)| *listed == method)
-            .flat_map(|(_, patterns)| patterns.iter())
-            .any(|pattern| matches(pattern, path))
-    };
+            .any(|(right, table)| person.has_right(right) && listed(table, method, path))
+}
+
+/// The least role that may send a request without a special right.
+fn needed(method: &Method, path: &str) -> Role {
+    let listed = |table| listed(table, method, path);
     // A fixed path such as /api/documents/upload also matches a pattern, but never one of a
     // lower role: the test below compares them.
     if listed(EDITOR) {
@@ -411,7 +488,12 @@ pub(super) fn admit(
         let refused = json!({"error": message, "needsSecondStep": true});
         return Err((StatusCode::FORBIDDEN, Json(refused)));
     }
-    if caller.role() < needed(req.method(), req.uri().path()) {
+    let (method, path) = (req.method(), req.uri().path());
+    let permitted = match caller {
+        Caller::Person(person) => permits(person, method, path),
+        _ => caller.role() >= needed(method, path),
+    };
+    if !permitted {
         return Err(err(
             StatusCode::FORBIDDEN,
             "Your role does not permit this. Ask an administrator",
@@ -518,6 +600,50 @@ mod tests {
             let example = path.replace("{}", "some-id");
             let method = Method::from_bytes(method.as_bytes()).unwrap();
             assert_eq!(needed(&method, &example), expected, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn each_right_opens_its_own_routes_only() {
+        let person = |right: &str| -> Person {
+            serde_json::from_value::<crate::people::Input>(json!({"name": "", "role": "editor"}))
+                .map(|input| Person {
+                    id: String::new(),
+                    name: input.name,
+                    role: input.role,
+                    all_organizations: false,
+                    organizations: vec![],
+                    rights: vec![right.into()],
+                    created_at: String::new(),
+                    language: String::new(),
+                    stamp: String::new(),
+                })
+                .unwrap()
+        };
+        let routes = routes();
+        for (right, table) in RIGHTS {
+            assert!(crate::people::RIGHTS.contains(right), "{right}");
+            for (method, patterns) in *table {
+                for pattern in *patterns {
+                    let route = (method.to_string(), pattern.to_string());
+                    assert!(routes.contains(&route), "{method} {pattern}");
+                }
+            }
+        }
+        for right in crate::people::RIGHTS {
+            let person = person(right);
+            for (method, path) in &routes {
+                let named = RIGHTS.iter().any(|(listed, table)| {
+                    let mut entries = table.iter().filter(|(listed, _)| listed == method);
+                    person.has_right(listed)
+                        && entries.any(|(_, patterns)| patterns.contains(&path.as_str()))
+                });
+                let method = Method::from_bytes(method.as_bytes()).unwrap();
+                let example = path.replace("{}", "some-id");
+                let expected = named || Role::Editor >= needed(&method, &example);
+                let permitted = permits(&person, &method, &example);
+                assert_eq!(permitted, expected, "{right}: {method} {path}");
+            }
         }
     }
 

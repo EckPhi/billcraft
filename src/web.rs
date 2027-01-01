@@ -1110,6 +1110,10 @@ async fn state(
         _ => Value::Null,
     };
     s["role"] = json!(caller.role());
+    let rights = crate::people::RIGHTS.iter();
+    s["rights"] = json!(rights
+        .filter(|right| caller.has_right(right))
+        .collect::<Vec<_>>());
     s["person"] = match &caller {
         Caller::Server | Caller::Setup => Value::Null,
         Caller::Person(person) | Caller::Unsecured(person) => {
@@ -1248,7 +1252,7 @@ async fn get_settings(State(web): S, Extension(caller): Extension<Caller>) -> im
         // Only how the interface looks. The rest contains the MCP token, for example.
         let shown = web.app.store.read(|s| {
             let settings = &s.settings;
-            json!({"theme": settings.theme, "app_icon": settings.app_icon, "show_vendor_filters": settings.show_vendor_filters})
+            json!({"theme": settings.theme, "app_icon": settings.app_icon, "show_vendor_filters": settings.show_vendor_filters, "programs_manage_settings": settings.programs_manage_settings})
         });
         return ([(header::CACHE_CONTROL, "no-store")], Json(shown));
     }
@@ -1332,6 +1336,34 @@ async fn test_mail_server(State(web): S, Json(input): Json<Value>) -> ApiResult 
 
 // ---------- organizations ----------
 
+/// An organization with the settings that the person may see.
+fn organization_view(org: &Organization, caller: &Caller) -> Value {
+    let mut shown = json!(org);
+    if caller.role() == Role::Admin {
+        return shown;
+    }
+    match caller.has_right("organizations:read") {
+        // Without the text recognition, which administrators set up.
+        true => keep(
+            &mut shown,
+            &[
+                "id",
+                "name",
+                "vat_number",
+                "skip_before",
+                "timezone",
+                "overdue_after_days",
+                "price_notice_percent",
+                "price_notice_holds",
+                "export_pattern",
+                "created_at",
+            ],
+        ),
+        false => keep(&mut shown, &["id", "name"]),
+    }
+    shown
+}
+
 async fn orgs(State(web): S, Extension(caller): Extension<Caller>) -> Json<Value> {
     Json(web.app.store.read(|s| {
         json!(s
@@ -1339,10 +1371,7 @@ async fn orgs(State(web): S, Extension(caller): Extension<Caller>) -> Json<Value
             .iter()
             .filter(|o| caller.sees(&o.id))
             .map(|o| {
-                let mut v = match caller.role() {
-                    Role::Admin => serde_json::to_value(o).unwrap_or_default(),
-                    _ => json!({"id": o.id, "name": o.name}),
-                };
+                let mut v = organization_view(o, &caller);
                 v["invoices"] = json!(s
                     .documents
                     .iter()
@@ -1409,7 +1438,11 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
     Ok(())
 }
 
-async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
+async fn org_create(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Json(v): Json<Value>,
+) -> ApiResult {
     let mut o = Organization {
         payment_ocr: Default::default(),
         ocr_page_usage: Default::default(),
@@ -1436,7 +1469,16 @@ async fn org_create(State(web): S, Json(v): Json<Value>) -> ApiResult {
         .store
         .read(|s| validate_org_pattern(s, &o.id, &o.export_pattern))
         .map_err(bad)?;
-    let out = json!(o);
+    let out = organization_view(&o, &caller);
+    if let Caller::Person(person) = &caller {
+        // Administrators see every organization anyway.
+        if person.role != Role::Admin && !person.all_organizations {
+            let store = &web.app.store;
+            store
+                .show_organization(&person.id, &o.id)
+                .map_err(people::refused)?;
+        }
+    }
     web.app.store.update(|s| s.organizations.push(o));
     Ok(Json(out))
 }
@@ -1457,7 +1499,15 @@ fn validate_org_pattern(
         .map_err(|e| e.to_string())
 }
 
-async fn org_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) -> ApiResult {
+async fn org_patch(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> ApiResult {
+    if !caller.sees(&id) {
+        return Err(bad("Not found"));
+    }
     let saved = web
         .app
         .store
@@ -1474,7 +1524,7 @@ async fn org_patch(State(web): S, Path(id): Path<String>, Json(v): Json<Value>) 
                 validate_org_pattern(s, &id, &org.export_pattern)?;
             }
             s.organizations[index] = org.clone();
-            Ok::<_, String>(json!(org))
+            Ok::<_, String>(organization_view(&org, &caller))
         })
         .map_err(bad)?;
     // Auto Accept can wait because of the price.

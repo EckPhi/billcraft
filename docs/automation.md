@@ -158,10 +158,12 @@ organization, or in all that you see, including new ones. You can change its per
 | Tagging rules: Read | `rules:read` | Read the tagging rules |
 | Tagging rules: Change | `rules:change` | Create, change, order and delete tagging rules, and apply them to existing invoices |
 
-- **Never more than its owner.** Every request checks the role and the organizations of the person again. Editors can give
-  a key everything except notices from the ERP and settings, read-only people only what reads. Checking `billcraft erp failed`
-  needs the key of an administrator. If someone is removed, their keys stop working. The keys of an administrator without
-  a [passkey or codes](setup.md#passkeys-and-codes) wait until they have one again.
+- **Never more than its owner.** Every request checks the role, the rights and the organizations of the person again.
+  Editors can give a key everything except notices from the ERP, and settings only if they have the
+  [right to change them](setup.md#people-and-roles) themselves. Read-only people can give it only what reads. Checking
+  `billcraft erp failed` needs the key of an administrator, or of an editor who may read ERP mappings and sync.
+  If someone is removed, their keys stop working. The keys of an administrator without a
+  [passkey or codes](setup.md#passkeys-and-codes) wait until they have one again.
 - **Settings need the switch of the server.** Scopes with a colon only work while an administrator has turned on
   **Settings → Server → Programs may read and change settings**. It is off by default. Turning it off stops them at once,
   and the daily work on invoices goes on.

@@ -5,6 +5,7 @@ use anyhow::{ensure, Context, Result};
 use argon2::password_hash::phc::PasswordHash;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 use chrono::Utc;
+use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
@@ -21,6 +22,30 @@ pub const SCHEMA: &str = "
         person TEXT NOT NULL REFERENCES people(id), org TEXT NOT NULL,
         PRIMARY KEY (person, org)
     );";
+
+/// Rights to settings that an administrator can give an editor. Administrators have all of them,
+/// and readers none. The same names are scopes of keys.
+pub const RIGHTS: &[&str] = &[
+    "tags:change",
+    "rules:change",
+    "mappings:read",
+    "mappings:change",
+    "organizations:read",
+    "organizations:change",
+];
+
+/// Adds what the first version of the table did not have.
+pub fn migrate(db: &Connection) -> Result<()> {
+    let exists: bool = db.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('people') WHERE name = 'rights'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        db.execute_batch("ALTER TABLE people ADD COLUMN rights TEXT NOT NULL DEFAULT '[]';")?;
+    }
+    Ok(())
+}
 
 const MIN_PASSWORD: usize = 10;
 const MAX_PASSWORD: usize = 1000;
@@ -61,6 +86,8 @@ pub struct Person {
     /// Also organizations that are created later. Always true for administrators.
     pub all_organizations: bool,
     pub organizations: Vec<String>,
+    /// Some of `RIGHTS`. Ask `has_right`, because the right to change includes reading.
+    pub rights: Vec<String>,
     pub created_at: String,
     /// Two letters, such as "de". Empty until the person chooses a language.
     pub language: String,
@@ -75,6 +102,18 @@ impl Person {
             || self.all_organizations
             || self.organizations.iter().any(|id| id == org)
     }
+
+    pub fn has_right(&self, right: &str) -> bool {
+        let given = |right: &str| self.rights.iter().any(|known| known == right);
+        match self.role {
+            Role::Admin => true,
+            Role::Editor => {
+                let setting = right.strip_suffix(":read");
+                given(right) || setting.is_some_and(|name| given(&format!("{name}:change")))
+            }
+            Role::Reader => false,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,6 +125,9 @@ pub struct Input {
     pub all_organizations: bool,
     #[serde(default)]
     pub organizations: Vec<String>,
+    /// Only kept for editors.
+    #[serde(default)]
+    pub rights: Vec<String>,
     /// Needed for a new person. Otherwise the password stays.
     #[serde(default)]
     pub password: Option<String>,
@@ -139,7 +181,7 @@ fn matches(password: &str, hash: &str) -> bool {
 
 fn load(db: &Connection, column: &str, value: &str) -> Result<Option<Person>> {
     let sql = format!(
-        "SELECT id, name, role, all_organizations, created_at, stamp, language FROM people
+        "SELECT id, name, role, all_organizations, created_at, stamp, language, rights FROM people
          WHERE {column} = ?1"
     );
     let person = db.query_row(&sql, [value], row).optional()?;
@@ -158,6 +200,9 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
         created_at: row.get(4)?,
         stamp: row.get(5)?,
         language: row.get(6)?,
+        rights: serde_json::from_str(&row.get::<_, String>(7)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(7, Type::Text, error.into())
+        })?,
     })
 }
 
@@ -167,6 +212,16 @@ fn with_organizations(db: &Connection, mut person: Person) -> Result<Person> {
     let found = found.query_map([&person.id], |row| row.get(0))?;
     person.organizations = found.collect::<rusqlite::Result<_>>()?;
     Ok(person)
+}
+
+fn save_rights(db: &Connection, person: &str, input: &Input) -> Result<()> {
+    let rights = match input.role {
+        Role::Editor => serde_json::to_string(&input.rights)?,
+        _ => "[]".into(),
+    };
+    let sql = "UPDATE people SET rights = ?2 WHERE id = ?1";
+    db.execute(sql, [person, &rights])?;
+    Ok(())
 }
 
 fn save_organizations(db: &Connection, person: &str, input: &Input) -> Result<()> {
@@ -209,7 +264,7 @@ impl Store {
     pub fn people(&self) -> Result<Vec<Person>> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let mut found = db.prepare(
-            "SELECT id, name, role, all_organizations, created_at, stamp, language FROM people
+            "SELECT id, name, role, all_organizations, created_at, stamp, language, rights FROM people
              ORDER BY sign_in_name",
         )?;
         let found = found.query_map([], row)?;
@@ -292,6 +347,9 @@ impl Store {
             !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control),
             "Enter a name (up to 100 characters)"
         );
+        for right in &input.rights {
+            ensure!(RIGHTS.contains(&right.as_str()), "Unknown right: {right}");
+        }
         // Hashing takes a while, so it happens before the database is locked.
         let password = input.password.as_deref().map(hash).transpose()?;
         // Hold the state, so that no organization disappears. State comes before database.
@@ -359,6 +417,7 @@ impl Store {
                 }
             };
             save_organizations(&tx, &id, input)?;
+            save_rights(&tx, &id, input)?;
             keep_an_administrator(&tx, server_password)?;
             let person = load(&tx, "id", &id)?.context("This person no longer has access")?;
             tx.commit()?;
@@ -378,6 +437,15 @@ impl Store {
         }
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// Lets a person see an organization that they add.
+    pub fn show_organization(&self, person: &str, org: &str) -> Result<()> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let sql = "INSERT OR IGNORE INTO person_organizations (person, org)
+                   SELECT id, ?2 FROM people WHERE id = ?1";
+        db.execute(sql, [person, org])?;
+        Ok(())
     }
 
     /// Saves the language that the person chose for themselves.

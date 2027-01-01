@@ -422,9 +422,23 @@ const ROLE_LABELS = { admin: tr("Administrator"), editor: tr("Editor"), reader: 
 let account = { role: "admin", people: false, person: null };
 const can = (role) => ROLES.indexOf(S.state?.role || account.role) >= ROLES.indexOf(role);
 const only = (role, element) => can(role) ? element : null;
+/** Whether the person has a right to settings, such as "tags:change". Administrators have all of them. */
+const may = (right) => can("admin") || !!S.state?.rights?.includes(right);
+/** The settings pages that one of these rights opens. All others are for administrators. */
+const PAGE_RIGHTS = {
+  general: ["organizations:read"], tags: ["tags:change", "rules:change"],
+  "erp-mappings": ["mappings:read"], "erp-sync": ["mappings:read"], "erp-vendors": ["mappings:read"],
+};
+const opens = (page) => can("admin") || Object.hasOwn(PAGE_RIGHTS, page) && PAGE_RIGHTS[page].some(may);
+/** The address of the first settings page that the person can open, if any. */
+const settingsStart = () => {
+  const page = ["general", ...Object.keys(PAGE_RIGHTS)].find(opens);
+  return page && "#/settings/" + page;
+};
 /** The controls of a form. People who may only read can use those with `data-reads`, which only show something. */
-function editable(...content) {
-  if (can("editor")) return content;
+const editable = (...content) => lockedUnless(can("editor"), ...content);
+function lockedUnless(allowed, ...content) {
+  if (allowed) return content;
   const form = h("div", { class: "read-only" }, content);
   const lock = () => {
     for (const control of form.querySelectorAll("input:enabled, select:enabled, textarea:enabled, button:enabled")) {
@@ -438,7 +452,7 @@ function editable(...content) {
 }
 /** Tells what is missing in the settings, and opens them for people who may change them. */
 function needsSettings(message, path) {
-  if (!can("admin")) return toast(tr`${message}. Ask an administrator`, true);
+  if (!opens(path.split("/")[2])) return toast(tr`${message}. Ask an administrator`, true);
   toast(message, true);
   location.hash = path;
 }
@@ -704,7 +718,7 @@ function render() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   let view;
   try {
-    if (["orgs", "settings", "integration"].includes(a) && b !== "vendors" && !can("admin")) view = mainShell(noAccessPage());
+    if ((a === "settings" && b !== "vendors" && !opens(b || "general") || a === "orgs" && !may("organizations:read") || a === "integration" && !can("admin"))) view = mainShell(noAccessPage());
     else if (a === "account") view = mainShell(accountPage());
     else if (a === "orgs") view = orgsPage();
     else if (a === "vendors" || (a === "settings" && b === "vendors")) view = mainShell(vendorsPage());
@@ -837,7 +851,7 @@ function mainSidebar() {
   const addBtn = h("button", { class: "icon-btn", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus", "ico"));
   const orgBtn = h("button", { class: "org-switch", onclick: (e) => orgMenu(e.currentTarget) }, h("span", { class: "label" }, S.state?.organization || ""), icon("updown"));
   return h("aside", { class: "side" },
-    can("admin") ? h("div", { class: "side-top" }, addBtn, h("button", { class: "icon-btn", title: tr("Settings"), onclick: () => (location.hash = "#/settings/general") }, icon("gear", "ico"))) : null,
+    settingsStart() ? h("div", { class: "side-top" }, only("admin", addBtn), h("button", { class: "icon-btn", title: tr("Settings"), onclick: () => (location.hash = settingsStart()) }, icon("gear", "ico"))) : null,
     orgBtn,
     h("nav", { class: "side-nav" },
       sideNavLink("#/invoices", icon("stack"), tr("All Invoices"), (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
@@ -864,9 +878,9 @@ function orgMenu(anchor) {
   popup(anchor, [
     h("div", { class: "mh" }, tr("Your organizations")),
     S.orgs.map((o) => h("div", { class: "mi" + (o.id === currentOrg ? " on" : ""), onclick: () => switchOrg(o.id) }, avatar(o.name), h("span", { style: "flex:1" }, o.name), h("span", { class: "muted small" }, o.invoices))),
-    can("admin") ? [h("hr"),
+    may("organizations:read") ? [h("hr"),
       h("div", { class: "mi", onclick: () => { location.hash = "#/orgs"; } }, icon("grid"), tr("Manage organizations")),
-      h("div", { class: "mi", onclick: () => newOrgDialog() }, icon("plus"), tr("Create New Organization"))] : null,
+      may("organizations:change") ? h("div", { class: "mi", onclick: () => newOrgDialog() }, icon("plus"), tr("Create New Organization")) : null] : null,
   ]);
 }
 
@@ -3544,7 +3558,7 @@ function tagEditor(d) {
   }
   const addable = ungrouped.filter((t) => !effective.has(t.id));
   if (addable.length) chips.push(sel("", [["", tr("Add tag…")], ...addable.map((t) => [t.id, t.name])], { style: "width:auto;min-width:140px", onchange: (e) => e.target.value && addDocTag(d, e.target.value) }));
-  if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, trParts`No tags yet. ${only("admin", h("a", { href: "#/settings/tags" }, tr("Create tags")))}`);
+  if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, trParts`No tags yet. ${may("tags:change") ? h("a", { href: "#/settings/tags" }, tr("Create tags")) : null}`);
   const waiting = d.awaiting_text ? h("div", { class: "hint" }, tr("Tagging rules are waiting for the PDF text; automatic export waits too.")) : null;
   return h("div", { style: "display:grid;gap:6px" }, rows, ungrouped.length ? h("div", { class: "chips", style: "align-items:center" }, chips) : null, waiting);
 }
@@ -3637,10 +3651,10 @@ function tagsSettings() {
     S.tags.tags.filter((t) => t.group_id === g.id), tr("No tags in this group yet.")));
   const ungrouped = section(h("div", { class: "rowi", style: "background:var(--muted)" }, h("div", { class: "t" }, h("div", {}, h("b", {}, tr("Ungrouped tags"))), h("div", { class: "d" }, tr("Any number per invoice")))),
     S.tags.tags.filter((t) => !t.group_id), tr("No ungrouped tags."));
-  return h("div", { class: "content", style: "max-width:900px" },
+  return h("div", { class: "content", style: "max-width:900px" }, lockedUnless(may("tags:change"),
     h("div", { class: "row", style: "margin-bottom:16px;flex-wrap:nowrap" }, h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0" }, tr("Tags")), h("div", { class: "muted" }, tr("Classify invoices. Each group allows one tag per invoice; mark a group as required to check it on export."))),
       h("button", { class: "btn", onclick: newGroupDialog }, icon("plus"), tr("Add group")), h("button", { class: "btn primary", onclick: () => newTagDialog() }, icon("plus"), tr("Add tag"))),
-    groups, ungrouped, rulesSection());
+    groups, ungrouped), lockedUnless(may("rules:change"), rulesSection()));
 }
 
 // ---------- tagging rules ----------
@@ -4302,7 +4316,7 @@ async function fillTotals(saved) {
 function issueRow(issue, decide) {
   const invoice = issue.document ? [h("b", {}, issue.vendor || tr("Unknown Vendor")), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : issue.kind === "missing_invoice" ? h("b", {}, issue.vendor) : null;
   const last = issue.decisions.at(-1);
-  const link = (label, href) => only("admin", h("a", { class: "btn sm", href }, label));
+  const link = (label, href, allowed = can("admin")) => allowed ? h("a", { class: "btn sm", href }, label) : null;
   const target = () => {
     if (issue.document) return h("button", { class: "btn sm", onclick: () => {
       S.ui.selected = issue.document; S.ui.scope = null;
@@ -4336,8 +4350,8 @@ function issueRow(issue, decide) {
     last && !last.applies ? h("div", { class: "d" }, tr`Open again, because something changed since ${fmtTime(last.at)}.`) : null),
   issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : null,
   issue.kind === "erp_sync" ? link(tr("Open ERP Sync"), // The invoice itself may be gone.
-    `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document || issue.id.slice(issue.kind.length + 1))}`) : null,
-  issue.kind === "vendor_sync" ? link(tr("Open vendors"), "#/settings/erp-vendors") : null,
+    `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document || issue.id.slice(issue.kind.length + 1))}`, opens("erp-sync")) : null,
+  issue.kind === "vendor_sync" ? link(tr("Open vendors"), "#/settings/erp-vendors", opens("erp-vendors")) : null,
   target(),
   !can("editor") ? null : issue.state === "open" ? [h("button", { class: "btn sm", onclick: () => decide(issue, "acknowledged") }, tr("Acknowledge")), h("button", { class: "btn sm", onclick: ignore }, tr("Ignore…"))]
     : h("button", { class: "btn sm", onclick: () => decide(issue, "open") }, tr("Reopen")));
@@ -4584,7 +4598,7 @@ function orgsPage() {
   return h("div", { class: "page", style: "height:100vh" },
     h("div", { class: "page-head" }, h("div", { class: "row" }, h("a", { class: "icon-btn", href: "#/invoices", title: tr("Back") }, icon("back", "ico")), h("h1", {}, tr("Overview")))),
     h("div", { class: "page-body", style: "padding-bottom:90px" }, grid),
-    h("div", { class: "bottom-bar" }, h("button", { class: "btn primary", onclick: newOrgDialog }, icon("plus"), tr("Create New Organization"))));
+    may("organizations:change") && h("div", { class: "bottom-bar" }, h("button", { class: "btn primary", onclick: newOrgDialog }, icon("plus"), tr("Create New Organization"))));
 }
 function newOrgDialog() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
@@ -4606,17 +4620,17 @@ function settingsRoute(page = "general", arg, extra) {
 const SETTINGS_TITLES = { people: tr("People"), notifications: tr("Notifications"), plugins: tr("Plugins"), erp: "ERP", "erp-mappings": tr("ERP Mappings"), "erp-sync": tr("ERP Sync"), "erp-vendors": tr("ERP Vendors"), "erp-bank": tr("ERP Bank Data") };
 
 function settingsShell(page, arg, extra) {
-  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p);
+  const link = (p, ic, label) => opens(p) && sideNavLink("#/settings/" + p, icon(ic), label, page === p);
   const side = h("aside", { class: "side" },
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: tr("Back") }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, tr("General")),
-      link("general", "sliders", tr("Settings")), sideNavLink("#/settings/plugins", icon("box"), tr("Plugins"), ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", tr("Tags")), link("export", "upload", tr("Export")), link("notifications", "alert", tr("Notifications")), link("people", "users", tr("People")), link("server", "server", tr("Server")), link("backup", "download", tr("Backup & Restore")),
-      h("div", { class: "side-head" }, tr("ERP")),
+      link("general", "sliders", tr("Settings")), can("admin") && sideNavLink("#/settings/plugins", icon("box"), tr("Plugins"), ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", tr("Tags")), link("export", "upload", tr("Export")), link("notifications", "alert", tr("Notifications")), link("people", "users", tr("People")), link("server", "server", tr("Server")), link("backup", "download", tr("Backup & Restore")),
+      may("mappings:read") && h("div", { class: "side-head" }, tr("ERP")),
       link("erp-mappings", "tag", tr("Mappings")), link("erp-sync", "upload", tr("Sync")), link("erp-vendors", "users", tr("Vendors")), link("erp-bank", "building", tr("Bank Data")),
-      h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
+      can("admin") && [h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
-      destinationNav()),
+      destinationNav()]),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, tr`Version ${S.state?.version || ""}`))));
   const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": () => erpPage("erp-mappings", erpMappings, decode(arg || "")), "erp-sync": () => erpPage("erp-sync", erpSync, decode(arg || "")), "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
@@ -5174,7 +5188,7 @@ function erpMappings(erp, picker) {
       return parts.length ? parts.map(([title, rows]) => [h("h3", {}, `${title} (${rows.length})`), h("div", { class: "rows" }, rows.map(row(kind)))]) : h("p", { class: "muted" }, empty);
     };
     list.replaceChildren(...[
-      connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, tr`${listing.erp} · Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => check(true) }, tr("Check mappings")))
+      connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, tr`${listing.erp} · Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { "data-reads": true, class: "btn", onclick: () => check(true) }, tr("Check mappings")))
         : h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to map vendors and tags.`),
       h("h2", {}, tr("Tags")),
       h("p", { class: "muted small" }, tr("Exclude keeps all invoices with the tag out of the ERP, for example Private. Exports are not affected.")),
@@ -5189,7 +5203,7 @@ function erpMappings(erp, picker) {
     if (org === currentOrg && reply.revision && reply.tags.length) return check(false);
   }, (error) => { if (org === currentOrg) list.replaceChildren(h("p", { class: "notice" }, error.message)); });
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, tr("Choose which ERP record each vendor and tag belongs to. BillCraft saves the record's ID, so you can rename either side.")), picker, status, list);
+    h("p", { class: "muted" }, tr("Choose which ERP record each vendor and tag belongs to. BillCraft saves the record's ID, so you can rename either side.")), picker, status, lockedUnless(may("mappings:change"), list));
 }
 
 const ERP_PREVIEW = {
@@ -5310,7 +5324,7 @@ async function erpPreview(ids, erp = null) {
   const picker = erpPicker(erp, (other) => { progress.closest(".modal-back").remove(); erpPreview(ids, other).catch(fail); });
   modal(tr("ERP preview"), [h("p", { class: "muted" }, tr("Review the selected invoices before sending them as drafts with their original PDFs.")), picker, progress, results,
     h("div", { class: "row" }, send,
-      only("admin", h("a", { href: erpHash("erp-mappings", erp), onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, tr("Open ERP mappings"))))], [], true);
+      opens("erp-mappings") ? h("a", { href: erpHash("erp-mappings", erp), onclick: (event) => event.currentTarget.closest(".modal-back").remove() }, tr("Open ERP mappings")) : null)], [], true);
   try {
     for (let at = 0; at < ids.length; at += 10) {
       progress.textContent = tr`Checking ${at + 1}–${Math.min(at + 10, ids.length)} of ${ids.length}…`;
@@ -5462,7 +5476,7 @@ function erpSync(erp, picker, next) {
   let last, timer, request = 0;
   const active = () => org === currentOrg && body.isConnected;
   const name = (row) => [h("b", {}, row.vendor || tr("Unknown Vendor")), ` ${row.invoice_number || ""} `, row.date ? h("span", { class: "muted" }, fmtDate(row.date)) : null];
-  const open = (row) => h("button", { class: "btn sm", onclick: () => {
+  const open = (row) => h("button", { "data-reads": true, class: "btn sm", onclick: () => {
     S.ui.selected = row.document; S.ui.scope = null;
     goToInvoices({ search: row.invoice_number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
   } }, tr("Open invoice"));
@@ -5581,7 +5595,7 @@ function erpSync(erp, picker, next) {
   };
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, tr("BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking.")), picker, status, body);
+    h("p", { class: "muted" }, tr("BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking.")), picker, status, lockedUnless(may("mappings:change"), body));
 }
 
 // ---------- vendors that are the same in the ERP ----------
@@ -5751,7 +5765,7 @@ function erpVendors() {
   }
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, tr("Keeps linked vendors the same on both sides. If only one side changed a detail, the other one follows. You decide if both changed it, and about every change of bank details from the ERP.")), status, body);
+    h("p", { class: "muted" }, tr("Keeps linked vendors the same on both sides. If only one side changed a detail, the other one follows. You decide if both changed it, and about every change of bank details from the ERP.")), status, lockedUnless(may("mappings:change"), body));
 }
 
 // ---------- bank data from the ERP ----------
@@ -6375,7 +6389,7 @@ function generalSettings() {
   for (const [key, el] of Object.entries({ name, vat_number: vat, skip_before: skip, timezone: zone, overdue_after_days: grace, price_notice_percent: higher })) {
     el.addEventListener("change", () => saveOrg(key, [grace, higher].includes(el) ? Number(el.value) : el.value));
   }
-  return h("div", { class: "content", style: "max-width:820px" },
+  return h("div", { class: "content", style: "max-width:820px" }, lockedUnless(may("organizations:change"),
     h("div", { class: "section-title" }, icon("building"), tr("Organization")),
     h("div", { class: "rows" }, rowItem(tr("Name"), null, name), rowItem(tr("VAT Number"), tr("It is used to detect if an invoice includes your VAT number."), vat),
       rowItem(tr("Days until overdue"), tr("An unpaid invoice counts as overdue this many days after its due date."), grace),
@@ -6383,9 +6397,9 @@ function generalSettings() {
       rowItem(tr("Auto Accept waits for much higher invoices"), tr("They stay in the Inbox until somebody accepts them. Applies to invoices from emails."), holds),
       rowItem(tr("Time zone"), tr("It decides when a scheduled month ends. For example Europe/Vienna."), h("div", {}, zone, h("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })))))),
     h("div", { class: "section-title" }, icon("download"), tr("Download Settings")),
-    h("div", { class: "rows" }, rowItem(tr("Skip documents before this date"), tr("Documents older than this date will not be downloaded"), skip)),
+    h("div", { class: "rows" }, rowItem(tr("Skip documents before this date"), tr("Documents older than this date will not be downloaded"), skip))),
     h("div", { class: "section-title" }, icon("sparkle"), tr("Appearance")),
-    h("div", { class: "rows" }, rowItem(tr("Theme"), tr("Choose your preferred color theme"), theme), languageRow(),
+    !can("admin") ? h("div", { class: "rows" }, languageRow()) : [h("div", { class: "rows" }, rowItem(tr("Theme"), tr("Choose your preferred color theme"), theme), languageRow(),
       rowItem(tr("Show vendor invoice filters"), tr("Show vendors in the invoice sidebar alongside your integrations."), vendorFilters),
       rowItem(tr("App icon"), tr("Grey and purple switch between their dark and light version with the theme."), h("div", { class: "row" },
         [["green", tr("Green")], ["grey", tr("Grey")], ["purple", tr("Purple")]].map(([k, l]) => h("button", {
@@ -6399,7 +6413,7 @@ function generalSettings() {
     h("div", { class: "rows" }, rowItem(tr("Delete organization"), tr("Permanently delete this organization with its invoices, vendors, integrations and export destinations."),
       h("button", { class: "btn danger", disabled: S.orgs.length < 2, title: S.orgs.length < 2 ? tr("The last organization can't be removed") : "", onclick: () => confirmBox(tr("Delete organization"), tr`Delete ${org.name} and everything in it? This can't be undone.`, tr("Delete"), async () => {
         await api("DELETE", `/api/orgs/${org.id}`); toast(tr`${org.name} has been deleted`); currentOrg = ""; localStorage.removeItem("billcraft-org"); await reload(); location.hash = "#/orgs"; render();
-      }) }, tr("Delete")))),
+      }) }, tr("Delete"))))],
   );
 }
 
@@ -6680,16 +6694,16 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
   return editor;
 }
 
-/** What a key may do: label, hint, the role it needs, and the scopes of each level. */
+/** What a key may do: label, hint, and the scopes of each level with the role or right that it needs. */
 const KEY_PERMISSIONS = [
-  { label: tr("Invoices and vendors"), hint: tr("Change: correct, tag, accept and answer questions"), role: "reader", levels: [[tr("Read"), ["read"]], [tr("Change"), ["read", "edit"], "editor"]] },
-  { label: tr("Add PDFs"), role: "editor", levels: [[tr("Allowed"), ["upload"]]] },
-  { label: tr("Collect invoices"), role: "editor", levels: [[tr("Allowed"), ["collect"]]] },
-  { label: tr("ERP transfers"), hint: tr("Preview and send. Also reads invoices"), role: "editor", levels: [[tr("Allowed"), ["read", "erp"]]] },
-  { label: tr("Payment data"), hint: tr("Amounts and payments for reports"), role: "reader", levels: [[tr("Read"), ["finance"]]] },
-  { label: tr("Notices from the ERP"), hint: tr("For the BillCraft page in ERPNext and Odoo"), role: "admin", levels: [[tr("Allowed"), ["notify"]]] },
-  { label: tr("Tags"), hint: tr("Change: create, rename and delete. Keys that read invoices see tags anyway"), role: "admin", settings: true, levels: [[tr("Change"), ["tags:change"]]] },
-  { label: tr("Tagging rules"), role: "admin", settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:change"]]] },
+  { label: tr("Invoices and vendors"), hint: tr("Change: correct, tag, accept and answer questions"), levels: [[tr("Read"), ["read"]], [tr("Change"), ["read", "edit"], "editor"]] },
+  { label: tr("Add PDFs"), levels: [[tr("Allowed"), ["upload"], "editor"]] },
+  { label: tr("Collect invoices"), levels: [[tr("Allowed"), ["collect"], "editor"]] },
+  { label: tr("ERP transfers"), hint: tr("Preview and send. Also reads invoices"), levels: [[tr("Allowed"), ["read", "erp"], "editor"]] },
+  { label: tr("Payment data"), hint: tr("Amounts and payments for reports"), levels: [[tr("Read"), ["finance"]]] },
+  { label: tr("Notices from the ERP"), hint: tr("For the BillCraft page in ERPNext and Odoo"), levels: [[tr("Allowed"), ["notify"], "admin"]] },
+  { label: tr("Tags"), hint: tr("Change: create, rename and delete. Keys that read invoices see tags anyway"), settings: true, levels: [[tr("Change"), ["tags:change"], "tags:change"]] },
+  { label: tr("Tagging rules"), settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:change"], "rules:change"]] },
 ];
 
 const ALL_ORGANIZATIONS = "*";
@@ -6758,9 +6772,9 @@ function keyDialog(key, saved) {
   // An organization that is gone stays empty, so that saving never widens the key by itself.
   const chosen = key?.all_organizations ? ALL_ORGANIZATIONS : key?.org_id || currentOrg, known = chosen === ALL_ORGANIZATIONS || S.orgs.some((org) => org.id === chosen);
   const organization = sel(known ? chosen : "", [...known ? [] : [["", tr("Choose an organization")]], ...S.orgs.map((org) => [org.id, org.name]), [ALL_ORGANIZATIONS, tr("All my organizations, including new ones")]], { "aria-label": tr("Organization") });
-  const choices = KEY_PERMISSIONS.filter((permission) => can(permission.role)).map((permission) => {
-    const levels = permission.levels.filter(([, , role]) => !role || can(role));
-    return { ...permission, levels, select: sel(String(Math.min(keyLevel(permission, key?.scopes || []), levels.length)), [["0", tr("No access")], ...levels.map(([label], index) => [String(index + 1), label])], { "aria-label": permission.label }) };
+  const choices = KEY_PERMISSIONS.flatMap((permission) => {
+    const levels = permission.levels.filter(([, , needed]) => !needed || (needed.includes(":") ? may(needed) : can(needed)));
+    return !levels.length ? [] : { ...permission, levels, select: sel(String(Math.min(keyLevel(permission, key?.scopes || []), levels.length)), [["0", tr("No access")], ...levels.map(([label], index) => [String(index + 1), label])], { "aria-label": permission.label }) };
   });
   const table = (settings) => {
     const rows = choices.filter((choice) => !!choice.settings === settings);
@@ -6772,7 +6786,8 @@ function keyDialog(key, saved) {
     h("div", { class: "key-columns" },
       h("div", {}, h("div", { class: "section-title" }, tr("Daily work")), table(false)),
       h("div", {}, settingsTable ? [h("div", { class: "section-title" }, tr("Settings")),
-        S.settings.programs_manage_settings ? null : h("p", { class: "notice small" }, trParts`These have no effect yet, because programs may not manage settings on this server. You can allow it under ${h("a", { href: "#/settings/server", onclick: (event) => event.target.closest(".modal-back").remove() }, tr("Settings → Server"))}.`),
+        S.settings.programs_manage_settings ? null : h("p", { class: "notice small" }, can("admin") ? trParts`These have no effect yet, because programs may not manage settings on this server. You can allow it under ${h("a", { href: "#/settings/server", onclick: (event) => event.target.closest(".modal-back").remove() }, tr("Settings → Server"))}.`
+          : tr("These have no effect yet, because programs may not manage settings on this server. An administrator can allow it.")),
         settingsTable] : null,
       h("p", { class: "muted small" }, tr("Only in the web interface: passwords and keys, bank details, people, and approving what a plugin may do.")))),
   ], [{ label: key ? tr("Save") : tr("Create and download"), class: "primary", onclick: async () => {
@@ -6883,7 +6898,7 @@ function accountPage() {
 
 const ROLE_HINTS = {
   admin: tr("Can do everything in all organizations, including all settings. Needs a passkey or codes from an app."),
-  editor: tr("Can add, review, edit, delete and export invoices, edit vendors and start collecting. No settings."),
+  editor: tr("Can add, review, edit, delete and export invoices, edit vendors and start collecting. Settings only as an administrator allows."),
   reader: tr("Can see and download invoices. Cannot change anything."),
 };
 
@@ -6906,7 +6921,7 @@ function peopleSettings() {
     const { people, server_password: serverPassword, server_password_works: serverPasswordWorks } = await api("GET", "/api/people");
     const orgNames = (person) => person.all_organizations ? tr("All organizations")
       : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || tr("No organization");
-    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, tr("You")) : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? trn(person.passkeys, "1 passkey", "{0} passkeys", person.passkeys) : null, person.codes ? tr("Codes") : null, person.role === "admin" && !person.passkeys && !person.codes ? tr("Sets up a second step at the next sign-in") : null].filter(Boolean).join(" · "),
+    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, tr("You")) : null], [[ROLE_LABELS[person.role], orgNames(person), person.passkeys ? trn(person.passkeys, "1 passkey", "{0} passkeys", person.passkeys) : null, person.codes ? tr("Codes") : null, person.role === "admin" && !person.passkeys && !person.codes ? tr("Sets up a second step at the next sign-in") : null].filter(Boolean).join(" · "), person.role === "editor" && rightPills(person.rights)],
       h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": tr`${person.name} lost their device`, onclick: () => confirmBox(tr("Lost device"), person.role === "admin" ? tr`This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it. They then set up a new second step.` : tr`This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.`, tr("Remove passkeys and codes"), async () => {
         await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}/devices`);
         if (person.id === S.state.person?.id) return location.reload();
@@ -7035,6 +7050,19 @@ function signInWays() {
     h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Second step after the password")), codes)];
 }
 
+/** The settings that an editor can get a right to. The first level is what every editor has. */
+const PERSON_RIGHTS = [
+  { label: tr("Tags"), hint: tr("Change: create, rename and delete"), name: "tags", levels: [tr("Read"), tr("Change")] },
+  { label: tr("Tagging rules"), name: "rules", levels: [tr("Read"), tr("Change")] },
+  { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), name: "mappings", levels: [tr("No access"), tr("Read"), tr("Change")] },
+  { label: tr("Organizations"), hint: tr("Change: their settings, and add new ones"), name: "organizations", levels: [tr("No access"), tr("Read"), tr("Change")] },
+];
+const personRight = ({ name, levels }, rights = []) => rights.includes(`${name}:change`) ? levels.length - 1 : rights.includes(`${name}:read`) ? levels.length - 2 : 0;
+const rightPills = (rights) => {
+  const given = PERSON_RIGHTS.map((right) => [right, personRight(right, rights)]).filter(([, level]) => level);
+  return given.length ? h("div", { class: "row", style: "flex-wrap:wrap;gap:5px;margin-top:7px" }, given.map(([right, level]) => h("span", { class: "pill" }, `${right.label}: ${right.levels[level]}`))) : null;
+};
+
 function personDialog(person, saved) {
   const name = inp(person?.name, { maxlength: 100, "aria-label": tr("Name"), autocomplete: "off" });
   const password = inp("", { type: "password", "aria-label": tr("Password"), autocomplete: "new-password", maxlength: 1000 });
@@ -7043,26 +7071,33 @@ function personDialog(person, saved) {
   const hint = h("div", { class: "hint" });
   const role = sel(person?.role || "editor", Object.entries(ROLE_LABELS), { "aria-label": tr("Role"), onchange: () => update() });
   const access = field(tr("Organizations"), h("div", { style: "display:grid;gap:6px" }, all, orgs.map(([, option]) => option)));
+  const rights = PERSON_RIGHTS.map((right) => ({ ...right, select: sel(String(personRight(right, person?.rights)), right.levels.map((label, level) => [String(level), label]), { "aria-label": right.label }) }));
+  const settings = h("div", {}, h("div", { class: "section-title" }, tr("Settings this person may change")),
+    h("div", { class: "rows key-permissions" }, rights.map((right) => rowItem(right.label, right.hint, right.select))),
+    h("p", { class: "muted small" }, tr("Only for administrators: people, server settings, backups, plugins, integrations and ERP connections.")),
+    h("p", { class: "muted small" }, tr("The keys of this person never get more than this.")));
   const update = () => {
     hint.textContent = ROLE_HINTS[role.value];
     access.hidden = role.value === "admin";
+    settings.hidden = role.value !== "editor";
     for (const [, option] of orgs) option.hidden = all.input.checked;
   };
   all.input.addEventListener("change", update);
   update();
-  modal(person ? tr`Edit ${person.name}` : tr("Add person"), [field(tr("Name"), name, tr("They sign in with it.")), field(tr("Role"), h("div", {}, role, hint)), access,
-    field(person ? tr("New password") : tr("Password"), secretField(password), person ? tr("Leave it empty to keep the current one. A new one signs the person out everywhere.") : tr("At least 10 characters. They can change it under their account."))],
+  modal(person ? tr`Edit ${person.name}` : tr("Add person"), [h("div", { class: "key-columns" }, h("div", {}, field(tr("Name"), name, tr("They sign in with it.")), field(tr("Role"), h("div", {}, role, hint)), access,
+    field(person ? tr("New password") : tr("Password"), secretField(password), person ? tr("Leave it empty to keep the current one. A new one signs the person out everywhere.") : tr("At least 10 characters. They can change it under their account."))), settings)],
   [{ label: person ? tr("Save") : tr("Add"), class: "primary", onclick: async () => {
     const organizations = orgs.filter(([, option]) => option.input.checked).map(([id]) => id);
     if (role.value !== "admin" && !all.input.checked && !organizations.length) throw new Error(tr("Choose at least one organization"));
     if (!person && !password.value) throw new Error(tr("Enter a password"));
-    const input = { name: name.value, role: role.value, all_organizations: all.input.checked, organizations: all.input.checked ? [] : organizations, password: password.value || null };
+    const input = { name: name.value, role: role.value, all_organizations: all.input.checked, organizations: all.input.checked ? [] : organizations, password: password.value || null,
+      rights: role.value !== "editor" ? [] : rights.filter(({ select }) => select.value !== "0").map(({ name, levels, select }) => `${name}:${Number(select.value) === levels.length - 1 ? "change" : "read"}`) };
     await adminRequest(person ? "PATCH" : "POST", person ? `/api/people/${encodeURIComponent(person.id)}` : "/api/people", input);
     account.people = true;
     if (person && person.id === S.state.person?.id) { await reload(); render(); }
     else await saved();
     toast(person ? tr("Saved") : tr`${name.value.trim()} can sign in now`);
-  } }]);
+  } }], true);
 }
 
 /** The outgoing mail server. Every organization uses the same one. */

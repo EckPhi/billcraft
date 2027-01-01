@@ -591,6 +591,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::notifications::SCHEMA)?;
     tx.execute_batch(crate::scheduled_backup::SCHEMA)?;
     tx.execute_batch(crate::people::SCHEMA)?;
+    crate::people::migrate(&tx)?;
     tx.execute_batch(crate::people::devices::SCHEMA)?;
     tx.execute_batch(crate::payment::key::SCHEMA)?;
     crate::financial::link::storage::migrate(&tx)?;
