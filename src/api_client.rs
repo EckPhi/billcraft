@@ -56,10 +56,7 @@ impl ApiClient {
             .header("X-Org", &self.org))
     }
     async fn response(&self, request: reqwest::RequestBuilder) -> Result<Value> {
-        let response = request
-            .send()
-            .await
-            .map_err(|_| CliError::new(Network, "Could not reach the selected server"))?;
+        let response = send(request).await?;
         let status = response.status();
         if !status.is_success() {
             // Remote error bodies are never echoed: they could reflect request data.
@@ -87,10 +84,62 @@ impl ApiClient {
             .bytes()
             .await
             .map_err(|_| CliError::new(Network, "Lost connection to the selected server"))?;
-        let mut value: Value = serde_json::from_slice(&body)
+        self.parsed(&body)
+    }
+    fn parsed(&self, body: &[u8]) -> Result<Value> {
+        let mut value: Value = serde_json::from_slice(body)
             .map_err(|_| CliError::new(Server, "Invalid server response"))?;
         redact(&mut value, self.secret.expose());
         Ok(value)
+    }
+    /// Like `json`, but a refusal says the reason that BillCraft gave, because the next step
+    /// depends on it. Only that one field is used, and never with the credential.
+    pub async fn explained(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value> {
+        let mut request = self.request(method, path)?;
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let body = self.explained_bytes(request).await?;
+        self.parsed(&body)
+    }
+    pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
+        self.explained_bytes(self.request(Method::GET, path)?).await
+    }
+    async fn explained_bytes(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
+        let response = send(request).await?;
+        let status = response.status();
+        let lost = |_| CliError::new(Network, "Lost connection to the selected server");
+        if status.is_success() {
+            return Ok(response.bytes().await.map_err(lost)?.into());
+        }
+        let code = status.as_u16();
+        let (kind, what) = match code {
+            401 => (Auth, "Credential was rejected"),
+            403 => (Auth, "Credential is not permitted for this command"),
+            404 => (NotFound, "Not found on the selected server"),
+            409 => (Conflict, "It changed in the meantime"),
+            300..=399 => (
+                Server,
+                "Server answered with a redirect; check the profile URL",
+            ),
+            400..=499 => (Rejected, "Server rejected request"),
+            _ => (Server, "Server failed to handle the request"),
+        };
+        let reason = match code {
+            300..=399 | 401 => None,
+            _ => response
+                .bytes()
+                .await
+                .ok()
+                .and_then(|body| reason(&body, self.secret.expose())),
+        };
+        let what = reason.unwrap_or_else(|| what.into());
+        fail(kind, format!("{what} (HTTP {code})"))
     }
     pub async fn json(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         let request = self.request(method, path)?;
@@ -142,6 +191,19 @@ impl ApiClient {
         .await
     }
 }
+async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    let response = request.send().await;
+    Ok(response.map_err(|_| CliError::new(Network, "Could not reach the selected server"))?)
+}
+
+/// The `error` text of a BillCraft answer, if it is a short line.
+fn reason(body: &[u8], secret: &str) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let text = value["error"].as_str()?.replace(secret, "[REDACTED]");
+    let short = !text.is_empty() && text.len() <= 500 && !text.chars().any(char::is_control);
+    short.then_some(text)
+}
+
 fn redact(value: &mut Value, secret: &str) {
     match value {
         Value::String(s) => *s = s.replace(secret, "[REDACTED]"),
@@ -168,6 +230,18 @@ mod tests {
         atomic::{AtomicBool, Ordering},
         Arc,
     };
+    #[test]
+    fn a_reason_is_one_short_line_without_the_credential() {
+        let read = |body: &str| reason(body.as_bytes(), "secret");
+        assert_eq!(
+            read(r#"{"error":"Bad secret here"}"#).as_deref(),
+            Some("Bad [REDACTED] here")
+        );
+        assert_eq!(read(r#"{"error":"two\nlines"}"#), None);
+        assert_eq!(read(r#"{"error":["x"]}"#), None);
+        assert_eq!(read("<html>"), None);
+        assert_eq!(read(&format!(r#"{{"error":"{}"}}"#, "x".repeat(501))), None);
+    }
     async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

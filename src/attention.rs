@@ -183,6 +183,18 @@ struct Counts {
     not_in_erp: usize,
 }
 
+impl Overview {
+    /// Leaves out everything that comes from bank data.
+    pub fn without_payments(mut self) -> Self {
+        self.issues
+            .retain(|issue| issue.kind != Kind::BankData && !about_payment(&issue.id));
+        self.totals.clear();
+        self.payments = None;
+        self.bank_data_old = false;
+        self
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct Overview {
     pub issues: Vec<Issue>,
@@ -906,6 +918,12 @@ pub struct Input {
     action: Action,
     #[serde(default)]
     reason: String,
+}
+
+impl Input {
+    pub fn about_payment(&self) -> bool {
+        about_payment(&self.issue) || self.issue.split(':').next() == Some("bank_data")
+    }
 }
 
 pub(crate) enum Refused {
