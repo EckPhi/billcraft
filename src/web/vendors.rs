@@ -464,10 +464,10 @@ pub(super) async fn assign(
                 .position(|doc| doc.id == id && doc.org_id == org.id && doc.deleted_at.is_none())
                 .ok_or_else(|| err(StatusCode::NOT_FOUND, "Invoice not found"))?;
             let doc = &state.documents[index];
-            if doc.status != DocStatus::Pending || doc.vendor_id != input.previous_vendor_id {
+            if doc.status == DocStatus::Ignored || doc.vendor_id != input.previous_vendor_id {
                 return Err(err(
                     StatusCode::CONFLICT,
-                    "The Inbox invoice changed. Reload it and try again.",
+                    "The invoice changed. Reload it and try again.",
                 ));
             }
             let vendor = match input.assignment {
@@ -506,6 +506,8 @@ pub(super) async fn assign(
         })
         .map_err(storage_failure)??;
     web.app.store.rules_wanted.notify_one();
+    // Exports of an accepted invoice can wait for a tag that depends on the vendor.
+    requeue_unblocked(&web.app);
     Ok(Json(json!({"vendor": vendor.as_ref().map(view)})))
 }
 
