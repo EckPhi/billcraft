@@ -13,6 +13,7 @@
   --green-soft: #dcf5e7;
   --amber: #d97706;
   --amber-soft: #fef3c7;
+  --warn-text: #92400e;
   --red: #dc2626;
   --red-soft: #fee2e2;
   --radius: 8px;
@@ -37,6 +38,7 @@
   --green-soft: #12301f;
   --pill-on: #6fd39d;
   --amber-soft: #3a2a08;
+  --warn-text: #fbbf24;
   --red-soft: #3b1212;
 }
 * { box-sizing: border-box; }
@@ -538,6 +540,11 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .seg a:focus-visible { outline: 2px solid var(--green); }
 .plugin-list { display: grid; gap: 8px; margin-top: 10px; }
 .plugin-list > .rowi, .plugin-grid > .rowi { border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+.plugin-pending { margin-bottom: 26px; }
+.plugin-pending > p { margin: 8px 0 0; }
+.plugin-pending-head .badge, .side-nav .badge { background: var(--primary); color: var(--primary-fg); }
+.side-nav .badge[hidden] { display: none; }
+.plugin-effect { font-size: 13px; margin-top: 3px; color: var(--warn-text); }
 .plugin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 8px; align-items: start; }
 .plugin-card { padding: 12px 14px; gap: 12px; flex-wrap: nowrap; }
 .plugin-row { flex-wrap: wrap; }

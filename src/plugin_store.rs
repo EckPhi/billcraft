@@ -19,6 +19,7 @@ mod http_source;
 pub mod included;
 pub mod missing;
 pub mod package;
+pub mod pending;
 pub(crate) mod wasm_archive;
 use package::version;
 use wasm_archive::Package as SourcePackage;
@@ -1237,6 +1238,8 @@ pub struct Preview {
     pub token: String,
     pub version: String,
     pub diff: String,
+    /// The change replaces edits of a person. The token covers them, so it fails after other edits.
+    pub edited: bool,
 }
 
 fn preview_token(installed: &PluginEntry, target: &Value) -> String {
@@ -1327,6 +1330,7 @@ pub async fn preview_selected(
         token: preview_token(&installed, &def),
         version,
         diff,
+        edited: installed.is_modified,
     })
 }
 
@@ -1520,6 +1524,7 @@ async fn preview_official(
         token,
         version: release.version.to_string(),
         diff,
+        edited: installed.is_modified,
     })
 }
 

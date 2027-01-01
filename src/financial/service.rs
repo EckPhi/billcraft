@@ -624,6 +624,22 @@ fn approved<'a>(state: &'a State, record: &Record) -> Option<&'a PluginEntry> {
         .filter(|entry| record.approval.as_ref() == Some(&package_revision(entry)))
 }
 
+/// The plugins of the connections that are on, and whether their current version is approved.
+pub fn approvals<'a>(
+    state: &'a State,
+    db: &rusqlite::Connection,
+    org: &str,
+) -> rusqlite::Result<Vec<(&'a PluginEntry, bool)>> {
+    let used = storage::used(db, org)?.into_iter();
+    let on = used.filter(|record| record.approval.is_some());
+    Ok(on
+        .filter_map(|record| {
+            let entry = adapter(state, &record.package)?;
+            Some((entry, approved(state, &record).is_some()))
+        })
+        .collect())
+}
+
 /// The main connection and its adapter, only while it is enabled and its package approved.
 pub(super) fn usable<'a>(
     state: &'a State,

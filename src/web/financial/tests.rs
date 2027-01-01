@@ -600,6 +600,17 @@ async fn a_package_update_needs_a_new_approval() {
     let before = fixture.connect(&erp.origin).await;
     fixture.test().await;
     fixture.publish(&adapter("1.1.0", HEALTH, "health"));
+    fixture
+        .call("POST", "/api/plugins/mock-erp/check", Value::Null)
+        .await;
+    let pending = "/api/plugins/pending";
+    let (_, waiting) = fixture.call("GET", pending, Value::Null).await;
+    assert_eq!(waiting["updates"][0]["id"], "mock-erp", "{waiting}");
+    assert_eq!(waiting["updates"][0]["version"], "1.1.0");
+    let affects = &waiting["updates"][0]["affects"];
+    assert_eq!(affects.as_array().unwrap().len(), 1);
+    assert_eq!(affects[0]["organization"]["id"], fixture.org);
+    assert_eq!(waiting["steps"], json!([]));
     let (_, preview) = fixture
         .call(
             "GET",
@@ -615,6 +626,16 @@ async fn a_package_update_needs_a_new_approval() {
 
     let after = fixture.overview().await;
     assert_eq!(after["connection"]["status"], "approval_required");
+    // The other organization does not use the ERP. Any organization shows the step.
+    let (_, waiting) = fixture
+        .call_as("other-org", "GET", pending, Value::Null)
+        .await;
+    assert_eq!(waiting["updates"], json!([]));
+    assert_eq!(waiting["steps"].as_array().unwrap().len(), 1, "{waiting}");
+    assert_eq!(waiting["steps"][0]["kind"], "erp");
+    assert_eq!(waiting["steps"][0]["package"], "mock-erp");
+    assert_eq!(waiting["steps"][0]["version"], "1.1.0");
+    assert_eq!(waiting["steps"][0]["organization"]["id"], fixture.org);
     assert_eq!(after["connection"]["id"], before["connection"]["id"]);
     assert_eq!(after["connection"]["last_test"], Value::Null);
     assert_eq!(fixture.test().await.0, StatusCode::BAD_REQUEST);
@@ -627,6 +648,8 @@ async fn a_package_update_needs_a_new_approval() {
     let (status, _) = fixture.call("PUT", &format!("{PATH}/enabled"), stale).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(fixture.enable().await.0, StatusCode::OK);
+    let (_, waiting) = fixture.call("GET", pending, Value::Null).await;
+    assert_eq!(waiting["steps"], json!([]));
     assert_eq!(fixture.test().await.0, StatusCode::OK);
 }
 

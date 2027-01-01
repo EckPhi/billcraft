@@ -606,6 +606,17 @@ impl Official {
         Ok(client)
     }
 
+    /// The last verified catalog, without asking for a newer one. A running refresh replaces the
+    /// file in one step, so this does not wait for it.
+    pub(super) async fn saved(&self, dir: &Path) -> Option<Snapshot> {
+        let (cached, index) = load_cache(&dir.join(CACHE)).await?;
+        Some(Snapshot {
+            index,
+            verified_at: cached.verified_at,
+            warning: None,
+        })
+    }
+
     pub(super) async fn snapshot(&self, dir: &Path, force: bool) -> Result<Snapshot> {
         let mut state = self.refresh.lock().await;
         let path = dir.join(CACHE);

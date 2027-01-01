@@ -381,6 +381,14 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         Value::Null,
     )
     .await?;
+    // The saved catalog is enough to list the update, also with the update check turned off.
+    store.update(|state| state.settings.check_for_updates = false);
+    let (status, pending) = call(&router, Method::GET, "/api/plugins/pending", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pending["updates"][0]["id"], lexware_id, "{pending}");
+    assert_eq!(pending["updates"][0]["sha256"], lexware_release["sha256"]);
+    assert_eq!(pending["updates"][0]["affects"], json!([]));
+    assert_eq!(pending["steps"], json!([]));
     assert_eq!(checked["latest_version"], lexware_update_version);
     let unknown = &available["plugins"][2];
     assert_eq!(

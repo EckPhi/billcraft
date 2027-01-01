@@ -25,6 +25,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     fail: (error) => errors.push(error),
     api: async (method, path, body) => {
       if (path === '/api/payment-ocr') return responses.ocr;
+      if (path.startsWith('/api/plugins/pending')) return { updates: [], steps: [], blocked: [], ...responses.pending };
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       if (method === 'POST' && path.endsWith('/check')) return check(path);
       if (method === 'GET') {
@@ -41,7 +42,8 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
   // The page with its header actions, as the settings show it.
   context.pluginsPage = (...args) => h('main', {}, context.pluginActions(), context.pluginsSettings(...args));
   const tree = context.pluginsPage();
-  return { context, tree, popups, calls, errors, messages, reloads, settle: () => new Promise(setImmediate) };
+  const pending = (value) => { responses = { ...responses, pending: value }; };
+  return { pending, context, tree, popups, calls, errors, messages, reloads, settle: () => new Promise(setImmediate) };
 }
 function nodes(tree) {
   return tree && typeof tree === 'object' ? [tree, ...tree.children.flatMap(nodes)] : [];
@@ -240,9 +242,9 @@ test('indexed store displays cached status and binds install and update to the s
     plugins: [{ file: 'new.json', name: 'New collector', location: '/new.json', kind: 'invoice-collector', version: '1.1.0', sha256 }],
     warning: 'Refresh unavailable',
     verified_at: '2026-12-23T12:00:00Z',
-    updates: { installed: { installed: '1', version: '1.1.0', sha256 } },
   };
-  const app = harness('official', { ...catalogs, [publisher]: reply });
+  const pending = { updates: [{ id: 'installed', version: '1.1.0', sha256, affects: [] }] };
+  const app = harness('official', { ...catalogs, [publisher]: reply, pending });
   app.context.S.pluginSources = [{ id: publisher, name: 'BillCraft Plugins', source_type: 'index' }];
   app.context.S.ui.pluginTab = publisher;
   app.context.S.plugins[0].source_category = publisher;
@@ -253,9 +255,8 @@ test('indexed store displays cached status and binds install and update to the s
   assert.match(text(tree), /Showing the last verified catalog/);
   assert.match(text(tree), /New collector/);
   assert.match(text(tree), /Refresh unavailable/);
-  const update = nodes(tree).find((node) => node.textContent === 'Update to 1.1.0');
-  await click(update);
-  assert.deepEqual(previews, [{ id: 'installed', operation: 'update', selected: reply.updates.installed }]);
+  await click(nodes(tree).find((node) => node.tag === 'button' && node.children.includes('Changes')));
+  assert.deepEqual(previews, [{ id: 'installed', operation: 'update', selected: pending.updates[0] }]);
   await click(nodes(tree).find((node) => node.children.includes('Install')));
   assert.deepEqual(app.calls.at(-1), {
     method: 'POST', path: '/api/plugins/install',
@@ -267,7 +268,8 @@ test('failed official refresh leaves cached offers visible and counts plugins as
   const publisher = 'billcraft-exporters';
   const warning = 'Refresh unavailable';
   const updates = { installed: { installed: '1', version: '1.1.0', sha256: 'a'.repeat(64) } };
-  const app = harness('official', { ...catalogs, [publisher]: { plugins: [], updates, warning } },
+  const pending = { updates: [{ id: 'installed', version: '1.1.0', sha256: 'a'.repeat(64), affects: [] }] };
+  const app = harness('official', { ...catalogs, pending, [publisher]: { plugins: [], updates, warning } },
     async () => ({ latest_version: '1.1.0', catalog_warning: warning }));
   app.context.S.pluginSources = [{ id: publisher, name: 'BillCraft Plugins', source_type: 'index' }];
   app.context.S.ui.pluginTab = publisher;
@@ -277,7 +279,7 @@ test('failed official refresh leaves cached offers visible and counts plugins as
   await app.context.checkAllPluginUpdates();
   const tree = app.context.pluginsPage();
   assert.match(text(tree), /0 updates available, 0 up to date, 0 failed, 2 unchecked/);
-  assert.ok(nodes(tree).some((node) => node.textContent === 'Update to 1.1.0'));
+  assert.ok(nodes(tree).some((node) => node.tag === 'button' && node.children.includes('Update')));
   await click(nodes(await menu(app, tree, 'Installed plugin')).find((node) => node.children.includes('Check for update')));
   assert.equal(app.messages.at(-1), 'Could not refresh the catalog. Cached update to version 1.1.0 is available.');
 });
@@ -298,6 +300,10 @@ test('updates that need a newer BillCraft are reported separately from failures'
   assert.match(result, /0 updates available, 0 up to date, 0 failed/);
   assert.ok(result.includes(`Installed plugin: ${message}`));
   assert.ok(result.includes(`Custom plugin: ${message}`));
+  // The list of updates names the official one, so the check does not repeat it.
+  app.pending({ blocked: [{ id: 'installed', ...blocked }] });
+  await app.context.loadPendingPlugins();
+  assert.equal(text(app.context.pluginsPage()).split(`Installed plugin: ${message}`).length, 2);
 
   const checkOne = async () => click(nodes(await menu(app, app.context.pluginsPage(), 'Installed plugin')).find((node) => node.children.includes('Check for update')));
   await checkOne();
@@ -613,14 +619,14 @@ test('updating a plugin keeps the scroll position and the shown catalog', async 
   const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
   const update = { installed: '1', version: '2', sha256: 'a' };
   const reply = { plugins: [], updates: { shop: update } };
-  let page = { scrollTop: 640 }, action, shown;
+  let page = { scrollTop: 640 }, action, shown, listed;
   const context = vm.createContext({
-    document: { querySelectorAll: (selector) => selector.startsWith('.main') ? [page] : [] }, h: () => ({}), toast() {}, reload: async () => {},
+    document: { querySelectorAll: (selector) => selector.startsWith('.main') ? [page] : [] }, h: () => ({}), toast() {}, fail(error) { throw error; }, reload: async () => {},
     modal: (title, body, actions) => { [action] = actions; },
-    api: async (method, path) => path.includes('/preview') ? { diff: '', version: '2', token: 't' } : path.includes('/catalog') ? { plugins: [], updates: {} } : {},
+    api: async (method, path) => path.includes('/preview') ? { diff: '', version: '2', token: 't' } : path.endsWith('/pending') ? { updates: [], steps: [], blocked: [] } : {},
   });
   // Drawing the page replaces its scroller.
-  context.render = () => { page = { scrollTop: 0 }; shown = vm.runInContext('pluginCatalogs.get("index")', context); };
+  context.render = () => { page = { scrollTop: 0 }; shown = vm.runInContext('pluginCatalogs.get("index")', context); listed = vm.runInContext('pendingPlugins', context); };
   vm.runInContext(cut('function renderInPlace(', 'function renderWithSearchFocus(') + cut('const pluginCatalogs =', '// Installs a package, first asking') + cut('async function previewPlugin(', 'async function managePluginSources('), context);
   context.reply = reply;
   vm.runInContext('pluginCatalogs.set("index", reply)', context);
@@ -629,5 +635,132 @@ test('updating a plugin keeps the scroll position and the shown catalog', async 
   assert.equal(page.scrollTop, 640);
   // A page without its catalog would be shorter and could not stay where it was.
   assert.ok(shown && !shown.loading);
-  assert.equal(Object.keys(shown.updates).length, 0);
+  assert.equal(listed.updates.length, 0, 'the installed update is no longer listed');
+});
+
+const erpUpdate = { id: 'erp', kind: 'erp', version: '2', sha256: 'b'.repeat(64),
+  affects: [{ organization: { id: 'org', name: 'My Company' }, destinations: [] }, { organization: { id: 'second', name: 'Second Company' }, destinations: [] }] };
+const button = (tree, label) => nodes(tree).find((node) => node.tag === 'button' && node.children.includes(label));
+
+test('Update all installs every update except those of edited plugins and goes on after a failure', async () => {
+  const update = (id) => ({ id, version: '2', sha256: null, affects: [] });
+  const app = harness('official', { ...catalogs, pending: { updates: [update('broken'), update('edited'), erpUpdate] } });
+  app.context.S.plugins.push({ id: 'broken', name: 'Broken', version: '1' }, { id: 'edited', name: 'Edited', version: '1', is_modified: true },
+    { id: 'erp', name: 'ERPNext', version: '1', kind: 'financial-integration', definition: { id: 'erpnext' } });
+  const calls = [];
+  const original = app.context.api;
+  app.context.api = async (method, path, body) => {
+    if (path.includes('/broken/')) throw new Error('Signature is invalid');
+    if (path.includes('/preview') || path.endsWith('/update')) { calls.push([method, path, body && { ...body }]); return { version: '2', token: 't' }; }
+    return original(method, path, body);
+  };
+  await app.settle();
+  let page = app.context.pluginsPage();
+  assert.match(text(page), /Pauses until you approve it again in My Company, Second Company/);
+  assert.match(text(page), /You edited this plugin/);
+  await click(button(page, 'Update all 2'));
+  assert.deepEqual(calls, [
+    ['GET', `/api/plugins/erp/preview?operation=update&version=2&sha256=${erpUpdate.sha256}`, undefined],
+    ['POST', '/api/plugins/erp/update', { version: '2', token: 't' }],
+  ]);
+  assert.deepEqual(app.messages, ['ERPNext updated']);
+  assert.match(text(app.context.pluginsPage()), /Broken: Signature is invalid/);
+});
+
+test('an update is not installed if another version appeared since it was listed', async () => {
+  const app = harness();
+  const posts = [];
+  app.context.api = async (method, path) => {
+    if (method === 'POST') posts.push(path);
+    return path.includes('/preview') ? { version: '3', token: 't' } : { updates: [], steps: [], blocked: [] };
+  };
+  const listed = { id: 'installed', version: '2', sha256: null, affects: [] };
+  await app.context.updatePlugins([listed]);
+  // The error goes away with the update that it is about.
+  assert.doesNotMatch(text(app.context.pluginsPage()), /The available version changed/);
+  app.context.api = async (method, path) => path.includes('/preview') ? { version: '3', token: 't' } : { updates: [listed], steps: [], blocked: [] };
+  await app.context.updatePlugins([listed]);
+  assert.match(text(app.context.pluginsPage()), /The available version changed/);
+  app.context.api = async (method, path) => {
+    if (method === 'POST') posts.push(path);
+    return path.includes('/preview') ? { version: '2', token: 't', edited: true } : { updates: [listed], steps: [], blocked: [] };
+  };
+  await app.context.updatePlugins([listed]);
+  assert.match(text(app.context.pluginsPage()), /Somebody edited this plugin/);
+  assert.deepEqual(posts, []);
+});
+
+test('a finished update does not draw another page again', async () => {
+  const app = harness();
+  let draws = 0, page = 'plugins';
+  app.context.renderInPlace = () => { draws++; };
+  app.context.parts = () => ['settings', page];
+  app.context.api = async (method, path) => { page = 'plugin'; return path.includes('/preview') ? { version: '2', token: 't' } : { updates: [], steps: [], blocked: [] }; };
+  await app.context.updatePlugins([{ id: 'installed', version: '2', sha256: null, affects: [] }]);
+  assert.equal(draws, 1, 'only when it starts');
+});
+
+test('a connection that somebody approved meanwhile is not reported as off', async () => {
+  const app = harness();
+  app.context.erpConnectionOf = (overview) => overview.connection;
+  app.context.api = async (method, path) => {
+    assert.equal(method, 'GET');
+    return path.startsWith('/api/plugins/pending') ? { updates: [], steps: [], blocked: [] } : { connection: { status: 'enabled' }, adapters: [] };
+  };
+  await app.context.turnOffStep({ id: 'erp', package: 'erpnext', name: 'ERPNext', kind: 'erp', organization: { id: 'org', name: 'My Company' } });
+  await app.settle();
+  assert.deepEqual(app.messages, ['This connection no longer waits for an approval']);
+});
+
+test('an ERP approval shows the requests and applies to the organization of the step', async () => {
+  const step = { id: 'erp', package: 'erpnext', name: 'ERPNext', version: '2', kind: 'erp', organization: { id: 'second', name: 'Second Company' }, destination: null };
+  const app = harness('official', { ...catalogs, pending: { steps: [step] } });
+  const connection = { package: 'erpnext', status: 'approval_required', revision: 'r1', copies: false, origin: 'https://erp.example.com/' };
+  const calls = [], dialogs = [];
+  Object.assign(app.context, {
+    erpConnectionOf: (overview) => overview.connection,
+    erpRequests: (adapter, origin) => adapter.endpoints.map((path) => ['Request', origin + path]),
+    modal: (title, body, actions) => dialogs.push({ body: app.context.h('div', {}, body), actions }),
+    api: async (method, path, body, org) => {
+      if (path === '/api/plugins/pending') return { updates: [], steps: calls.length ? [] : [step], blocked: [] };
+      if (!path.startsWith('/api/erp-connection')) return {};
+      if (method === 'PUT') calls.push([path, { ...body }, org]);
+      else assert.equal(org, 'second');
+      return { connection, adapters: [{ id: 'erpnext', package_revision: 'p2', endpoints: ['api/new'] }] };
+    },
+  });
+  await app.context.loadPendingPlugins();
+  const page = app.context.pluginsPage();
+  assert.match(text(page), /Finish these updates/);
+  await click(button(page, 'Approve and turn on'));
+  assert.equal(calls.length, 0, 'nothing is approved before the requests are shown');
+  assert.match(text(dialogs[0].body), /https:\/\/erp\.example\.com\/api\/new/);
+  await dialogs[0].actions[0].onclick();
+  await app.settle();
+  assert.deepEqual(calls, [['/api/erp-connection/enabled', { enabled: true, revision: 'r1', package_revision: 'p2', copies: false, turns_off: null }, 'second']]);
+  assert.doesNotMatch(text(app.context.pluginsPage()), /Finish these updates/);
+});
+
+test('a slow catalog does not hold back saved answers, and no answer from before a change is shown', async () => {
+  const app = harness();
+  await app.settle();
+  const answers = [];
+  app.context.api = () => new Promise((resolve) => answers.push((name) => resolve({ updates: [], steps: [{ id: 'erp', kind: 'erp', version: '2', organization: { id: 'org', name: 'My Company' }, name }], blocked: [] })));
+  const shown = () => vm.runInContext('pendingPlugins.steps[0]?.name', app.context);
+  const load = app.context.loadPendingPlugins;
+  load(); load();
+  answers[0]('first');
+  await app.settle();
+  load({ fetch: true });
+  assert.equal(shown(), 'first');
+  answers[1]('second');
+  await app.settle();
+  assert.equal(shown(), 'second');
+  load({ changed: true });
+  answers[2]('fetched before the change');
+  await app.settle();
+  assert.equal(shown(), 'second');
+  answers[3]('after the change');
+  await app.settle();
+  assert.equal(shown(), 'after the change');
 });
