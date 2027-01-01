@@ -83,7 +83,7 @@ test('another IBAN can replace the main one', async () => {
   app.show({}, [account(DE)]);
   assert.match(app.text(), /another IBAN than those saved for Muster GmbH/);
   app.tick('Add IBAN');
-  app.box('Replace the main IBAN').onchange({ target: { checked: true } });
+  app.box('Replace the default IBAN').onchange({ target: { checked: true } });
   await app.button().onclick();
   assert.equal(app.requests.length, 0);
   const [confirmation] = app.confirmations;

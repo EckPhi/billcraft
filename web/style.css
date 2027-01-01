@@ -630,6 +630,12 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .vendor-option { display: grid; gap: 3px; padding: 7px 9px; text-align: left; border: 0; border-radius: 5px; background: transparent; color: inherit; overflow-wrap: anywhere; }
 .vendor-option:hover, .vendor-option:focus-visible { background: var(--accent); }
 .vendor-lookup { margin-bottom: 12px; }
+.vendor-account-list { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
+.vendor-account-list legend { font-weight: 550; font-size: 13px; padding: 0; margin-bottom: 4px; }
+.vendor-account-list .hint { margin-top: 6px; }
+.vendor-account { display: grid; grid-template-columns: auto minmax(0, 1fr) 130px auto; gap: 8px; align-items: center; margin-bottom: 8px; }
+.vendor-account .check { margin: 0; align-items: center; }
+@media (max-width: 600px) { .vendor-account { grid-template-columns: minmax(0, 1fr) auto; } .vendor-account .check { grid-column: 1 / -1; } .vendor-account input[aria-label="IBAN"] { grid-column: 1 / -1; } }
 .register-source { display: grid; gap: 4px; justify-items: start; overflow-wrap: anywhere; }
 .merge-choice { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .merge-choice legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
