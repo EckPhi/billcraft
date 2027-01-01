@@ -6759,7 +6759,7 @@ async function keepLanguage() {
   }
   return false;
 }
-const languageRow = () => rowItem(tr("Language"), tr("Messages from the server and texts of plugins are still in English."), languageChoice());
+const languageRow = () => rowItem(tr("Language"), tr("Texts of plugins and notifications are still in English."), languageChoice());
 
 /** What the person can change about their own access. */
 function accountPage() {

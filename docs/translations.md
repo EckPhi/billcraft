@@ -4,7 +4,7 @@ The web interface is written in English. The English text in `web/app.js` is the
 
 People choose their language under **Your account**, **Settings** or on the sign-in page. BillCraft saves it with their sign-in, so that it applies on their other devices too. Without a sign-in, the browser remembers it. Until someone chooses a language, BillCraft is English, or in the language that was last used in the browser.
 
-German covers the web interface. Messages from the server and texts of plugins are still English.
+German covers the web interface and the messages that the server sends to it. Texts of plugins, notifications, logs on the server, the command line and messages for plugin authors are English.
 
 ## Add or change a text
 
@@ -21,8 +21,16 @@ Then add the key to each file in `web/languages/`. `node --test tests/web/*.test
 - Never compare a translated text or use it as a key. Use a state or an error code.
 - Names, notes and everything else that people or suppliers wrote stay as they are.
 
+## Messages from the server
+
+The server writes its messages in English, for the web interface as well as for the API and the command line. `web/languages/messages.<code>.js` has their translations. The key is the English text in `src/`, with `{0}`, `{1}` and so on for the values of `format!`.
+
+`serverText(message)` finds the entry by comparing the message with the keys. It also translates a message inside of another one, and several messages in a row. `api()` does this for errors. Use `serverText` wherever the page shows another message from the server, such as a reason or a problem, and compare only the message itself, not the result.
+
+When you add a message that people see in the web interface, add its translation too. When you change one, change its key. The tests find keys that no longer exist, but not messages without a translation.
+
 ## Add a language
 
-1. Copy `web/languages/de.js`, name it after the two-letter code of the language, and translate the texts. The number forms are those of [`Intl.PluralRules`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/PluralRules), for example `one`, `few` and `other`.
-2. Load the file in `web/index.html`, serve it in `src/web.rs`, and add it to `tests/web/language.cjs`.
+1. Copy `web/languages/de.js` and `web/languages/messages.de.js`, name them after the two-letter code of the language, and translate the texts. The number forms are those of [`Intl.PluralRules`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/PluralRules), for example `one`, `few` and `other`.
+2. Load the files in `web/index.html`, serve them in `src/web.rs`, and add them to `tests/web/language.cjs`.
 3. Add the language with its own name to `LANGUAGES` in `web/language.js`.

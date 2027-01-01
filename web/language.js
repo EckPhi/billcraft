@@ -9,7 +9,7 @@ const MESSAGES = {};
 // What people can choose, each in its own language.
 const LANGUAGES = { en: "English", de: "Deutsch" };
 
-// The choice in this browser. Without one it is English, because messages from the server are still in English.
+// The choice in this browser. Without one it is English, because texts of plugins are still in English.
 const chosenLanguage = localStorage.getItem("billcraft-language")?.match(/^[a-z]{2}$/)?.[0];
 const language = chosenLanguage || "en";
 // Dates, numbers and amounts: the chosen language, in the form used in the person's region.
