@@ -54,6 +54,8 @@ pub(crate) enum Kind {
     HigherPrice,
     MissingTag,
     MissingPdf,
+    /// Nobody knows how much the invoice is, so it cannot go to the ERP.
+    MissingTotal,
     /// A regular invoice of a vendor did not arrive.
     MissingInvoice,
     ExportFailed,
@@ -468,6 +470,10 @@ impl Builder<'_> {
                 let ids: Vec<_> = missing.iter().map(|group| &group.id).collect();
                 let detail = format!("Missing tag: {}", names.join(", "));
                 self.invoice(Kind::MissingTag, doc, "", json!(ids), detail);
+            }
+            if crate::missing_totals::missing(doc) {
+                let detail = "It has no total, so it cannot be sent to the ERP".into();
+                self.invoice(Kind::MissingTotal, doc, "", Value::Null, detail);
             }
             let readable = crate::store::validate_pdf_name(&doc.pdf_file).is_ok()
                 && std::fs::metadata(store.pdf_path(&doc.pdf_file))

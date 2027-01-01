@@ -43,7 +43,7 @@ billcraft erp retry ID
   currency. `invoices show` lists what BillCraft found in the PDF as `suggestions`. `--incomplete`
   accepts them anyway.
 - Read the warnings of `invoices show` before you accept: `price_notice` for a total much higher than usual,
-  `other_iban` and `not_invoice`. An invoice that shows another IBAN than the one saved for its vendor can only be
+  `other_iban` and `not_invoice`. An invoice that shows another IBAN than those saved for its vendor can only be
   accepted by a person in the web interface, and `invoices set --vendor` refuses it for an accepted invoice. An invoice with a price notice that a program accepted is listed under
   **Open Issues**.
 - `questions answer … --same keep-this` or `keep-other` moves the other document to the trash. Only a person can

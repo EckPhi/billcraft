@@ -395,14 +395,14 @@ test('copying invoice bank details keeps each account together and requires sele
     invoice_details: { accounts: [{ iban: 'first-iban' }, { bic: 'unrelated-bic' }, { iban: 'second-iban', bic: 'second-bic' }] },
   });
   assert.equal(accounts.length, 2);
-  const fields = { iban: { value: '' }, bic: { value: '' } };
+  const fields = { iban: { value: '' }, bic: { value: '' }, other_accounts: { value: '' } };
   ctx.vendorBankAccountOptions(accounts, fields, {});
   const buttons = nodes.filter((node) => node.children.includes('Copy account'));
-  assert.deepEqual(fields, { iban: { value: '' }, bic: { value: '' } });
+  assert.deepEqual(fields, { iban: { value: '' }, bic: { value: '' }, other_accounts: { value: '' } });
   buttons[1].attrs.onclick();
-  assert.deepEqual(fields, { iban: { value: 'second-iban' }, bic: { value: 'second-bic' } });
   buttons[0].attrs.onclick();
-  assert.deepEqual(fields, { iban: { value: 'first-iban' }, bic: { value: '' } });
+  buttons[0].attrs.onclick();
+  assert.deepEqual(fields, { iban: { value: 'second-iban' }, bic: { value: 'second-bic' }, other_accounts: { value: 'FIRS T-IB AN' } });
 });
 
 test('the Inbox vendor picker shows the selected source, detected-name OCR evidence, and supplier review', () => {

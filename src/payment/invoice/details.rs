@@ -1,7 +1,7 @@
 use super::{columns, credit, layout, period, Evidence, Suggestion};
 use crate::invoice_details::{
-    balance_label, label_key, printed_decimal, subtotal_label, total_label, AccountField, Details,
-    Field, Fields, ItemField, TaxField,
+    balance_label, label_key, payable_label, printed_decimal, subtotal_label, total_label,
+    weak_label, AccountField, Details, Field, Fields, ItemField, TaxField,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -258,7 +258,10 @@ pub(in crate::payment) fn scalar_from_quote(field: Field, quote: &str) -> Option
         return credit::credited_invoice(quote);
     }
     let pairs = columns::pairs_of_quote(quote);
-    if let Some(pair) = pairs.iter().find(|pair| scalar(&pair.label) == Some(field)) {
+    if let Some(pair) = pairs
+        .iter()
+        .find(|pair| scalar(&pair.label) == Some(field) && !weak_label(&pair.label))
+    {
         return scalar_value(field, pair);
     }
     (field == Field::DueDate)
@@ -549,12 +552,59 @@ fn add_scalar(
     }
 }
 
+/// A total without a clear label: the amount to pay, if the items or the tax add up to it, so that
+/// nothing was paid before. Or else a price that is the sum of all items. A higher amount on the
+/// pages can be the real total.
+pub(super) fn unlabelled_total(pages: &[layout::Page]) -> Option<(String, Evidence)> {
+    #[derive(Default)]
+    struct Only(Option<(String, Evidence)>, bool);
+    impl Only {
+        fn add(&mut self, value: String, place: Evidence) {
+            match &self.0 {
+                Some((known, _)) => self.1 |= *known != value,
+                None => self.0 = Some((value, place)),
+            }
+        }
+        fn value(self) -> Option<(String, Evidence)> {
+            self.0.filter(|_| !self.1)
+        }
+    }
+    let (mut payable, mut weak) = (Only::default(), Only::default());
+    let mut sums = columns::Sums::default();
+    for page in pages {
+        let lines: Vec<_> = invoice_lines(page).collect();
+        let texts: Vec<_> = lines.iter().map(|line| line.text.as_str()).collect();
+        for (line, pairs) in lines.iter().zip(columns::pairs(&texts)) {
+            sums.add(&line.text, &pairs);
+            for pair in &pairs {
+                let found = if payable_label(&pair.label) {
+                    &mut payable
+                } else if total_label(&pair.label) && weak_label(&pair.label) {
+                    &mut weak
+                } else {
+                    continue;
+                };
+                if let Some(value) = pair.amount().and_then(|raw| decimal(&raw, false)) {
+                    found.add(value, evidence(line, page.number));
+                }
+            }
+        }
+    }
+    let proven = |(value, _): &(String, Evidence)| sums.contain(value) && sums.highest(value);
+    let payable = payable.value().filter(proven);
+    payable.or_else(|| weak.value().filter(proven))
+}
+
 pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions {
     let mut result = DetailedSuggestions::default();
     let mut table = None;
     let mut conflicts = BTreeSet::new();
+    // The sum before tax, if no label says it clearly.
+    let mut weak = Fields::new();
+    let mut weak_conflicts = BTreeSet::new();
     let mut prior = None;
     let mut invoice_seen = false;
+    let unlabelled = unlabelled_total(pages);
     let mut pages: Vec<_> = pages.iter().collect();
     pages.sort_by_key(|page| page.number);
     let first = pages.first().map(|page| page.number);
@@ -633,12 +683,12 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
                 };
                 scalars = true;
                 if let Some(value) = scalar_value(key, pair) {
-                    add_scalar(
-                        &mut result.details.fields,
-                        &mut conflicts,
-                        key,
-                        suggestion(value, line, page.number),
-                    );
+                    let (fields, conflicts) = if weak_label(&pair.label) {
+                        (&mut weak, &mut weak_conflicts)
+                    } else {
+                        (&mut result.details.fields, &mut conflicts)
+                    };
+                    add_scalar(fields, conflicts, key, suggestion(value, line, page.number));
                     if matches!(
                         key,
                         Field::Subtotal | Field::Total | Field::OutstandingBalance
@@ -719,6 +769,22 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
             table = None;
         }
         push_account(&mut account, &mut result.details);
+    }
+    if !conflicts.contains(&Field::Total) && !result.details.fields.contains_key(&Field::Total) {
+        let fields = &mut result.details.fields;
+        if let Some((value, evidence)) = unlabelled {
+            let total = Suggestion {
+                ocr: false,
+                e_invoice: false,
+                value,
+                evidence,
+            };
+            fields.insert(Field::Total, Some(total));
+            let subtotal = weak.remove(&Field::Subtotal).flatten();
+            if let Some(subtotal) = subtotal.filter(|_| !conflicts.contains(&Field::Subtotal)) {
+                fields.entry(Field::Subtotal).or_insert(Some(subtotal));
+            }
+        }
     }
     result.several_credited = conflicts.contains(&Field::CreditedInvoice);
     if !invoice_seen && result.details.fields.is_empty() && result.details.items.is_none() {

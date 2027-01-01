@@ -102,3 +102,35 @@ test('ignoring needs a reason, and links lead to the cause', async () => {
   const changed = context.issueRow(issue({ decisions: [{ action: 'ignored', reason: 'x', at: 'Monday', applies: false }] }), decide);
   assert.match(text(changed), /Open again, because something changed since Monday/);
 });
+
+test('totals are filled in from the PDFs only for ticked invoices', async () => {
+  const { context, modals } = harness();
+  const sent = [], toasts = [], failed = [];
+  const row = (extra) => ({ id: 'a', vendor: 'Shop', number: 'R-1', date: '2026-11-12', type: 'invoice', total: '11.9', currency: 'EUR',
+    evidence: { page: 1, quote: 'Invoice total   €11.90' }, ocr: false, problem: null, ...extra });
+  const rows = [row(), row({ id: 'b', number: 'R-2', total: null, currency: null, evidence: null, problem: 'The PDF shows no clear total' }), row({ id: 'c', number: 'R-3' })];
+  Object.assign(context, { currentOrg: 'o', fail: (error) => failed.push(error), toast: (message) => toasts.push(message), reload: async () => {}, paymentSource() {},
+    api: async (method, path, body) => method === 'GET' ? { rows, count: 3 } : (sent.push(body), { saved: body.totals.length }) });
+  let refreshed = 0;
+  await context.fillTotals(async () => { refreshed += 1; });
+  const [dialog] = modals;
+  const find = (label) => walk(dialog.body).find((node) => node.attrs['aria-label'] === label);
+  const tick = (number) => find(`Save the total of Shop ${number}`);
+  for (const number of ['R-1', 'R-2', 'R-3']) tick(number).checked = tick(number).attrs.checked;
+  assert.deepEqual(['R-1', 'R-2', 'R-3'].map((number) => tick(number).checked), [true, false, true]);
+  assert.match(text(dialog.body), /The PDF shows no clear total/);
+  assert.match(text(dialog.body), /Invoice total €11\.90/);
+  tick('R-3').checked = false;
+  tick('R-2').checked = true;
+  await assert.rejects(dialog.actions[0].onclick(), /Shop R-2 needs a total/);
+  find('Total of Shop R-2').value = '5,5';
+  find('Currency of Shop R-2').value = 'eur';
+  find('Currency of Shop R-2').attrs.oninput();
+  assert.equal(tick('R-2').checked, true);
+  await dialog.actions[0].onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ totals: [{ id: 'a', total: '11.90', currency: 'EUR' }, { id: 'b', total: '5.5', currency: 'EUR' }] }]);
+  assert.deepEqual([toasts, refreshed, failed], [['2 totals saved'], 1, []]);
+  const group = (can) => { context.can = can; return button(context.issueList(data([issue({ kind: 'missing_total', amount: null, due: null })]), view(), actions), 'Fill in totals'); };
+  assert.ok(group(() => true));
+  assert.equal(group(() => false), undefined);
+});

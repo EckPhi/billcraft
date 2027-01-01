@@ -3,6 +3,7 @@
 use super::layout;
 use crate::invoice_details::{
     balance_label, bare_total_label, label_key, printed_decimal, subtotal_label, total_label,
+    weak_label,
 };
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -559,7 +560,11 @@ fn contradictions(lines: &[&str], found: &[Vec<Pair>]) -> BTreeSet<usize> {
             .filter_map(|(line, pair)| Some((line, cents(&pair.amount()?)?)))
             .collect()
     };
-    let (nets, totals) = (sums(subtotal_label), sums(total_label));
+    let mut nets = sums(|label| subtotal_label(label) && !weak_label(label));
+    let mut totals = sums(|label| total_label(label) && !weak_label(label));
+    if nets.is_empty() && totals.is_empty() {
+        (nets, totals) = (sums(subtotal_label), sums(total_label));
+    }
     if nets.is_empty() && totals.is_empty() {
         return BTreeSet::new();
     }
@@ -711,6 +716,74 @@ fn adds_up<'a>(
     }
     // Each tax rate can be rounded.
     sums.iter().any(|sum| (sum.abs() - total).abs() < 0.05)
+}
+
+/// What the amounts of the pages add up to, with tax.
+#[derive(Default)]
+pub(super) struct Sums {
+    items: f64,
+    /// The rows of a tax table.
+    table: f64,
+    /// The only sum before tax, and the tax in lines of its own.
+    net: Option<f64>,
+    several_nets: bool,
+    tax: f64,
+    highest: f64,
+}
+
+impl Sums {
+    pub fn add(&mut self, line: &str, pairs: &[Pair]) {
+        static DATE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\d{1,2}\.\s?\d{1,2}\.\s?\d{2,4}").expect("date with dots")
+        });
+        for pair in pairs.iter().filter(|pair| subtotal_label(&pair.label)) {
+            if let Some(net) = pair.amount().and_then(|raw| cents(&raw)) {
+                self.several_nets |= self.net.is_some_and(|known| known != net);
+                self.net = Some(net);
+            }
+        }
+        if let Some((_, _, tax)) = tax_line(line) {
+            self.tax += tax;
+        }
+        let plain = RATE.replace_all(line, " % ");
+        let plain = DATE.replace_all(&plain, " ");
+        let number = |c: char| c.is_ascii_digit();
+        let amounts: Vec<_> = AMOUNT
+            .find_iter(&plain)
+            // "37.500" has no cents.
+            .filter(|raw| !plain[raw.end()..].starts_with(number))
+            .filter_map(|raw| cents(raw.as_str()))
+            .collect();
+        self.highest = amounts.iter().copied().fold(self.highest, f64::max);
+        let (Some(rate), [first, .., last]) = (rate(line), &amounts[..]) else {
+            return;
+        };
+        let whole = 1. + rate / 100.;
+        if amounts.len() == 2 && (first * rate / 100. - last).abs() < 0.02 {
+            self.table += first + last;
+            return;
+        }
+        // The price of one piece before tax, and the sum of the row with tax.
+        let count = (last / (first * whole)).round();
+        let rounding = 0.01 + 0.006 * count;
+        if (1. ..=50.).contains(&count) && (first * whole * count - last).abs() < rounding {
+            self.items += last;
+        }
+    }
+
+    pub fn contain(&self, amount: &str) -> bool {
+        let Some(value) = cents(amount).filter(|value| *value > 0.) else {
+            return false;
+        };
+        let same = |sum: f64| (sum - value).abs() < 0.005;
+        let taxed = self.net.filter(|_| !self.several_nets && self.tax > 0.);
+        same(self.items) || same(self.table) || taxed.is_some_and(|net| same(net + self.tax))
+    }
+
+    /// Whether no higher amount is printed, such as one with shipping costs.
+    pub fn highest(&self, amount: &str) -> bool {
+        cents(amount).is_some_and(|value| value + 0.005 > self.highest)
+    }
 }
 
 /// The line, rate and amount of the tax, if the page prints it only once.

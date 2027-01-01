@@ -86,8 +86,7 @@ impl Field {
             Self::TaxId => profile.tax_id.clone_from(&other.tax_id),
             Self::VatId => profile.vat_id.clone_from(&other.vat_id),
             Self::Bank => {
-                profile.iban.clone_from(&other.iban);
-                profile.bic.clone_from(&other.bic);
+                profile.set_main_account(other.iban.clone(), other.bic.clone());
             }
             Self::Acceptance => vendor.acceptance = from.acceptance.clone(),
             Self::Rhythm => vendor.rhythm = from.rhythm,
@@ -332,6 +331,16 @@ fn combined(pair: &Pair, choices: &BTreeMap<Field, Side>) -> Result<Vendor, Refu
             field.set(&mut vendor, duplicate);
         }
     }
+    // Both vendors are the same company, so all their accounts stay known for matching payments.
+    for profile in [&keep.profile, &duplicate.profile] {
+        let main = BankAccount {
+            iban: profile.iban.clone(),
+            bic: profile.bic.clone(),
+        };
+        for account in std::iter::once(&main).chain(&profile.other_accounts) {
+            vendor.profile.add_account(account.clone());
+        }
+    }
     vendor.register_source = register_source(keep, duplicate, &sides)?;
     let own = [&keep.name, &duplicate.name];
     let others = own
@@ -381,7 +390,7 @@ pub(in crate::web) async fn merge(
         }
         let vendor = combined(&pair, &input.choices)?;
         let other_terms = vendor.acceptance != pair.keep.acceptance
-            || vendor.profile.iban != pair.keep.profile.iban;
+            || !vendor.profile.ibans().eq(pair.keep.profile.ibans());
         let mut invoices = 0;
         for doc in state
             .documents
