@@ -504,3 +504,60 @@ async fn a_collected_credit_note_waits_for_the_number_in_its_pdf() {
     assert_eq!(world.doc("same").status, DocStatus::Pending);
     world.exported("other").await;
 }
+
+/// A file in the Inbox as versions before 2.11 saved it.
+fn from_old_version(world: &World, id: &str, number: &str) {
+    world.upload(id);
+    world.edit(id, |doc| {
+        (doc.invoice_id, doc.status) = (number.into(), DocStatus::Pending);
+        (doc.same_invoice, doc.type_check) = (None, None);
+        doc.metadata.clear();
+    });
+}
+
+#[tokio::test]
+async fn a_file_name_that_an_older_version_saved_as_the_number_is_replaced() {
+    let world = World::new();
+    from_old_version(&world, "mail", "Rechnung_RE-2026-17_AN-80_1067");
+    world.read("mail", INVOICE);
+    let doc = world.doc("mail");
+    assert_eq!(doc.invoice_id, "");
+    assert_eq!(doc.file_name(), "Rechnung_RE-2026-17_AN-80_1067.pdf");
+    assert!(!open(&doc));
+    // A copy from the website with other bytes is recognized.
+    world.add("portal", json!({"invoice_id": "630:380"}));
+    world.read("portal", INVOICE);
+    assert_eq!(world.with("portal"), ["mail"]);
+}
+
+#[tokio::test]
+async fn a_number_that_can_be_from_a_person_stays() {
+    let world = World::new();
+    let printed = format!("{INVOICE}Kennung: AB RE-2026-17\n");
+    for (id, number, content) in [
+        ("same", "RE 2026/17", INVOICE),
+        ("other", "Scan_0815", INVOICE),
+        ("printed", "AB-RE-2026-17", printed.as_str()),
+    ] {
+        from_old_version(&world, id, number);
+        world.read(id, content);
+        assert_eq!(world.doc(id).invoice_id, number);
+    }
+    let name = "Rechnung_RE-2026-17_1067";
+    for (id, change) in [
+        (
+            "amount",
+            (|doc| doc.amount = Some(119.0)) as fn(&mut Document),
+        ),
+        ("accepted", |doc| doc.status = DocStatus::Accepted),
+        ("reviewed", |doc| {
+            let reviewed = json!(["invoice_id"]);
+            doc.metadata.insert("invoice_ocr_reviewed".into(), reviewed);
+        }),
+    ] {
+        from_old_version(&world, id, name);
+        world.edit(id, change);
+        world.read(id, INVOICE);
+        assert_eq!(world.doc(id).invoice_id, name, "{id}");
+    }
+}
