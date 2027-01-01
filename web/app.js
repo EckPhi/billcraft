@@ -6130,12 +6130,16 @@ function notificationForm(data, redraw, body) {
     backup: toggle(tr("Backups"), tr("The scheduled backup of the whole installation failed or is overdue."), settings.backup),
     other: toggle(tr("Missing data and other failures"), tr("Missing tags, PDFs and due dates, failed exports, ERP records, ERP keys that expire and old bank data."), settings.other),
   };
+  // A new setup starts with the language of the person. An existing one stays as it was.
+  const fresh = !history.length && !Object.values(kinds).some((kind) => kind.input.checked);
+  const messageLanguage = sel(settings.language || (fresh ? language : "en"), Object.entries(LANGUAGES), { "aria-label": tr("Language of the messages") });
   const details = toggle(tr("Name the invoices"), tr("Adds the name of the organization, vendors, invoice numbers, amounts and account names. Without this, a message only has numbers."), settings.details);
   const email = rowItem(tr("Email address"), null, recipient), noServer = h("div", {}, mailServerNotice());
+  const inLanguage = rowItem(tr("Language of the messages"), null, messageLanguage);
   const hook = rowItem(tr("Webhook address"), tr("Receives JSON by POST. The address can contain a secret, so BillCraft never shows it again."), url);
   const chat = rowItem(tr("Service address"), [tr`The address contains a token, so BillCraft never shows it again. Supported: ${data.services.join(", ")}. `,
     h("a", { href: "https://github.com/EckPhi/billcraft/blob/main/docs/tagging.md#chat-and-push-services", target: "_blank", rel: "noopener" }, tr("How to write an address"))], service);
-  const draw = () => { email.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; noServer.hidden = channel.value !== "email"; };
+  const draw = () => { email.hidden = channel.value !== "email"; chat.hidden = channel.value !== "service"; hook.hidden = channel.value !== "webhook"; inLanguage.hidden = channel.value === "webhook"; noServer.hidden = channel.value !== "email"; };
   channel.addEventListener("change", draw);
   draw();
   // An address of a channel that is not chosen stays as it was, because no test covers it.
@@ -6144,6 +6148,7 @@ function notificationForm(data, redraw, body) {
     channel: channel.value, recipient: recipient.value, url: address("webhook", url), service: address("service", service), hour: Number(hour.value),
     before_due: kinds.before.input.checked ? Number(days.value) : null, overdue: kinds.overdue.input.checked,
     monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, missing_invoices: kinds.missing_invoices.input.checked, backup: kinds.backup.input.checked, other: kinds.other.input.checked, details: details.input.checked,
+    language: messageLanguage.value,
   });
   const run = (work, done) => async (event) => {
     const button = event.currentTarget;
@@ -6182,7 +6187,7 @@ function notificationForm(data, redraw, body) {
     h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field(tr("Days before the due date"), days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.backup, kinds.other),
     h("div", { class: "section-title" }, tr("How")),
     noServer,
-    h("div", { class: "rows" }, rowItem(tr("Channel"), null, channel), email, chat, hook, rowItem(tr("Not before"), tr("Hour of the day, from 0 to 23."), hour)),
+    h("div", { class: "rows" }, rowItem(tr("Channel"), null, channel), email, chat, hook, inLanguage, rowItem(tr("Not before"), tr("Hour of the day, from 0 to 23."), hour)),
     bar.testRow,
     h("div", { class: "card", style: "margin-top:12px" }, details),
     history.length ? h("div", { class: "section-title" }, tr("Last notifications")) : null,
@@ -6759,7 +6764,7 @@ async function keepLanguage() {
   }
   return false;
 }
-const languageRow = () => rowItem(tr("Language"), tr("Texts of plugins and notifications are still in English."), languageChoice());
+const languageRow = () => rowItem(tr("Language"), tr("Texts of plugins are still in English."), languageChoice());
 
 /** What the person can change about their own access. */
 function accountPage() {

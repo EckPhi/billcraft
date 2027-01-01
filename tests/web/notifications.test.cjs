@@ -42,7 +42,8 @@ test('saving keeps a secret address unless a person enters another one', async (
   const form = context.notificationForm({ settings: settings(), history: [], ...rest }, async () => {});
   assert.equal(labelled(form, 'Webhook address').value, '');
   await button(form, 'Save').attrs.onclick({ currentTarget: {} });
-  const { paused, ...expected } = settings();
+  // Who set this up before there was a choice got English messages.
+  const { paused, ...expected } = settings({ language: 'en' });
   assert.deepEqual(calls, [['PUT', '/api/notifications', expected]]);
   labelled(form, 'Webhook address').value = 'https://example.com/new';
   assert.deepEqual([...context.bar.connection()], ['webhook', 'https://example.com/new']);

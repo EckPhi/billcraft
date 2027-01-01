@@ -5,6 +5,7 @@
 use crate::attention::{self, Action, Issue, Kind, Overview};
 use crate::export::package::http_url;
 use crate::export::{host, runtime::Failure};
+use crate::language::{self, translate};
 use crate::model::{new_id, FailureCode, Organization, SmtpSettings};
 use crate::store::Store;
 use anyhow::{ensure, Context, Result};
@@ -93,6 +94,9 @@ pub struct Settings {
     /// Also names vendors, invoices, amounts and accounts, instead of only numbers.
     #[serde(default)]
     pub details: bool,
+    /// The language of emails and of messages to a service, such as `de`. Empty: English.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
     /// Set in a restored copy, so that only one installation sends messages.
     #[serde(default)]
     pub paused: bool,
@@ -114,6 +118,10 @@ impl Settings {
     }
 
     pub fn check(&self) -> Result<()> {
+        ensure!(
+            self.language.is_empty() || language::CODES.contains(&self.language.as_str()),
+            "Choose a language that BillCraft has"
+        );
         ensure!(self.hour < 24, "Choose an hour from 0 to 23");
         ensure!(
             self.before_due.is_none_or(|days| days <= 60),
@@ -207,8 +215,9 @@ fn label(kind: Kind) -> &'static str {
 }
 
 /// The name of the organization can be the name of a customer, so it needs the details as well.
-fn subject(what: &str, org: &Organization, details: bool) -> String {
-    match details {
+fn subject(what: &str, org: &Organization, settings: &Settings) -> String {
+    let what = translate(&settings.language, what);
+    match settings.details {
         true => format!("BillCraft: {what} ({})", org.name),
         false => format!("BillCraft: {what}"),
     }
@@ -228,21 +237,28 @@ impl Message {
     }
 }
 
-fn message(id: &str, org: &Organization, issues: &[&Issue], hold: bool, details: bool) -> Message {
+fn message(
+    id: &str,
+    org: &Organization,
+    issues: &[&Issue],
+    hold: bool,
+    settings: &Settings,
+) -> Message {
+    // Programs read the JSON of a webhook, so only the text has another language.
+    let text = |message: &str| translate(&settings.language, message);
     let mut counts: BTreeMap<Kind, usize> = BTreeMap::new();
     for issue in issues {
         *counts.entry(issue.kind).or_default() += 1;
     }
     let mut lines: Vec<_> = counts
         .iter()
-        .map(|(kind, count)| format!("{}: {count}", label(*kind)))
+        .map(|(kind, count)| format!("{}: {count}", text(label(*kind))))
         .collect();
     if hold {
         lines.push(String::new());
-        lines.push(
-            "Reminders about payments wait, because the bank data is not recent or not complete."
-                .into(),
-        );
+        lines.push(text(
+            "Reminders about payments wait, because the bank data is not recent or not complete.",
+        ));
     }
     let mut body = json!({
         "type": "open_issues", "id": id,
@@ -250,24 +266,24 @@ fn message(id: &str, org: &Organization, issues: &[&Issue], hold: bool, details:
             .collect::<Vec<_>>(),
         "payments_on_hold": hold,
     });
-    if details {
+    if settings.details {
         body["organization"] = json!(org.name);
         let listed = &issues[..issues.len().min(LISTED)];
         lines.push(String::new());
         for issue in listed {
             let mut parts = vec![issue.vendor.clone(), issue.invoice_number.clone()];
             parts.retain(|part| !part.is_empty());
-            parts.push(issue.detail.clone());
+            parts.push(text(&issue.detail));
             if let Some(amount) = &issue.amount {
                 parts.push(format!("{} {}", amount.amount, amount.currency));
             }
             if let Some(due) = issue.due {
-                parts.push(format!("due {due}"));
+                parts.push(text(&format!("due {due}")));
             }
             lines.push(format!("- {}", parts.join(", ")));
         }
         if listed.len() < issues.len() {
-            lines.push(format!("and {} more", issues.len() - listed.len()));
+            lines.push(text(&format!("and {} more", issues.len() - listed.len())));
         }
         body["issues"] = listed
             .iter()
@@ -279,14 +295,14 @@ fn message(id: &str, org: &Organization, issues: &[&Issue], hold: bool, details:
             .collect();
     }
     lines.push(String::new());
-    lines.push("Open BillCraft to see everything under Open Issues.".into());
+    lines.push(text("Open BillCraft to see everything under Open Issues."));
     let what = match issues.len() {
         1 => "1 open issue".to_owned(),
         count => format!("{count} open issues"),
     };
     Message {
         id: id.into(),
-        subject: subject(&what, org, details),
+        subject: subject(&what, org, settings),
         text: lines.join("\n"),
         body,
     }
@@ -468,8 +484,11 @@ pub(crate) async fn test(
         body["organization"] = json!(org.name);
     }
     let message = Message {
-        subject: subject("test notification", org, settings.details),
-        text: "Notifications from BillCraft arrive here.".into(),
+        subject: subject("test notification", org, &settings),
+        text: translate(
+            &settings.language,
+            "Notifications from BillCraft arrive here.",
+        ),
         body,
         id,
     };
@@ -628,7 +647,7 @@ fn choose(
         return Ok(None);
     }
     let hold = old && settings.payments();
-    let mut message = message(&id, org, &issues, hold, settings.details);
+    let mut message = message(&id, org, &issues, hold, settings);
     let mut attempts = 1;
     if waiting.is_some() {
         let (digest, before): (String, u32) = db.query_row(
@@ -644,7 +663,7 @@ fn choose(
                 [&id, &now.to_rfc3339()],
             )?;
             id = new_id();
-            message = self::message(&id, org, &issues, hold, settings.details);
+            message = self::message(&id, org, &issues, hold, settings);
         }
     }
     for issue in &issues {
@@ -771,4 +790,32 @@ pub(crate) fn remove_org(db: &Connection, org: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM notified_issues WHERE org=?1", [org])?;
     db.execute("DELETE FROM notification_checks WHERE org=?1", [org])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_text_of_a_message_has_the_chosen_language() {
+        let org = json!({"id": "a", "name": "Example", "created_at": "2026-12-01T00:00:00Z"});
+        let org: Organization = serde_json::from_value(org).unwrap();
+        let settings = |language: &str| -> Settings {
+            let value = json!({"channel": "email", "details": true, "language": language});
+            serde_json::from_value(value).unwrap()
+        };
+        let german = message("id", &org, &[], true, &settings("de"));
+        assert_eq!(german.subject, "BillCraft: 0 offene Probleme (Example)");
+        assert!(german
+            .text
+            .contains("Erinnerungen an Zahlungen warten, weil"));
+        let english = message("id", &org, &[], true, &settings(""));
+        assert_eq!(english.subject, "BillCraft: 0 open issues (Example)");
+        assert_eq!(english.body, german.body);
+        for kind in [Kind::Overdue, Kind::MissingTotal, Kind::Backup] {
+            assert_ne!(translate("de", label(kind)), label(kind));
+        }
+        assert_eq!(translate("de", "due 2026-12-24"), "fällig am 24.12.2026");
+        assert!(settings("de").check().is_ok() && settings("xx").check().is_err());
+    }
 }
