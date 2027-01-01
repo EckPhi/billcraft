@@ -184,13 +184,16 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
         Command::Add(what, change) => {
             let mut body = json!({"kind": what, "name": change.name});
             let mut settings = None;
-            if what == "test" {
-                settings = Some(test_invoices());
-            } else if what != "email" {
-                let plugins = collectors(client).await?;
+            if what != "email" {
+                let mut plugins = collectors(client).await?;
+                plugins.push(test_invoices());
                 let id = find(&plugins, &what, "plugin", by_name)?;
-                body["kind"] = "plugin".into();
-                body["plugin_id"] = id.as_str().into();
+                if id == "test" {
+                    body["kind"] = "test".into();
+                } else {
+                    body["kind"] = "plugin".into();
+                    body["plugin_id"] = id.as_str().into();
+                }
                 settings = plugins.into_iter().find(|plugin| plugin["id"] == *id);
             }
             if what == "email" {
@@ -204,7 +207,7 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
             fill(&mut body, change, settings.as_ref())?;
             let saved = post(client, "/api/integrations", body).await?;
             let mut text = format!("Added integration {}", line(&saved));
-            if what != "test" {
+            if saved["kind"] != "test" {
                 text += "\nIf it needs a password, a person has to enter it in the web interface under Collect";
             }
             text += &format!("\nTry it with: collect --only {}", str_of(&saved["id"]));
@@ -318,10 +321,13 @@ fn describe(settings: &[Value]) -> String {
         let options = setting["options"].as_array().into_iter().flatten();
         let options: Vec<_> = options.map(|option| option["value"].to_string()).collect();
         format!(
-            "\n  Setting {}: {}, {}{}{}",
+            "\n  Setting {}: {}{}{}{}",
             str_of(&setting["setting"]),
             setting["type"].as_str().unwrap_or("string"),
-            str_of(&setting["title"]),
+            match str_of(&setting["title"]) {
+                "" => String::new(),
+                title => format!(", {title}"),
+            },
             if setting["required"] == true {
                 ", required"
             } else {

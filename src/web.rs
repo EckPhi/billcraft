@@ -3595,6 +3595,16 @@ fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
     v
 }
 
+/// An integration as a key sees it. The reason of a run stays with people, because it can repeat what
+/// a website or a mail server said.
+fn integration_by_key(state: &crate::model::State, i: &Integration) -> Value {
+    let mut shown = mask_integration(state, i);
+    if let Some(run) = shown["last_run"].as_object_mut() {
+        run.remove("message");
+    }
+    shown
+}
+
 async fn integrations(
     State(web): S,
     headers: HeaderMap,
@@ -3608,12 +3618,7 @@ async fn integrations(
             .filter(|i| i.org_id == org.id)
             .map(|i| {
                 if key_reads_integrations(&credential) {
-                    let mut listed = mask_integration(s, i);
-                    // It can repeat what a website or a mail server said.
-                    if let Some(run) = listed["last_run"].as_object_mut() {
-                        run.remove("message");
-                    }
-                    listed
+                    integration_by_key(s, i)
                 } else if credential.is_some() {
                     json!({"id": i.id, "name": i.name, "kind": i.kind, "org_id": i.org_id})
                 } else {
@@ -3913,7 +3918,11 @@ async fn integration_patch(
         apply_integration(&mut s.integrations[index], &v, unreadable)
             .map_err(anyhow::Error::msg)?;
         forget_replaced(s, &org, &id, &v);
-        Ok(Json(mask_integration(s, &s.integrations[index])))
+        let saved = &s.integrations[index];
+        Ok(Json(match credential {
+            Some(_) => integration_by_key(s, saved),
+            None => mask_integration(s, saved),
+        }))
     });
     if let Some(refused) = refused {
         return Err(refused);

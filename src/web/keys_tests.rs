@@ -496,6 +496,8 @@ async fn a_key_manages_integrations_without_their_passwords() {
     });
     let (_, seen) = send(&key, "GET", PATH, Value::Null).await;
     assert!(!seen.to_string().contains("1234"), "{seen}");
+    let (_, same) = send(&key, "PATCH", &path, json!({})).await;
+    assert!(!same.to_string().contains("1234"), "{same}");
     let all = seen.as_array().unwrap();
     let own = all.iter().find(|entry| entry["id"] == added["id"]).unwrap();
     assert_eq!(own["config"]["shop"], "two.example");

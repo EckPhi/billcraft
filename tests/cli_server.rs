@@ -605,6 +605,11 @@ async fn integrations_are_managed_without_the_web_page() {
     cli.fails(&["integrations", "add", "nothing"], 5, "not_found");
     cli.fails(&["integrations", "remove", "Mail"], 2, "usage");
     cli.json(&["integrations", "remove", "Mail", "--yes"], 0);
+    cli.json(
+        &["integrations", "add", "Test invoices", "--name", "More"],
+        0,
+    );
+    cli.json(&["integrations", "remove", "More", "--yes"], 0);
     let left = cli.json(&["integrations", "list"], 0);
     assert_eq!(left["integrations"].as_array().unwrap().len(), 1);
 }
