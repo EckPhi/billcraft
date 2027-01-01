@@ -503,7 +503,7 @@ API clients confirm in two steps:
    downloads the package again and refuses it if its content has changed.
 
 This confirmation covers only the installation and is not recorded. Package updates show changed
-terms in the update preview. In both cases, each organization accepts the terms before its lookups.
+terms under **Changes**. In both cases, each organization accepts the terms before its lookups.
 
 When someone activates the provider, BillCraft shows its name, the notice, the link, the date, and the
 destinations that receive data. They must confirm that the terms permit their setup and use. BillCraft
@@ -1033,8 +1033,9 @@ index larger than 2 MiB.
 
 BillCraft downloads the selected asset and its Sigstore bundle when you install a plugin or
 open an update preview. It checks the publisher and release workflow, the SHA-256 digest,
-and the package identity and compatibility before installation. The confirmation applies the
-verified package shown in the preview. BillCraft's release distributions include Cosign.
+and the package identity and compatibility before installation. **Update** and
+**Update all** install the listed version after the same checks. **Changes** shows the differences
+first and applies exactly the package shown. BillCraft's release distributions include Cosign.
 For a source build, install Cosign 3.1.6 or newer on the server's PATH for official catalog
 verification. Manual imports and custom Git, HTTP, and local sources use their existing paths.
 

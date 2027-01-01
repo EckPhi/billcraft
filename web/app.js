@@ -6995,7 +6995,7 @@ function supplierDestinations(capability) {
 }
 
 async function checkAllPluginUpdates() {
-  if (pluginUpdateCheck?.running) return;
+  if (pluginUpdateCheck?.running || pluginUpdating?.running) return;
   const plugins = S.plugins.filter(pluginCheckable);
   if (!plugins.length) return;
   const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
@@ -7048,12 +7048,17 @@ async function refreshPlugins(message) {
 }
 
 // Updates of the installed plugins, and the approvals that earlier updates wait for in any organization.
-let pendingPlugins = null, pendingRequest = 0, pendingLoaded = 0;
+let pendingPlugins = null, pendingRequest = 0, pendingLoaded = 0, pendingFetched = 0;
 let drawPendingPlugins = null;
 let pluginBadgeNode = null;
 function pluginBadge() {
   // The settings are drawn again every few seconds, and the menu needs no newer count than this.
-  if (can("admin") && Date.now() - pendingLoaded > 60000) { pendingLoaded = Date.now(); loadPendingPlugins().catch(() => {}); }
+  if (can("admin") && Date.now() - pendingLoaded > 60000) {
+    const fetch = Date.now() - pendingFetched > 3600000;
+    if (fetch) pendingFetched = Date.now();
+    // A newer catalog can take long, so the saved one comes first.
+    loadPendingPlugins().then(() => fetch ? loadPendingPlugins(true) : null).catch(() => {});
+  }
   pluginBadgeNode ??= h("span", { class: "badge" });
   drawPluginBadge();
   return pluginBadgeNode;
@@ -7065,10 +7070,10 @@ function drawPluginBadge() {
   pluginBadgeNode.hidden = !count;
   pluginBadgeNode.title = count ? "Plugin updates, and approvals that updates wait for" : "";
 }
-async function loadPendingPlugins() {
+async function loadPendingPlugins(fetch = false) {
   const request = ++pendingRequest;
   pendingLoaded = Date.now();
-  const pending = await api("GET", "/api/plugins/pending");
+  const pending = await api("GET", `/api/plugins/pending${fetch ? "?fetch=true" : ""}`);
   if (request !== pendingRequest) return;
   pendingPlugins = pending;
   drawPluginBadge();
@@ -7077,10 +7082,14 @@ async function loadPendingPlugins() {
 
 // Installs updates one after the other. The server checks that each is still the one that was listed.
 let pluginUpdating = null;
+// Another page can have a form that is not saved yet, so only this one is drawn again.
+function drawPluginsPage() {
+  if (["plugins", "provider-plugins", "exporter-plugins"].includes(parts()[1])) renderInPlace();
+}
 async function updatePlugins(updates) {
-  if (pluginUpdating?.running) return;
+  if (pluginUpdating?.running || pluginUpdateCheck?.running) return;
   const run = pluginUpdating = { running: true, completed: 0, total: updates.length, updated: [], errors: [] };
-  drawPendingPlugins?.();
+  drawPluginsPage();
   for (const update of updates) {
     const plugin = S.plugins.find((p) => p.id === update.id);
     const name = plugin?.name || update.id;
@@ -7088,10 +7097,11 @@ async function updatePlugins(updates) {
       const selection = update.sha256 ? `&version=${encodeURIComponent(update.version)}&sha256=${encodeURIComponent(update.sha256)}` : "";
       const path = `/api/plugins/${encodeURIComponent(update.id)}`;
       const preview = await api("GET", `${path}/preview?operation=update${selection}`);
+      if (preview.edited) throw new Error("Somebody edited this plugin. Review the update first.");
       if (preview.version !== update.version) throw new Error("The available version changed. Check for updates again.");
       await api("POST", `${path}/update`, { version: preview.version, token: preview.token });
       run.updated.push(name);
-    } catch (error) { run.errors.push(`${name}: ${error.message || String(error)}`); }
+    } catch (error) { run.errors.push({ id: update.id, message: `${name}: ${error.message || String(error)}` }); }
     run.completed++;
     drawPendingPlugins?.();
   }
@@ -7102,7 +7112,7 @@ async function updatePlugins(updates) {
     run.running = false;
     // Its numbers are from before the updates.
     pluginUpdateCheck = null;
-    renderInPlace();
+    drawPluginsPage();
   }
   if (run.updated.length) toast(run.updated.length === 1 ? `${run.updated[0]} updated` : `${run.updated.length} plugins updated`);
 }
@@ -7127,36 +7137,38 @@ async function inOrganization(organization, open) {
   renderInPlace();
   await open();
 }
-async function finishedStep(message) {
-  await reload("state");
-  await loadPendingPlugins();
-  renderInPlace();
+// The change is done, so its dialog does not wait for the page.
+function finishedStep(message) {
   toast(message);
+  Promise.all([reload("state"), loadPendingPlugins()]).then(drawPluginsPage).catch(fail);
 }
 async function erpStep(step) {
   const overview = await api("GET", "/api/erp-connection", undefined, step.organization.id);
   const connection = erpConnectionOf(overview, step.package);
   const adapter = overview.adapters.find((a) => a.id === step.package);
-  return { connection: connection?.status === "approval_required" ? connection : null, adapter };
+  return { connection, adapter };
 }
 async function approveErp(step) {
   const { connection, adapter } = await erpStep(step);
-  if (!connection || !adapter) { await finishedStep("This connection no longer waits for an approval"); return; }
+  if (connection?.status !== "approval_required" || !adapter) return finishedStep("This connection no longer waits for an approval");
   modal(`Approve ${step.name} ${displayVersion(step.version)}`, [
-    h("p", {}, `${step.organization.name} uses ${step.name}${connection.copies ? " for copies" : ""}. After the update, BillCraft sends nothing to it until you approve the requests of the new version.`),
+    h("p", {}, `${step.organization.name} uses ${step.name}${connection.copies ? " for copies" : ""}. After the update, BillCraft sends nothing to it until you approve the requests of the new version.${connection.unattended ? " Then it also sends the accepted invoices that wait." : ""}`),
     setupRequests(erpRequests(adapter, connection.origin)),
   ], [{ label: "Approve and turn on", class: "primary", onclick: async () => {
     await api("PUT", "/api/erp-connection/enabled", { enabled: true, revision: connection.revision, package_revision: adapter.package_revision, copies: connection.copies, turns_off: null }, step.organization.id);
-    await finishedStep(`${step.name} is on for ${step.organization.name}`);
+    finishedStep(`${step.name} is on for ${step.organization.name}`);
   } }], true);
 }
-function turnOffStep(step) {
-  confirmBox(`Turn off ${step.name}`, `Turn off ${step.name} for ${step.organization.name}? You can turn it on again in its settings.`, "Turn off", async () => {
-    if (step.kind === "erp") {
-      const { connection } = await erpStep(step);
-      if (connection) await api("PUT", "/api/erp-connection/enabled", { enabled: false, revision: connection.revision }, step.organization.id);
-    } else await api("PUT", `/api/supplier-providers/${encodeURIComponent(step.id)}`, { enabled: false }, step.organization.id);
-    await finishedStep(`${step.name} is off for ${step.organization.name}`);
+async function turnOffStep(step) {
+  const path = `/api/supplier-providers/${encodeURIComponent(step.id)}`;
+  const { connection } = step.kind === "erp" ? await erpStep(step) : {};
+  if (step.kind === "erp" && connection?.status !== "approval_required") return finishedStep("This connection no longer waits for an approval");
+  const effect = connection?.copies ? "Invoices that wait to be copied there are then not sent, and automatic sending stays off until you turn it on again." : "You can turn it on again in its settings.";
+  confirmBox(`Turn off ${step.name}`, `Turn off ${step.name} for ${step.organization.name}? ${effect}`, "Turn off", async () => {
+    // The server refuses an outdated revision, for example if somebody approved the connection meanwhile.
+    if (connection) await api("PUT", "/api/erp-connection/enabled", { enabled: false, revision: connection.revision }, step.organization.id);
+    else await api("PUT", path, { enabled: false }, step.organization.id);
+    finishedStep(`${step.name} is off for ${step.organization.name}`);
   });
 }
 function stepActions(step) {
@@ -7181,11 +7193,12 @@ function pendingSections(shows) {
   const updates = pendingPlugins.updates.filter((update) => installed(update.id) && shows(installed(update.id)));
   const blocked = pendingPlugins.blocked.filter((entry) => installed(entry.id) && shows(installed(entry.id)));
   const running = !!pluginUpdating?.running;
+  const busy = running || !!pluginUpdateCheck?.running;
   const heading = (title, count, note, action) => h("div", { class: "row plugin-pending-head" }, h("h2", {}, title), h("span", { class: "badge" }, String(count)), h("span", { class: "muted small" }, note), h("span", { class: "spacer" }), action);
   const row = (plugin, name, details, note, actions) => h("div", { class: "rowi plugin-row" }, avatar(name, "avatar", plugin?.homepage),
     h("div", { class: "t" }, h("b", {}, name), h("div", { class: "d" }, details), note ? h("div", { class: "plugin-effect" }, note) : null),
     h("div", { class: "row plugin-actions" }, actions));
-  const button = (...args) => { const node = pluginButton(...args); node.disabled = running; return node; };
+  const button = (...args) => { const node = pluginButton(...args); node.disabled = busy; return node; };
   const sections = [];
   if (steps.length) sections.push(h("section", { class: "plugin-pending" },
     heading("Finish these updates", steps.length, "BillCraft does not use these until you finish"),
@@ -7208,8 +7221,9 @@ function pendingSections(shows) {
       })) : null,
       blocked.map((entry) => h("p", { class: "muted small" }, `${installed(entry.id).name}: ${blockedUpdate(entry)}`))));
   }
-  if (!running && pluginUpdating?.errors.length) sections.push(h("div", { class: "notice", role: "alert" },
-    h("p", {}, "Some plugins were not updated."), h("ul", {}, pluginUpdating.errors.map((error) => h("li", {}, error)))));
+  const errors = running ? [] : (pluginUpdating?.errors ?? []).filter(({ id }) => pendingPlugins.updates.some((update) => update.id === id));
+  if (errors.length) sections.push(h("div", { class: "notice", role: "alert" },
+    h("p", {}, "Some plugins were not updated."), h("ul", {}, errors.map(({ message }) => h("li", {}, message)))));
   return sections;
 }
 
@@ -7323,7 +7337,7 @@ const pluginButton = (label, action, cls = "") => h("button", { class: `btn sm $
 
 function pluginActions() {
   return h("div", { class: "row" },
-    h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !S.plugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates().catch(fail) },
+    h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !!pluginUpdating?.running || !S.plugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates().catch(fail) },
       pluginUpdateCheck?.running ? "Checking for updates…" : "Check for updates"),
     pluginButton("Manage sources", managePluginSources),
     pluginButton("Add from URL", (opener) => {

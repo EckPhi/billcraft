@@ -3996,11 +3996,19 @@ struct CatalogQuery {
     refresh: bool,
 }
 
+#[derive(Deserialize)]
+struct PendingQuery {
+    /// Asks for a newer catalog first, which can take long.
+    #[serde(default)]
+    fetch: bool,
+}
+
 /// Updates of the installed plugins, and the approvals that earlier updates wait for.
-async fn plugins_pending(State(web): S) -> ApiResult {
+async fn plugins_pending(State(web): S, Query(query): Query<PendingQuery>) -> ApiResult {
     // Only the official catalog is read from the internet here. Other sources count when a person
     // checks for updates.
-    let fetch = web.app.store.read(|s| s.settings.check_for_updates);
+    let allowed = web.app.store.read(|s| s.settings.check_for_updates);
+    let fetch = query.fetch && allowed;
     let pending = crate::plugin_store::pending::pending(&web.app.store, fetch).await;
     pending
         .map(|pending| Json(json!(pending)))

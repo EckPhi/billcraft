@@ -25,7 +25,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     fail: (error) => errors.push(error),
     api: async (method, path, body) => {
       if (path === '/api/payment-ocr') return responses.ocr;
-      if (path === '/api/plugins/pending') return { updates: [], steps: [], blocked: [], ...responses.pending };
+      if (path.startsWith('/api/plugins/pending')) return { updates: [], steps: [], blocked: [], ...responses.pending };
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       if (method === 'POST' && path.endsWith('/check')) return check(path);
       if (method === 'GET') {
@@ -674,9 +674,42 @@ test('an update is not installed if another version appeared since it was listed
     if (method === 'POST') posts.push(path);
     return path.includes('/preview') ? { version: '3', token: 't' } : { updates: [], steps: [], blocked: [] };
   };
-  await app.context.updatePlugins([{ id: 'installed', version: '2', sha256: null, affects: [] }]);
-  assert.deepEqual(posts, []);
+  const listed = { id: 'installed', version: '2', sha256: null, affects: [] };
+  await app.context.updatePlugins([listed]);
+  // The error goes away with the update that it is about.
+  assert.doesNotMatch(text(app.context.pluginsPage()), /The available version changed/);
+  app.context.api = async (method, path) => path.includes('/preview') ? { version: '3', token: 't' } : { updates: [listed], steps: [], blocked: [] };
+  await app.context.updatePlugins([listed]);
   assert.match(text(app.context.pluginsPage()), /The available version changed/);
+  app.context.api = async (method, path) => {
+    if (method === 'POST') posts.push(path);
+    return path.includes('/preview') ? { version: '2', token: 't', edited: true } : { updates: [listed], steps: [], blocked: [] };
+  };
+  await app.context.updatePlugins([listed]);
+  assert.match(text(app.context.pluginsPage()), /Somebody edited this plugin/);
+  assert.deepEqual(posts, []);
+});
+
+test('a finished update does not draw another page again', async () => {
+  const app = harness();
+  let draws = 0, page = 'plugins';
+  app.context.renderInPlace = () => { draws++; };
+  app.context.parts = () => ['settings', page];
+  app.context.api = async (method, path) => { page = 'plugin'; return path.includes('/preview') ? { version: '2', token: 't' } : { updates: [], steps: [], blocked: [] }; };
+  await app.context.updatePlugins([{ id: 'installed', version: '2', sha256: null, affects: [] }]);
+  assert.equal(draws, 1, 'only when it starts');
+});
+
+test('a connection that somebody approved meanwhile is not reported as off', async () => {
+  const app = harness();
+  app.context.erpConnectionOf = (overview) => overview.connection;
+  app.context.api = async (method, path) => {
+    assert.equal(method, 'GET');
+    return path.startsWith('/api/plugins/pending') ? { updates: [], steps: [], blocked: [] } : { connection: { status: 'enabled' }, adapters: [] };
+  };
+  await app.context.turnOffStep({ id: 'erp', package: 'erpnext', name: 'ERPNext', kind: 'erp', organization: { id: 'org', name: 'My Company' } });
+  await app.settle();
+  assert.deepEqual(app.messages, ['This connection no longer waits for an approval']);
 });
 
 test('an ERP approval shows the requests and applies to the organization of the step', async () => {
@@ -703,6 +736,7 @@ test('an ERP approval shows the requests and applies to the organization of the 
   assert.equal(calls.length, 0, 'nothing is approved before the requests are shown');
   assert.match(text(dialogs[0].body), /https:\/\/erp\.example\.com\/api\/new/);
   await dialogs[0].actions[0].onclick();
+  await app.settle();
   assert.deepEqual(calls, [['/api/erp-connection/enabled', { enabled: true, revision: 'r1', package_revision: 'p2', copies: false, turns_off: null }, 'second']]);
   assert.doesNotMatch(text(app.context.pluginsPage()), /Finish these updates/);
 });
