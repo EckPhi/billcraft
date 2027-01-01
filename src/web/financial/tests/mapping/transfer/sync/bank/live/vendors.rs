@@ -1172,6 +1172,25 @@ async fn programs_manage_vendors_without_their_bank_details() {
         (200, &json!("V4")),
         "{found}"
     );
+    // Neither do the findings of invoices contain them.
+    let worker = worker(&world.fixture);
+    world.invoice("two", &[]);
+    world.edit("two", |doc| {
+        let accounts = [IBAN, OTHER_IBAN].map(|iban| json!({"iban": iban}));
+        doc.invoice_details = serde_json::from_value(json!({"accounts": accounts})).unwrap();
+    });
+    let revision = world.fixture.revision().await["revision"].clone();
+    let start = json!({"revision": revision, "start": null});
+    let (code, reply) = world.by_key(&key, "POST", "/api/erp-backfill", start).await;
+    assert_eq!(code, 200, "{reply}");
+    let all = world.sync(|view| view["backfill"]["pending"] == 0).await;
+    assert!(all.to_string().contains(OTHER_IBAN), "{all}");
+    let (code, seen) = world
+        .by_key(&key, "GET", "/api/erp-sync", Value::Null)
+        .await;
+    assert_eq!(code, 200, "{seen}");
+    worker.abort();
+
     // A person confirms the bank details of a vendor that a program adds.
     let create = json!({"record": "V4", "version": found["erp"][0]["version"]});
     let path = format!("{VENDORS}/create");
@@ -1262,7 +1281,12 @@ async fn the_command_line_manages_mappings_and_sync() {
     let code = found["erp"][0]["code"].as_str().unwrap();
     assert_eq!(run(&["erp", "vendors", "add", code]).await["added"], "Bolt");
 
-    let unmapped = run(&["erp", "unmap", "vendor", "Acme GmbH"]).await;
+    // A program cannot make the open question about the bank details disappear.
+    let unmap = ["erp", "unmap", "vendor", "Acme GmbH"];
+    assert_eq!(refused(&unmap).await, ErrorKind::Conflict);
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(world.decides(&row, "bank", "erp").await, StatusCode::OK);
+    let unmapped = run(&unmap).await;
     assert_eq!(unmapped["target"], Value::Null);
     let mapped = run(&["erp", "map", "vendor", "Acme GmbH", "V1"]).await;
     assert_eq!(mapped["target"]["id"], "V1");
@@ -1270,7 +1294,10 @@ async fn the_command_line_manages_mappings_and_sync() {
     let list = run(&["erp", "vendors"]).await;
     let mut rows = list["vendors"].as_array().unwrap().iter();
     let row = rows.find(|row| row["condition"] == "start").unwrap();
-    let started = run(&["erp", "vendors", "start", row["code"].as_str().unwrap()]).await;
+    let code = row["code"].as_str().unwrap();
+    let early = ["erp", "vendors", "use", "erp", code, "--field", "name"];
+    assert_eq!(refused(&early).await, ErrorKind::Rejected);
+    let started = run(&["erp", "vendors", "start", code]).await;
     assert_eq!(started["changed"], 0);
     let waits = started["vendors"].as_array().unwrap().iter();
     assert_eq!(waits.filter(|row| row["condition"] == "start").count(), 0);
@@ -1283,12 +1310,16 @@ async fn the_command_line_manages_mappings_and_sync() {
         run(&["erp", "backfill", "show"]).await["backfill"],
         Value::Null
     );
+    let wrong = ["erp", "backfill", "start", "--since", "1.1.2026"];
+    assert!(run_settings(&client, &wrong).await.is_err());
     run(&["erp", "backfill", "start", "--since", "2020-01-01"]).await;
     world.sync(|view| view["backfill"]["pending"] == 0).await;
     let checked = run(&["erp", "backfill", "show"]).await;
     let code = checked["backfill"]["rows"][0]["code"].as_str().unwrap();
     assert_eq!(run(&["erp", "backfill", "send", code]).await["queued"], 1);
     world.is("old", "in_sync").await;
+    let again = ["erp", "backfill", "send", code];
+    assert_eq!(refused(&again).await, ErrorKind::Conflict);
     run(&["erp", "backfill", "close"]).await;
     let closed = refused(&["erp", "backfill", "close"]).await;
     assert_eq!(closed, ErrorKind::NotFound);

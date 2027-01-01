@@ -26,7 +26,7 @@ pub const HELP: &str = "  billcraft erp search vendor|tag TEXT    records of the
   billcraft erp backfill send CODE...
   billcraft erp backfill close
   billcraft erp vendors                   vendors that differ from the main ERP, each with a code
-  billcraft erp vendors start CODE...     keeps them the same from now on
+  billcraft erp vendors start CODE...     keeps them the same from now on. This comes first
   billcraft erp vendors use billcraft|erp CODE --field FIELD
                             whose value counts. Only a person can decide about bank details
   billcraft erp vendors unlinked          vendors that only one side has, with codes for those of the ERP
@@ -118,7 +118,15 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Erp>> {
         },
         ["check"] => What::Check,
         ["refresh"] => What::Refresh,
-        ["backfill", "start"] => What::StartBackfill(args.take("--since")),
+        ["backfill", "start"] => {
+            let since = args.take("--since");
+            let date = |text: &String| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok();
+            ensure!(
+                since.as_ref().is_none_or(date),
+                "The date must look like 2025-01-31"
+            );
+            What::StartBackfill(since)
+        }
         ["backfill", "show"] => What::Backfill,
         ["backfill", "send", codes @ ..] if !codes.is_empty() => What::SendBackfill(all(codes)),
         ["backfill", "close"] => What::CloseBackfill,
@@ -175,8 +183,20 @@ pub async fn run(client: &ApiClient, command: Erp) -> Result<Output> {
             backfill(&erp, sync)
         }
         What::SendBackfill(codes) => {
-            let id = open_backfill(client, wanted).await?;
-            let body = json!({"backfill": id, "tokens": codes});
+            let open = open_backfill(client, wanted).await?;
+            let rows = open["rows"].as_array();
+            let known = |code: &String| {
+                let mut rows = rows.into_iter().flatten();
+                rows.any(|row| row["token"] == code.as_str())
+            };
+            if let Some(code) = codes.iter().find(|code| !known(code)) {
+                let message = format!(
+                    "Nothing was sent. No invoice has the code {code} any more: it was sent, or it changed. \
+                     See the codes with: erp backfill show"
+                );
+                return fail(Conflict, message);
+            }
+            let body = json!({"backfill": open["id"], "tokens": codes});
             let sent = post(client, "/api/erp-backfill/send", body).await?;
             Ok(Output {
                 text: format!(
@@ -187,7 +207,7 @@ pub async fn run(client: &ApiClient, command: Erp) -> Result<Output> {
             })
         }
         What::CloseBackfill => {
-            let id = open_backfill(client, wanted).await?;
+            let id = open_backfill(client, wanted).await?["id"].take();
             let body = Some(json!({ "backfill": id }));
             let path = "/api/erp-backfill";
             client.explained(Method::DELETE, path, body).await?;
@@ -196,23 +216,28 @@ pub async fn run(client: &ApiClient, command: Erp) -> Result<Output> {
                 text: "Closed. Invoices that were already on their way are still sent".into(),
             })
         }
-        What::Vendors => {
-            let overview = get(client, "/api/erp-vendors").await?;
-            vendors(overview)
-        }
+        What::Vendors => vendors(vendor_sync(client).await?),
         What::StartVendors(codes) => {
-            let overview = get(client, "/api/erp-vendors").await?;
+            let overview = vendor_sync(client).await?;
             let mut seen = Vec::new();
             for code in &codes {
                 let row = by_code(&overview["vendors"], "vendor", code, "erp vendors")?;
+                check_link(row)?;
                 seen.push(json!({"vendor": row["vendor"], "version": row["version"]}));
             }
             let body = json!({"revision": overview["revision"], "vendors": seen});
             vendors(post(client, "/api/erp-vendors/start", body).await?)
         }
         What::Use { side, code, field } => {
-            let overview = get(client, "/api/erp-vendors").await?;
+            let overview = vendor_sync(client).await?;
             let row = by_code(&overview["vendors"], "vendor", &code, "erp vendors")?;
+            check_link(row)?;
+            if row["condition"] == "start" {
+                let message = format!(
+                    "This vendor is not kept the same yet. Run this first: erp vendors start {code}"
+                );
+                return fail(Rejected, message);
+            }
             let mut details = row["details"].as_array().into_iter().flatten();
             let Some(detail) = details.find(|detail| detail["field"] == field.as_str()) else {
                 return fail(NotFound, format!("The vendor has no difference in {field}"));
@@ -240,6 +265,18 @@ pub async fn run(client: &ApiClient, command: Erp) -> Result<Output> {
             })
         }
     }
+}
+
+/// Refuses a vendor whose link itself is the problem.
+fn check_link(row: &Value) -> Result<()> {
+    let problem = match str_of(&row["condition"]) {
+        "shared" => "Several vendors are linked to this ERP vendor. Correct one with erp map or erp unmap",
+        "missing" => "The linked ERP vendor no longer exists. Choose another one with erp map, or use erp unmap",
+        "inactive" => "The linked ERP vendor is disabled. Turn it on in the ERP, or choose another one with erp map",
+        "reading" => "BillCraft has not read this vendor from the ERP yet. Try again in a minute",
+        _ => return Ok(()),
+    };
+    fail(Rejected, problem)
 }
 
 /// Names exactly what was shown for an entry.
@@ -411,12 +448,12 @@ async fn sync_of(client: &ApiClient, erp: &Value) -> Result<Value> {
     get(client, &path).await
 }
 
-async fn open_backfill(client: &ApiClient, wanted: Option<&str>) -> Result<String> {
+async fn open_backfill(client: &ApiClient, wanted: Option<&str>) -> Result<Value> {
     let erp = erp(client, wanted).await?;
-    let sync = sync_of(client, &erp).await?;
-    match sync["backfill"]["id"].as_str() {
-        Some(id) => Ok(id.to_owned()),
-        None => fail(
+    let mut sync = sync_of(client, &erp).await?;
+    match sync["backfill"].take() {
+        open @ Value::Object(_) => Ok(open),
+        _ => fail(
             NotFound,
             "No check of existing invoices is open. Start with: erp backfill start",
         ),
@@ -469,12 +506,6 @@ fn backfill(erp: &Value, mut sync: Value) -> Result<Output> {
 }
 
 fn vendors(mut overview: Value) -> Result<Output> {
-    if overview["enabled"] != true {
-        return fail(
-            Rejected,
-            "The vendor sync is off. An administrator can turn it on, on the page of the ERP plugin",
-        );
-    }
     let mut lines = String::new();
     let mut rows = list(overview["vendors"].take())?;
     for row in &mut rows {
@@ -530,9 +561,22 @@ fn vendors(mut overview: Value) -> Result<Output> {
     })
 }
 
+/// The linked vendors, if the sync is on.
+async fn vendor_sync(client: &ApiClient) -> Result<Value> {
+    let overview = get(client, "/api/erp-vendors").await?;
+    if overview["revision"].is_null() {
+        return fail(NotFound, "No ERP is connected");
+    }
+    if overview["enabled"] != true {
+        let message =
+            "The vendor sync is off. An administrator can turn it on, on the page of the ERP plugin";
+        return fail(Rejected, message);
+    }
+    Ok(overview)
+}
+
 async fn unlinked(client: &ApiClient) -> Result<(Value, Value)> {
-    let revision = get(client, "/api/erp-vendors").await?["revision"].take();
-    ensure!(revision.is_string(), "No ERP is connected");
+    let revision = vendor_sync(client).await?["revision"].take();
     let body = json!({ "revision": revision });
     let found = post(client, "/api/erp-vendors/unlinked", body).await?;
     Ok((revision, found))

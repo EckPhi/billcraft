@@ -144,9 +144,13 @@ billcraft erp vendors add CODE                    # adds a vendor of the ERP to 
 ```
 
 - Starting `erp backfill` again replaces the open check.
-- Codes of `erp vendors` stop working as soon as the vendor changes on either side. Run the command again then.
+- `erp vendors start` comes before `erp vendors use`.
+- Codes of `erp vendors` stop working as soon as the vendor changes on either side, or BillCraft restarts. Run the command
+  again then.
 - **Bank details stay with people.** Commands show that they differ, but not the accounts, and cannot decide about them. If a
-  program adds a vendor of the ERP, a person has to confirm its bank details in BillCraft.
+  program adds a vendor of the ERP, a person has to confirm its bank details in BillCraft. While a decision about bank
+  details is open, `erp map` and `erp unmap` refuse the vendor, so a person also has to correct a wrong link then. Findings and changes of invoices also leave out the
+  accounts, unless the key has the scope `erp` as well.
 - The vendor commands work with the main ERP, and only after an administrator has turned on the vendor sync.
 
 ### Viewing the server settings

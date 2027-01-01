@@ -109,7 +109,7 @@ impl Row {
         })
     }
 
-    fn all_steps<'a>(
+    pub fn all_steps<'a>(
         &'a self,
         vendor: &'a crate::model::Vendor,
     ) -> impl Iterator<Item = (Field, Step, String, &'a String)> {
