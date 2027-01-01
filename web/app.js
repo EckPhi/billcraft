@@ -6674,48 +6674,123 @@ function invoiceTemplateEditor(draft, catalog, provider, request) {
   return editor;
 }
 
+/** What a key may do: label, hint, the role it needs, and the scopes of each level. */
+const KEY_PERMISSIONS = [
+  { label: tr("Invoices and vendors"), hint: tr("Change: correct, tag, accept and answer questions"), role: "reader", levels: [[tr("Read"), ["read"]], [tr("Change"), ["read", "edit"], "editor"]] },
+  { label: tr("Add PDFs"), role: "editor", levels: [[tr("Allowed"), ["upload"]]] },
+  { label: tr("Collect invoices"), role: "editor", levels: [[tr("Allowed"), ["collect"]]] },
+  { label: tr("ERP transfers"), hint: tr("Preview and send. Also reads invoices"), role: "editor", levels: [[tr("Allowed"), ["read", "erp"]]] },
+  { label: tr("Payment data"), hint: tr("Amounts and payments for reports"), role: "reader", levels: [[tr("Read"), ["finance"]]] },
+  { label: tr("Notices from the ERP"), hint: tr("For the BillCraft page in ERPNext and Odoo"), role: "admin", levels: [[tr("Allowed"), ["notify"]]] },
+  { label: tr("Tags"), hint: tr("Change: create, rename and delete. Keys that read invoices see tags anyway"), role: "admin", settings: true, levels: [[tr("Change"), ["tags:change"]]] },
+  { label: tr("Tagging rules"), role: "admin", settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:read", "rules:change"]]] },
+];
+
+/** The highest level of a permission that these scopes reach, or 0. */
+function keyLevel(permission, scopes) {
+  return permission.levels.findLastIndex(([, needed]) => needed.every((scope) => scopes.includes(scope))) + 1;
+}
+
+function keyPills(scopes) {
+  const found = KEY_PERMISSIONS.map((permission) => [permission.label, permission.levels[keyLevel(permission, scopes) - 1]?.[0]]);
+  return h("div", { class: "row", style: "flex-wrap:wrap;gap:5px;margin-top:7px" }, found.filter(([, level]) => level).map(([label, level]) => h("span", { class: "pill" }, `${label}: ${level}`)));
+}
+
+const keyOrganization = (key) => key.all_organizations ? tr("All organizations") : S.orgs.find((org) => org.id === key.org_id)?.name || tr("Deleted organization");
+const keyUsed = (key) => key.last_used_at ? tr`Last used ${fmtTime(key.last_used_at)}` : tr("Never used");
+
+/** A key in a list, with its permissions and some buttons. */
+function keyRow(key, details, ...buttons) {
+  return rowItem(key.label, [details.join(" · "), keyPills(key.scopes)], h("div", { class: "row" }, buttons));
+}
+
+/** Every key of this server. People create them under their own account. */
 function apiCredentialsSettings() {
-  const section = h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), tr("Automation credentials")));
+  const section = h("section", { class: "settings-section" }, h("div", { class: "section-title" }, tr("Keys of everyone")));
   if (!S.state.passwordProtected) {
-    section.append(h("p", { class: "muted" }, tr("Set BC_PASSWORD and sign in to create organization-scoped automation credentials.")));
+    section.append(h("p", { class: "muted" }, tr("Keys belong to people. To create one, set BC_PASSWORD on the server, restart it, and create your own sign-in.")));
     return section;
   }
-  const name = inp("", { placeholder: tr("Credential name"), "aria-label": tr("Credential name"), maxlength: 100 });
-  const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": tr("Credential organization") });
-  const scopes = ["read", "finance", "upload", "collect", "notify", "edit", "erp"].map((scope) => [scope, checkbox({ read: tr("read (read only)"), edit: tr("edit (includes read)"), erp: tr("erp (includes read)") }[scope] || scope, false)]);
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
-    const credentials = await api("GET", "/api/credentials");
-    list.replaceChildren(...credentials.map((credential) => rowItem(credential.label,
-      `${S.orgs.find((o) => o.id === credential.org_id)?.name || tr("Deleted organization")} (${credential.org_id}) · ${credential.scopes.join(", ")}`,
-      credential.revoked_at ? h("span", { class: "muted" }, tr("Revoked")) : h("button", { class: "btn danger", onclick: () => confirmBox(tr("Revoke credential"), tr("Clients using this credential will lose access immediately."), tr("Revoke"), async () => {
-        const response = await fetch(`/api/credentials/${encodeURIComponent(credential.id)}`, { method: "DELETE", headers: { "X-BillCraft-Admin": "1" } });
-        if (!response.ok) throw new Error(tr("Could not revoke credential"));
-        await refresh();
-      }) }, tr("Revoke")))));
-    if (!credentials.length) list.append(h("p", { class: "muted" }, tr("No automation credentials yet.")));
+    const keys = (await api("GET", "/api/credentials")).filter((key) => !key.revoked_at);
+    list.replaceChildren(...keys.map((key) => keyRow(key, [key.owner ? key.owner_name : tr("Without an owner, from an earlier version"), keyOrganization(key), ...key.owner || key.last_used_at ? [keyUsed(key)] : []],
+      removeKeyButton(key, "/api/credentials", refresh))));
+    if (!keys.length) list.append(h("p", { class: "muted", style: "padding:0 18px" }, tr("No keys yet.")));
   };
-  const create = h("button", { class: "btn primary", onclick: async () => {
-    create.disabled = true;
-    try {
-      const selected = scopes.filter(([, option]) => option.input.checked).map(([scope]) => scope);
-      if (!selected.includes("read") && (selected.includes("edit") || selected.includes("erp"))) selected.unshift("read");
-      if (!name.value.trim() || !selected.length) throw new Error(tr("Enter a name and choose at least one scope"));
-      const response = await fetch("/api/credentials", { method: "POST", headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: JSON.stringify({ label: name.value.trim(), org_id: org.value, scopes: selected }) });
-      if (!response.ok) throw new Error(tr("Could not create credential; sign in and check the organization and scopes"));
-      const url = URL.createObjectURL(await response.blob());
-      h("a", { href: url, download: "billcraft-token.txt" }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      name.value = "";
-      await refresh();
-      toast(tr("Credential downloaded once. Protect the file with chmod 600 before using it."));
-    } catch (error) { fail(error); } finally { create.disabled = false; }
-  } }, tr("Create and download"));
-  section.append(h("p", { class: "muted" }, tr("Each credential belongs to one organization. With edit, a program can correct and accept invoices, and with erp send them to the ERP. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN.")),
-    h("div", { class: "rows" }, rowItem(tr("Name"), null, name), rowItem(tr("Organization"), null, org), rowItem(tr("Scopes"), null, h("div", { class: "row" }, scopes.map(([, option]) => option)))),
-    h("div", { class: "row", style: "margin:14px 0" }, create), list);
+  section.append(h("p", { class: "muted" }, trParts`People create keys under ${h("a", { href: "#/account" }, tr("Your account"))}. Here you see all of them and can remove any.`), list);
   refresh().catch((error) => { list.textContent = error.message; });
   return section;
+}
+
+function removeKeyButton(key, path, removed) {
+  return h("button", { class: "btn sm danger", "aria-label": tr`Remove ${key.label}`, onclick: () => confirmBox(tr("Remove key"), tr`Programs that use “${key.label}” lose access at once.`, tr("Remove"), async () => {
+    await adminRequest("DELETE", `${path}/${encodeURIComponent(key.id)}`);
+    await removed();
+  }) }, tr("Remove"));
+}
+
+/** The keys on a person's own page. */
+function ownKeys() {
+  const list = h("div", { class: "rows", "aria-live": "polite" });
+  const refresh = async () => {
+    const keys = await api("GET", "/api/account/keys");
+    list.replaceChildren(...keys.map((key) => keyRow(key, [keyOrganization(key), keyUsed(key)],
+      h("button", { class: "btn sm", "aria-label": tr`Permissions of ${key.label}`, onclick: () => keyDialog(key, refresh) }, tr("Permissions")), removeKeyButton(key, "/api/account/keys", refresh))));
+    if (!keys.length) list.append(h("p", { class: "muted", style: "padding:0 18px" }, tr("No keys yet.")));
+  };
+  queueMicrotask(() => refresh().catch(fail));
+  return h("section", { class: "settings-section", style: "margin-top:24px" },
+    h("div", { class: "section-title" }, icon("code"), tr("Keys for programs and AI assistants"), h("span", { style: "flex:1" }), h("button", { class: "btn sm primary", onclick: () => keyDialog(null, refresh) }, icon("plus"), tr("New key"))),
+    h("p", { class: "muted" }, tr("With a key, a program works in your name, such as the command line tool, an AI assistant or your own script. It may do what you choose here, and never more than you.")), list);
+}
+
+function keyDialog(key, saved) {
+  const name = inp(key?.label, { maxlength: 100, "aria-label": tr("Name"), placeholder: tr("For example: Claude on my laptop") });
+  const organization = sel(key?.all_organizations ? "" : key?.org_id || currentOrg, [...S.orgs.map((org) => [org.id, org.name]), ["", tr("All my organizations, including new ones")]], { "aria-label": tr("Organization") });
+  const choices = KEY_PERMISSIONS.filter((permission) => can(permission.role)).map((permission) => {
+    const levels = permission.levels.filter(([, , role]) => !role || can(role));
+    return { ...permission, levels, select: sel(String(Math.min(keyLevel(permission, key?.scopes || []), levels.length)), [["0", tr("No access")], ...levels.map(([label], index) => [String(index + 1), label])], { "aria-label": permission.label }) };
+  });
+  const table = (settings) => {
+    const rows = choices.filter((choice) => !!choice.settings === settings);
+    return rows.length ? h("div", { class: "rows key-permissions" }, rows.map((choice) => rowItem(choice.label, choice.hint, choice.select))) : null;
+  };
+  const settingsTable = table(true);
+  modal(key ? tr`Permissions of “${key.label}”` : tr("New key"), [
+    h("div", { class: "key-columns" }, field(tr("Name"), name), field(tr("Organization"), organization)),
+    h("div", { class: "key-columns" },
+      h("div", {}, h("div", { class: "section-title" }, tr("Daily work")), table(false)),
+      h("div", {}, settingsTable ? [h("div", { class: "section-title" }, tr("Settings")),
+        S.settings.programs_manage_settings ? null : h("p", { class: "notice small" }, trParts`These have no effect yet, because programs may not manage settings on this server. You can allow it under ${h("a", { href: "#/settings/server", onclick: (event) => event.target.closest(".modal-back").remove() }, tr("Settings → Server"))}.`),
+        settingsTable] : null,
+      h("p", { class: "muted small" }, tr("Only in the web interface: passwords and keys, bank details, people, and approving what a plugin may do.")))),
+  ], [{ label: key ? tr("Save") : tr("Create and download"), class: "primary", onclick: async () => {
+    if (!name.value.trim()) throw new Error(tr("Enter a name"));
+    const scopes = [...new Set(choices.flatMap(({ levels, select }) => levels[Number(select.value) - 1]?.[1] || []))];
+    if (!scopes.length) throw new Error(tr("Choose at least one permission"));
+    const input = { label: name.value.trim(), org_id: organization.value || null, scopes };
+    if (key) await adminRequest("PUT", `/api/account/keys/${encodeURIComponent(key.id)}`, input);
+    else await createKey(input);
+    await saved();
+  } }], true);
+  name.focus();
+}
+
+/** Downloads the new key, which BillCraft cannot show again, and explains how to use it. */
+async function createKey(input) {
+  const response = await fetch(instancePath("/api/account/keys"), { method: "POST", headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: JSON.stringify(input) });
+  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || tr`Request failed (${response.status})`);
+  const url = URL.createObjectURL(await response.blob()), file = "~/Downloads/billcraft-token.txt";
+  h("a", { href: url, download: "billcraft-token.txt" }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  const server = new URL(instancePath("/"), location.href).href;
+  const orgs = S.orgs.filter((org) => !input.org_id || org.id === input.org_id);
+  const profile = (org) => org.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "billcraft";
+  const commands = [`chmod 600 ${file}`, ...orgs.map((org) => `billcraft profile add ${profile(org)} --url ${server} --org ${org.id} --credential-file ${file}`)];
+  modal(tr("Key created"), [h("p", {}, tr("The key was downloaded as billcraft-token.txt. BillCraft cannot show it again, so keep the file in a safe place.")),
+    h("p", {}, tr("For the command line tool, enter this on the computer with the file. Adjust the folder if you moved it.")),
+    h("pre", { class: "mono", style: "white-space:pre-wrap;overflow-wrap:anywhere" }, commands.join("\n"))], [], true, tr("Close"));
 }
 
 function noAccessPage() {
@@ -6745,7 +6820,7 @@ function accountPage() {
   body.append(h("div", { class: "rows" }, rowItem(tr("Name"), tr("An administrator can change it."), h("span", {}, person.name)), rowItem(tr("Role"), ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role]))),
     h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), tr("Password")),
       h("div", { class: "rows" }, rowItem(tr("Current password"), null, current), rowItem(tr("New password"), tr("At least 10 characters."), secretField(next)), rowItem(tr("Repeat the new password"), null, again)),
-      h("div", { class: "row", style: "margin-top:14px" }, change)), ...signInWays());
+      h("div", { class: "row", style: "margin-top:14px" }, change)), ...signInWays(), ownKeys());
   return main;
 }
 
@@ -6955,8 +7030,9 @@ function serverSettings() {
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
   const mode = sel(s.schedule.mode, [["smart", tr("Run all (skip ones that collected today)")], ["ready", tr("Only ready ones (never wait for a sign-in)")], ["force", tr("Every integration")]]);
   const updatesOn = h("input", { type: "checkbox", role: "switch", checked: s.check_for_updates !== false, "aria-label": tr("Check for new versions") });
+  const programsOn = h("input", { type: "checkbox", role: "switch", checked: !!s.programs_manage_settings, "aria-label": tr("Programs may read and change settings") });
   const mail = mailServerForm(s.smtp);
-  const values = () => ({ check_for_updates: updatesOn.checked, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
+  const values = () => ({ check_for_updates: updatesOn.checked, programs_manage_settings: programsOn.checked, mcp_enabled: mcpOn.checked, schedule: { enabled: schedOn.checked, every_hours: Math.max(1, Number(every.value) || 24), mode: mode.value }, smtp: mail.values() });
   const saved = values();
   const changes = () => {
     const found = changesOf(saved, values());
@@ -6990,7 +7066,10 @@ function serverSettings() {
       rowItem(tr("Sign-in"), S.state.passwordProtected ? tr("People sign in with their own name") : tr("Not protected: set BC_PASSWORD before putting this on the internet"), h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? tr("On") : tr("Off"))),
       credentialStorageRow(S.state.credentialStorage),
       versionRow(S.state.version, S.state.newerRelease),
-      rowItem(tr("Check for new versions"), tr("Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself."), updatesOn)), apiCredentialsSettings());
+      rowItem(tr("Check for new versions"), tr("Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself."), updatesOn)),
+    h("div", { class: "section-title" }, icon("key"), tr("Programs and AI assistants")),
+    h("div", { class: "rows" }, rowItem(tr("Programs may read and change settings"), tr("Off: no key can manage settings such as tags and tagging rules, whatever its own permissions say. Daily work on invoices goes on."), programsOn)),
+    apiCredentialsSettings());
   content.headActions = saveBar(content, {
     save, changed: () => !isEmpty(changes()), testLabel: tr("Test mail server"), kept: keptTest("mail", s.smtp), tested: () => mail.values().host, testable: () => !!mail.values().host,
     connection: () => (mail.values().host ? changes().smtp : null),

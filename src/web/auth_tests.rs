@@ -55,7 +55,7 @@ async fn credentials_are_scoped_revocable_and_bound_to_one_organization() -> any
             .await?;
         assert_eq!(response.status(), expected, "{method} {path}");
     }
-    assert!(store.revoke_api_credential(&meta.id)?);
+    assert!(store.revoke_api_credential(&meta.id, None)?);
     let response = router
         .oneshot(
             Request::builder()

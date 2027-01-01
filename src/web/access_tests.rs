@@ -3,7 +3,7 @@ use axum::http::Request;
 use tower::ServiceExt;
 
 pub(super) struct Server {
-    router: Router,
+    pub router: Router,
     pub app: Arc<App>,
     _directory: Option<tempfile::TempDir>,
 }

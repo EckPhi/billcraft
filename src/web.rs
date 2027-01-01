@@ -27,6 +27,7 @@ mod booking;
 mod code;
 mod devices;
 mod financial;
+mod keys;
 #[cfg(test)]
 mod mcp_tests;
 mod missing_totals;
@@ -280,9 +281,14 @@ fn router_with_rescue(
     let api = Router::new()
         .route(
             "/api/credentials",
-            get(credentials_list).post(credentials_create),
+            get(keys::everyone).post(keys::create_as_administrator),
         )
-        .route("/api/credentials/{id}", delete(credentials_revoke))
+        .route("/api/credentials/{id}", delete(keys::revoke_any))
+        .route("/api/account/keys", get(keys::own).post(keys::create))
+        .route(
+            "/api/account/keys/{id}",
+            put(keys::change).delete(keys::revoke),
+        )
         .route("/api/people", get(people::list).post(people::add))
         .route(
             "/api/people/{id}",
@@ -710,10 +716,17 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
     match (method, parts.as_slice()) {
         // Collectors may follow their own runs; run data is sanitised and limited to one org.
         (&Method::GET, ["", "api", "run" | "runs"]) => &["read", "collect"],
-        (
-            &Method::GET,
-            ["", "api", "documents" | "invoices" | "integrations" | "tags" | "tagging-rules"],
-        ) => &["read"],
+        (&Method::GET, ["", "api", "documents" | "invoices" | "integrations"]) => &["read"],
+        (&Method::GET, ["", "api", "tags"]) => &["read", "tags:change"],
+        (&Method::GET, ["", "api", "tag-groups"])
+        | (&Method::POST, ["", "api", "tags" | "tag-groups"])
+        | (&Method::PATCH | &Method::DELETE, ["", "api", "tags" | "tag-groups", _]) => {
+            &["tags:change"]
+        }
+        (&Method::GET, ["", "api", "tagging-rules"]) => &["rules:read", "rules:change"],
+        (&Method::POST, ["", "api", "tagging-rules"])
+        | (&Method::POST, ["", "api", "tagging-rules", "order" | "reevaluate"])
+        | (&Method::PATCH | &Method::DELETE, ["", "api", "tagging-rules", _]) => &["rules:change"],
         (&Method::GET, ["", "api", "documents", "zip"]) => &["read"],
         (&Method::POST, ["", "api", "documents", "zip" | "export-validation"]) => &["read"],
         (&Method::POST, ["", "api", "invoices"]) => &["read"],
@@ -791,35 +804,14 @@ async fn require_login(State(web): S, mut req: Request, next: Next) -> Response 
                 }
             }
         };
-        let scopes = bearer_scopes(req.method(), req.uri().path());
-        let allowed = match &credential {
-            Some(c) => scopes
-                .iter()
-                .any(|scope| c.scopes.iter().any(|s| s == scope)),
-            None => scopes == ["upload"],
-        };
-        if !allowed {
-            return err(
-                StatusCode::FORBIDDEN,
-                "Credential does not permit this operation",
-            )
-            .into_response();
-        }
-        if let Some(c) = credential {
-            if let Some(org) = req.headers().get("X-Org") {
-                if org.to_str().ok() != Some(c.org_id.as_str()) && !org.as_bytes().is_empty() {
-                    return err(
-                        StatusCode::FORBIDDEN,
-                        "Credential does not permit this organization",
-                    )
-                    .into_response();
+        match credential {
+            Some(key) => {
+                if let Err(refused) = keys::admit(&web, key, &mut req) {
+                    return refused.into_response();
                 }
             }
-            let Ok(org) = c.org_id.parse() else {
-                return err(StatusCode::UNAUTHORIZED, "Invalid organization").into_response();
-            };
-            req.headers_mut().insert("X-Org", org);
-            req.extensions_mut().insert(c);
+            None if bearer_scopes(req.method(), req.uri().path()) == ["upload"] => {}
+            None => return keys::not_permitted().into_response(),
         }
         // Both upload formats and the legacy credential reject unknown explicit organizations.
         if let Some(id) = req.headers().get("X-Org") {
@@ -859,84 +851,22 @@ fn credential_admin(
             "Sign in to a password-protected server to manage who has access",
         ));
     }
-    // Requiring a custom header blocks cross-origin form submissions; CORS is not enabled.
-    if mutation
-        && headers
-            .get("X-BillCraft-Admin")
-            .and_then(|v| v.to_str().ok())
-            != Some("1")
-    {
+    match mutation {
+        true => from_this_site(headers),
+        false => Ok(()),
+    }
+}
+
+/// Requiring a custom header blocks form submissions of other websites; CORS is not enabled.
+fn from_this_site(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
+    let sent = headers.get("X-BillCraft-Admin");
+    if sent.and_then(|value| value.to_str().ok()) != Some("1") {
         return Err(err(
             StatusCode::FORBIDDEN,
             "Missing administrator request header",
         ));
     }
     Ok(())
-}
-
-async fn credentials_list(State(web): S, headers: HeaderMap) -> ApiResult {
-    credential_admin(&web, &headers, false)?;
-    web.app
-        .store
-        .api_credentials()
-        .map(|list| Json(json!(list)))
-        .map_err(|_| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Credential storage unavailable",
-            )
-        })
-}
-
-#[derive(Deserialize)]
-struct CredentialBody {
-    label: String,
-    org_id: String,
-    scopes: Vec<String>,
-}
-async fn credentials_create(
-    State(web): S,
-    headers: HeaderMap,
-    Json(body): Json<CredentialBody>,
-) -> Response {
-    if let Err(e) = credential_admin(&web, &headers, true) {
-        return e.into_response();
-    }
-    match web
-        .app
-        .store
-        .create_api_credential(&body.label, &body.org_id, body.scopes)
-    {
-        Ok((_, token)) => (
-            [
-                (header::CONTENT_TYPE, "application/octet-stream"),
-                (
-                    header::CONTENT_DISPOSITION,
-                    "attachment; filename=\"billcraft-token.txt\"",
-                ),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            token.expose().to_owned(),
-        )
-            .into_response(),
-        Err(_) => bad("Could not create credential; check the name, organization and scopes")
-            .into_response(),
-    }
-}
-async fn credentials_revoke(
-    State(web): S,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> ApiResult {
-    credential_admin(&web, &headers, true)?;
-    match web.app.store.revoke_api_credential(&id) {
-        Ok(true) => ok(),
-        Ok(false) => Err(err(StatusCode::NOT_FOUND, "Credential not found")),
-        Err(_) => Err(err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not revoke credential",
-        )),
-    }
 }
 
 async fn auth_status(State(web): S, headers: HeaderMap) -> ApiResult {
@@ -7554,6 +7484,8 @@ mod access_tests;
 mod auth_tests;
 #[cfg(test)]
 mod devices_tests;
+#[cfg(test)]
+mod keys_tests;
 
 #[cfg(test)]
 mod plugin_source_tests;

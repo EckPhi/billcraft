@@ -367,6 +367,7 @@ impl Store {
         let tx = db.transaction()?;
         tx.execute("DELETE FROM person_organizations WHERE person = ?1", [id])?;
         devices::remove_all(&tx, id)?;
+        tx.execute("DELETE FROM api_credentials WHERE owner = ?1", [id])?;
         let removed = tx.execute("DELETE FROM people WHERE id = ?1", [id])? > 0;
         if removed {
             keep_an_administrator(&tx, server_password)?;
