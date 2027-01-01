@@ -68,7 +68,7 @@ there, and get a notice when an integration of another organization needs a sign
 The server password (`BC_PASSWORD`) only creates the first administrator. Enter it, choose your own name and password,
 and set up a [second step](#passkeys-and-codes). From then on you sign in with your name, and the server password no
 longer works. An installation from before BillCraft 2.16.0 that only used the server password asks for this once, after
-the update. Nothing else changes, and collecting and automation credentials go on. To give more people access,
+the update. Nothing else changes, and collecting and keys of programs go on. To give more people access,
 open **Settings → People**. Each person gets a name, a password with at least 10 characters and one role:
 
 | Role | Can do |
@@ -92,7 +92,7 @@ someone who forgot it. Then remove the setting and recreate the container again.
 Backups contain no people. Set `BC_PASSWORD` before you start a server with a restored folder, because without people
 and without that password everyone can open it. Then add the people again. Everyone has to sign in again after a restart.
 The window of the desktop app needs no sign-in for its local data, unless its data folder contains people. To give programs access, use
-[automation credentials](automation.md). Their scope `read` is the read-only role for one organization.
+[keys](automation.md#keys-and-their-permissions). Each person creates their own, and a key never gets more than its owner.
 
 ### Passkeys and codes
 

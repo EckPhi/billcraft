@@ -264,7 +264,7 @@ If the ERP can reach BillCraft over HTTPS, it can also send notifications by its
 
 The BillCraft module in the ERP can say that something changed, so BillCraft does not have to wait for its next scheduled read. Scheduled reads continue, because a notification can get lost and the ERP cannot always reach BillCraft, for example the desktop app.
 
-To set it up, create a credential with the scope `notify` for the organization under **Settings → Server → Automation credentials** and enter it in the ERP. Add `upload` if the ERP also sends invoices to BillCraft. To replace the credential, create a new one, enter it in the ERP, and then revoke the old one. A revoked credential stops working at once. Backups do not contain API credentials, so a restored server needs a new one.
+To set it up, create a [key](automation.md#keys-and-their-permissions) for the organization that allows **Notices from the ERP**, as an administrator under your name at the bottom of the sidebar, and enter it in the ERP. Add `upload` if the ERP also sends invoices to BillCraft. To replace the credential, create a new one, enter it in the ERP, and then revoke the old one. A revoked credential stops working at once. Backups do not contain API credentials, so a restored server needs a new one.
 
 ```http
 POST /api/erp-changes

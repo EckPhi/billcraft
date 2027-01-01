@@ -177,6 +177,9 @@ const READER: &[(&str, &[&str])] = &[
             "/api/credit-links/{}",
             "/api/supplier-providers",
             "/api/account/devices",
+            "/api/account/keys",
+            "/api/v1/invoices",
+            "/api/v1/payments",
         ],
     ),
     (
@@ -192,15 +195,25 @@ const READER: &[(&str, &[&str])] = &[
             "/api/account/codes",
             "/api/account/codes/remove",
             "/api/account/recovery-codes",
+            "/api/account/keys",
         ],
     ),
-    ("PUT", &["/api/account/password", "/api/account/language"]),
+    (
+        "PUT",
+        &[
+            "/api/account/password",
+            "/api/account/language",
+            "/api/account/keys/{}",
+        ],
+    ),
+    ("DELETE", &["/api/account/keys/{}"]),
 ];
 const EDITOR: &[(&str, &[&str])] = &[
     (
         "GET",
         &[
             "/api/documents/missing-totals",
+            "/api/documents/{}/same-invoice",
             "/api/erp-connections",
             "/api/erp-mappings",
             "/api/booking-exports",

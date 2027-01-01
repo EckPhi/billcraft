@@ -187,7 +187,11 @@ async fn unknown_and_foreign_records_are_ignored_without_a_hint() {
     let differ = plan.iter().zip(&changed).filter(|(old, new)| old != new);
     assert_eq!(differ.count(), 2, "one month and one invoice: {changed:?}");
 
-    world.fixture.store.revoke_api_credential(&id).unwrap();
+    world
+        .fixture
+        .store
+        .revoke_api_credential(&id, None)
+        .unwrap();
     let (status, _) = world.notify(&secret, &right).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

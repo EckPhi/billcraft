@@ -895,6 +895,9 @@ pub struct Settings {
     /// Plugin development MCP endpoint on the main web server; opt in explicitly.
     #[serde(default)]
     pub mcp_enabled: bool,
+    /// Whether keys may read and change settings, as far as their own permissions go.
+    #[serde(default)]
+    pub programs_manage_settings: bool,
     pub organization_name: String,
     #[serde(default)]
     pub vat_number: String,
@@ -961,6 +964,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mcp_enabled: false,
+            programs_manage_settings: false,
             organization_name: "My Company".into(),
             vat_number: String::new(),
             skip_before: String::new(),

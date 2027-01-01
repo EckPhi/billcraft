@@ -6,8 +6,8 @@
 macOS, on Linux and in the Docker container. You correct, accept and ignore invoices and answer
 questions with the keyboard. Press `h` for all keys.
 
-It works with a server like the other commands: [create a credential](#automation-cli-profiles-and-credentials)
-with the scopes `read`, `edit` and `erp`, then
+It works with a server like the other commands: [create a key](#keys-and-their-permissions) that may change
+invoices and send them to the ERP, then
 
 ```sh
 billcraft profile add home --url https://billcraft.example.com --org YOUR_ORG_ID --credential-file ~/billcraft-token.txt
@@ -33,7 +33,7 @@ The terminal interface is not available on Windows.
 ## Daily work on invoices
 
 These commands let a script or an AI assistant with a terminal do the daily work without the web
-interface. They need a credential with the scopes `read` and `edit`, and `read` and `erp` for the
+interface. They need a [key](#keys-and-their-permissions) with the scopes `read` and `edit`, and `read` and `erp` for the
 `erp` commands. Add `--json` for programs. `billcraft invoices --help` lists all options.
 
 ```sh
@@ -101,7 +101,7 @@ the ERP again; `checked_at` is the time of the last look.
   account connected to the main ERP. Otherwise `bank` is `null`, and `bank_data` says why:
   `not_permitted` or `not_connected`. It is also `null` for an invoice without a record in the main ERP.
 
-Programs cannot change settings, mappings, tags and rules, bank details of vendors, or how a
+These commands cannot change settings, mappings, tags and rules, bank details of vendors, or how a
 vendor's invoices are accepted. They cannot delete anything for good. Answers that say a person checked
 the ERP stay in the web interface as well.
 
@@ -130,8 +130,7 @@ Inbox. `collect` starts the server's configured integrations, and newly collecte
 the export destinations configured on the server, just like collection started from the web
 interface. The older top-level `billcraft upload PDF` still works but is deprecated.
 
-Find organization IDs in **Settings → Server → Automation credentials** after creating a credential
-(the API's `/api/orgs` response also includes IDs). Use `profile add ... --replace` to update a profile and `profile remove NAME` to remove one.
+BillCraft shows the `profile add` command with the ID of the organization after you create a key. Use `profile add ... --replace` to update a profile and `profile remove NAME` to remove one.
 An explicit `--profile NAME` takes precedence over the configured default. Unknown profiles,
 missing defaults, and unreachable servers fail without falling back to another server or Local.
 Desktop `--instance` and `BC_INSTANCE_URL` retain their existing behavior.
@@ -141,38 +140,55 @@ The configuration file is `~/Library/Application Support/BillCraft/cli-profiles.
 `$XDG_CONFIG_HOME/billcraft/cli-profiles.json` (default `~/.config/billcraft/cli-profiles.json`) on Linux,
 and `%APPDATA%/BillCraft/cli-profiles.json` on Windows. Set `BC_CLI_CONFIG` to select another file.
 
-To provision a credential, set `BC_PASSWORD`, sign in to the web interface as an administrator, and open
-**Settings → Server → Automation credentials**. Select one organization and any combination of:
+### Keys and their permissions
 
-| Scope | Permits |
-| --- | --- |
-| `read` | Invoice/document lists (with tag assignments), the tag catalogue for resolving tag names, PDFs and ZIPs, safe integration summaries, and sanitized collection status/history for that organization |
-| `finance` | The [read API for invoices and payments](#read-api-for-invoices-and-payments) of that organization: amounts, tags, service periods and payment status, without files or bank details |
-| `upload` | PDF import/scan upload, including the existing authenticated `auto_export=true` scan behavior |
-| `collect` | Start collection for that organization, stop its current collection, or follow its sanitized collection status/history (`billcraft status`) |
-| `edit` | Correct, tag, accept and ignore invoices, answer open questions, and read and change vendors without their bank details. Needs `read` |
-| `erp` | Read the ERP mappings and transfer states, preview invoices, send them, and retry or cancel a waiting transfer. Needs `read` |
-| `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
+A key belongs to a person. Click your name at the bottom of the sidebar, and choose **New key**. A key works in one
+organization, or in all that you see, including new ones. You can change its permissions later without a new key.
+
+| In the dialog | Scope | Permits |
+| --- | --- | --- |
+| Invoices and vendors: Read | `read` | Invoice/document lists (with tag assignments), the tag catalogue for resolving tag names, PDFs and ZIPs, safe integration summaries, and sanitized collection status/history |
+| Invoices and vendors: Change | `edit` | Correct, tag, accept and ignore invoices, answer open questions, and read and change vendors without their bank details. Needs `read` |
+| Add PDFs | `upload` | PDF import/scan upload, including the existing authenticated `auto_export=true` scan behavior |
+| Collect invoices | `collect` | Start and stop collection, and follow its sanitized collection status/history (`billcraft status`) |
+| ERP transfers | `erp` | Read the ERP mappings and transfer states, preview invoices, send them, and retry or cancel a waiting transfer. Needs `read` |
+| Payment data | `finance` | The [read API for invoices and payments](#read-api-for-invoices-and-payments): amounts, tags, service periods and payment status, without files or bank details |
+| Notices from the ERP | `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
+| Tags: Change | `tags:change` | Create, rename and delete tags and their groups |
+| Tagging rules: Read | `rules:read` | Read the tagging rules |
+| Tagging rules: Change | `rules:change` | Create, change, order and delete tagging rules, and apply them to existing invoices |
+
+- **Never more than its owner.** Every request checks the role and the organizations of the person again. Editors can give
+  a key everything except notices from the ERP and settings, read-only people only what reads. Checking `billcraft erp failed`
+  needs the key of an administrator. If someone is removed, their keys stop working. The keys of an administrator without
+  a [passkey or codes](setup.md#passkeys-and-codes) wait until they have one again.
+- **Settings need the switch of the server.** Scopes with a colon only work while an administrator has turned on
+  **Settings → Server → Programs may read and change settings**. It is off by default. Turning it off stops them at once,
+  and the daily work on invoices goes on.
+- **Only in the web interface:** passwords and keys, bank details, people, and approving what a plugin may do.
+- **Lost key:** remove it. Administrators see the keys of everyone under **Settings → Server** and can remove any. A new
+  password does not end the keys of a person.
+- **Keys from before BillCraft 2.17.0** have no owner. They keep their rights, including reading tagging rules with `read`,
+  and get no new ones. To change one, create a new key and remove the old one.
 
 Lists for the `read` scope mark invoices of the [Test invoices](setup.md#test-invoices) integration with
 `"test": true`. The `finance` API leaves them out unless the integration allows exports.
 
 Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Only `edit` and `erp`
-cannot be given without `read`. Credentials cannot manage settings,
-other credentials, plugins, integration secrets, live browsers, or backups, and only `edit` changes documents.
+cannot be given without `read`. Credentials cannot manage other credentials, plugins, integration secrets, live browsers, or backups, and only `edit` changes documents.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
 the CLI default, and bearer-driven runs never wait for interactive browser sign-in. Collection is
 still serialized server-wide; another organization's active run can make submission report busy.
 
 **Create and download** downloads the secret once as `billcraft-token.txt`, outside JSON output.
 The server stores only its hash. Move it to protected storage and run `chmod 600` before CLI use.
-Revoke a managed credential in the same Settings section; subsequent requests fail immediately,
-including after a server restart. Portable backups exclude API credentials even when saved
+After you remove a key, its requests fail immediately, including after a server restart. Portable backups exclude API credentials even when saved
 integration credentials are included; provision new API credentials after restoring a backup.
-Credential management requires an administrator who signed in, even on an otherwise open
-server. The administration API is `GET/POST /api/credentials` and `DELETE /api/credentials/{id}`;
-mutations require `X-BillCraft-Admin: 1`. Creation accepts `label`, `org_id`, and `scopes` JSON and
-returns a non-cacheable file attachment, while listing returns public metadata only.
+Managing keys requires a person who signed in. The API is `GET/POST /api/account/keys` and
+`PUT/DELETE /api/account/keys/{id}` for the own keys, and `GET /api/credentials` and `DELETE /api/credentials/{id}` for
+administrators. Mutations require `X-BillCraft-Admin: 1`. Creating and changing accept `label`, `org_id` (`null` for all
+organizations) and `scopes` as JSON. Creating returns a non-cacheable file attachment, while listing returns public metadata
+only. `POST /api/credentials` still works for administrators, and the key then belongs to them.
 
 ### Output and exit codes
 
@@ -234,8 +250,8 @@ Authorization header. It never echoes credential values. `--json` writes
 operation data or a sanitized error object to stdout; failures have a nonzero exit status.
 `invoices list` follows the server's pagination and returns every invoice as `{"total", "invoices"}`.
 
-New managed credentials are bound to one organization. `X-Org`, if present, must match; omitted
-headers use the credential's organization. Foreign object IDs and mixed-organization batches are
+For a key of one organization, `X-Org`, if present, must match; omitted headers use that organization. A key for all
+organizations needs `X-Org` in every request. Foreign object IDs and mixed-organization batches are
 rejected before side effects. Supplying a bearer (the scheme is case-insensitive) always enforces
 its permissions, even if the web interface is open or a browser session cookie is present. Other
 `Authorization` schemes, such as Basic credentials forwarded by a reverse proxy, are ignored, and

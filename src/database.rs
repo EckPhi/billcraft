@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 14;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
@@ -575,6 +575,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
          );
          PRAGMA user_version = {SCHEMA_VERSION};"
     ))?;
+    crate::api_auth::migrate(&tx)?;
     tx.execute_batch(WASM_MODULES)?;
     tx.execute_batch(crate::supplier::storage::SCHEMA)?;
     crate::supplier::storage::migrate(&tx)?;

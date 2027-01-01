@@ -1,0 +1,239 @@
+use super::access_tests::Server;
+use super::*;
+use tower::ServiceExt;
+
+/// Sends a request with a key, and returns the status and the answer.
+async fn call(
+    server: &Server,
+    key: &str,
+    method: &str,
+    path: &str,
+    org: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Org", org)
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = server.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+    (
+        status,
+        serde_json::from_slice(&body.unwrap()).unwrap_or_default(),
+    )
+}
+
+/// Creates a key as a person does, and returns its ID and secret.
+async fn create(server: &Server, cookie: &str, org: Value, scopes: &[&str]) -> (String, String) {
+    let input = json!({"label": "Robot", "org_id": org, "scopes": scopes});
+    let request = Request::post("/api/account/keys")
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-BillCraft-Admin", "1")
+        .body(Body::from(input.to_string()))
+        .unwrap();
+    let response = server.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let secret = axum::body::to_bytes(response.into_body(), 4096).await;
+    let secret = String::from_utf8(secret.unwrap().to_vec()).unwrap();
+    let keys = server.get(cookie, "/api/account/keys").await.body;
+    assert!(!keys.to_string().contains(&secret));
+    let key = keys.as_array().unwrap().last().unwrap().clone();
+    (key["id"].as_str().unwrap().to_owned(), secret)
+}
+
+fn allow_settings(server: &Server, allowed: bool) {
+    let change = |s: &mut crate::model::State| s.settings.programs_manage_settings = allowed;
+    server.app.store.update(change);
+}
+
+const OK: StatusCode = StatusCode::OK;
+const FORBIDDEN: StatusCode = StatusCode::FORBIDDEN;
+
+#[tokio::test]
+async fn a_key_never_gets_more_than_its_owner() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Editor", "editor", &["first"]);
+    let editor = server.sign_in("Editor").await;
+    for (org, scopes) in [
+        (json!("first"), vec!["tags:change"]),
+        (json!("first"), vec!["notify"]),
+        (json!("first"), vec!["edit"]),
+        (json!("first"), vec!["admin"]),
+        (json!("first"), vec![]),
+        (json!("second"), vec!["read"]),
+        (json!("missing"), vec!["read"]),
+    ] {
+        let input = json!({"label": "Robot", "org_id": org, "scopes": scopes});
+        let sent = server.send(&editor, "POST", "/api/account/keys", None, input);
+        assert_eq!(sent.await.status, StatusCode::BAD_REQUEST, "{scopes:?}");
+    }
+    // Leaving out the organization must not mean all of them.
+    let input = json!({"label": "Robot", "scopes": ["read"]});
+    let sent = server.send(&editor, "POST", "/api/account/keys", None, input);
+    assert_eq!(sent.await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (key, secret) = create(&server, &editor, Value::Null, &["read", "edit"]).await;
+    let accept = json!({"ids": ["doc-first"], "status": "accepted"});
+    let status = "/api/documents/status";
+    let list = "/api/documents";
+    let edit = async |org| call(&server, &secret, "POST", status, org, accept.clone()).await;
+    let read = async |org| call(&server, &secret, "GET", list, org, Value::Null).await;
+    assert_eq!(edit("first").await.0, OK);
+    assert_eq!(edit("second").await.0, FORBIDDEN);
+    assert_eq!(read("missing").await.0, FORBIDDEN);
+    assert_eq!(read("").await.0, StatusCode::BAD_REQUEST);
+    let keys = server.get(&editor, "/api/account/keys").await.body;
+    assert!(keys[0]["last_used_at"].is_string());
+
+    // A change of the rights counts at once.
+    let save = |role: &str, orgs: &[&str]| {
+        let input = json!({"name": "Editor", "role": role, "organizations": orgs});
+        let input = serde_json::from_value(input).unwrap();
+        let store = &server.app.store;
+        store.save_person(Some(&id), &input, true).unwrap();
+    };
+    save("reader", &["first", "second"]);
+    assert_eq!(edit("first").await.0, FORBIDDEN);
+    assert_eq!(read("second").await.0, OK);
+    save("editor", &["second"]);
+    assert_eq!(read("first").await.0, FORBIDDEN);
+    assert_eq!(edit("second").await.0, StatusCode::NOT_FOUND);
+    server.app.store.remove_person(&id, true).unwrap();
+    assert_eq!(read("second").await.0, StatusCode::UNAUTHORIZED);
+    let keys = server.app.store.api_credentials().unwrap();
+    assert!(keys.iter().all(|known| known.id != key));
+}
+
+#[tokio::test]
+async fn the_switch_of_the_server_covers_settings_only() {
+    let server = Server::new(Some("server"));
+    server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
+    let scopes = ["read", "tags:change", "rules:read"];
+    let (_, secret) = create(&server, &admin, json!("first"), &scopes).await;
+    let (_, reader) = create(&server, &admin, json!("first"), &["read"]).await;
+    let tag = json!({"name": "House"});
+    let add = async |key| call(&server, key, "POST", "/api/tags", "first", tag.clone()).await;
+    let get = async |key, path| call(&server, key, "GET", path, "", Value::Null).await.0;
+    assert!(!server
+        .app
+        .store
+        .read(|s| s.settings.programs_manage_settings));
+    let (status, answer) = add(&secret).await;
+    assert_eq!(status, FORBIDDEN);
+    assert!(answer["error"]
+        .as_str()
+        .unwrap()
+        .contains("Settings, Server"));
+    assert_eq!(get(&secret, "/api/tagging-rules").await, FORBIDDEN);
+    assert_eq!(get(&secret, "/api/tags").await, OK);
+
+    allow_settings(&server, true);
+    let (status, created) = add(&secret).await;
+    assert_eq!(status, OK, "{created}");
+    assert_eq!(add(&reader).await.0, FORBIDDEN);
+    assert_eq!(get(&secret, "/api/tagging-rules").await, OK);
+    assert_eq!(get(&reader, "/api/tagging-rules").await, FORBIDDEN);
+    let (status, _) = call(
+        &server,
+        &secret,
+        "POST",
+        "/api/tagging-rules",
+        "",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, FORBIDDEN);
+    // What the switch does not open, whatever a key may do.
+    for path in ["/api/settings", "/api/people", "/api/account/keys"] {
+        assert_eq!(get(&secret, path).await, FORBIDDEN, "{path}");
+    }
+
+    // A tag of another organization.
+    let tag = created["id"].as_str().unwrap();
+    let (_, other) = create(&server, &admin, json!("second"), &["tags:change"]).await;
+    let path = format!("/api/tags/{tag}");
+    let (status, _) = call(&server, &other, "DELETE", &path, "", Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&server, &secret, "DELETE", &path, "", Value::Null).await;
+    assert_eq!(status, OK);
+}
+
+#[tokio::test]
+async fn earlier_keys_keep_their_rights_and_get_no_new_ones() {
+    let server = Server::new(Some("server"));
+    let store = &server.app.store;
+    let scopes = vec!["read".into(), "edit".into()];
+    let (_, secret) = store.create_api_credential("old", "first", scopes).unwrap();
+    for allowed in [false, true] {
+        allow_settings(&server, allowed);
+        for (method, path, expected) in [
+            ("GET", "/api/documents", OK),
+            ("GET", "/api/tagging-rules", OK),
+            ("GET", "/api/vendors", OK),
+            ("POST", "/api/tags", FORBIDDEN),
+            ("POST", "/api/tagging-rules", FORBIDDEN),
+        ] {
+            let (status, _) = call(&server, secret.expose(), method, path, "", json!({})).await;
+            assert_eq!(status, expected, "{method} {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn people_manage_their_own_keys_and_administrators_end_any() {
+    let server = Server::new(Some("server"));
+    server.add("Admin", "admin", &[]);
+    server.add("Editor", "editor", &["first"]);
+    let admin = server.sign_in_secured("Admin").await;
+    let editor = server.sign_in("Editor").await;
+    let (key, secret) = create(&server, &admin, json!("first"), &["read"]).await;
+    let path = format!("/api/account/keys/{key}");
+    let input = json!({"label": "Mine", "org_id": "first", "scopes": ["finance"]});
+    let changed = server.send(&editor, "PUT", &path, None, input.clone());
+    assert_eq!(changed.await.status, StatusCode::BAD_REQUEST);
+    let removed = server.send(&editor, "DELETE", &path, None, Value::Null);
+    assert_eq!(removed.await.status, StatusCode::NOT_FOUND);
+    let own = server.get(&editor, "/api/account/keys").await.body;
+    assert_eq!(own, json!([]));
+
+    let read = async |path| call(&server, &secret, "GET", path, "", Value::Null).await.0;
+    assert_eq!(read("/api/documents").await, OK);
+    let changed = server.send(&admin, "PUT", &path, None, input).await;
+    assert_eq!(changed.body["label"], "Mine");
+    assert_eq!(read("/api/documents").await, FORBIDDEN);
+    assert_eq!(read("/api/v1/invoices").await, OK);
+
+    let (key, secret) = create(&server, &editor, json!("first"), &["read"]).await;
+    let all = server.get(&admin, "/api/credentials").await.body;
+    assert_eq!(all[1]["owner_name"], "Editor");
+    let path = format!("/api/credentials/{key}");
+    let removed = server.send(&admin, "DELETE", &path, None, Value::Null);
+    assert_eq!(removed.await.status, OK);
+    let (status, _) = call(&server, &secret, "GET", "/api/documents", "", Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn keys_of_an_administrator_wait_for_the_second_step() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
+    let (_, secret) = create(&server, &admin, json!("first"), &["read"]).await;
+    let read = async || {
+        call(&server, &secret, "GET", "/api/documents", "", Value::Null)
+            .await
+            .0
+    };
+    assert_eq!(read().await, OK);
+    let path = format!("/api/people/{id}/devices");
+    let lost = server.send(&admin, "DELETE", &path, None, Value::Null);
+    assert_eq!(lost.await.status, OK);
+    assert_eq!(read().await, FORBIDDEN);
+}
