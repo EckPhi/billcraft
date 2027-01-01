@@ -66,3 +66,17 @@ test('without a sign-in, the browser remembers the guide', async () => {
 test('every new stop names the version that brings it', () => {
   for (const stop of load().newStops()) assert.match(stop.version, /^\d+\.\d+\.\d+$/);
 });
+
+test('the arrow is curved on every side, also when the target is right in front of the card', () => {
+  const { guideArrow } = load();
+  const card = { left: 480, top: 600, right: 880, bottom: 760, width: 400, height: 160 };
+  const boxes = {
+    above: { x: 280, y: 40, w: 1060, h: 200 }, 'small above': { x: 670, y: 40, w: 20, h: 20 }, close: { x: 280, y: 40, w: 1060, h: 516 },
+    left: { x: 10, y: 670, w: 40, h: 20 }, right: { x: 1000, y: 600, w: 100, h: 160 }, below: { x: 480, y: 820, w: 400, h: 60 },
+  };
+  for (const [name, box] of Object.entries(boxes)) {
+    const numbers = guideArrow(box, card).match(/-?[\d.]+/g).map(Number);
+    const [x1, y1] = numbers, [x2, y2] = numbers.slice(-2);
+    assert.ok(Math.min(Math.abs(x1 - x2), Math.abs(y1 - y2)) >= 30, `${name}: ${numbers}`);
+  }
+});

@@ -198,14 +198,26 @@ function markedBox(element, card) {
   return right > left && bottom > top ? { x: left, y: top, w: right - left, h: bottom - top } : null;
 }
 
-/** The arrow from the card to the target, as a path. None if they are too close. */
+/** The arrow from the card to the target, as a path that is never straight. None if they are too close. */
 function guideArrow(box, card) {
-  const near = (value, from, size) => { const inset = Math.min(24, size / 2); return Math.max(from + inset, Math.min(value, from + size - inset)); };
-  const cx = card.left + card.width / 2, cy = card.top + card.height / 2, tip = 7;
-  const tx = near(cx, box.x, box.w), ty = near(cy, box.y, box.h);
-  const across = (from, to) => `M${from} ${cy}C${(from + to) / 2} ${cy} ${(from + to) / 2} ${ty} ${to} ${ty}`;
-  const upright = (from, to) => `M${cx} ${from}C${cx} ${(from + to) / 2} ${tx} ${(from + to) / 2} ${tx} ${to}`;
-  const room = 30;
+  const near = (value, from, size, edge = 24) => { const inset = Math.min(edge, size / 2); return Math.max(from + inset, Math.min(value, from + size - inset)); };
+  // Where it leaves the card and where it ends. They are apart sideways, which gives the curve.
+  const ends = (middle, from, size, cardFrom, cardSize, distance) => {
+    const bend = Math.max(36, Math.min(110, distance / 2));
+    let end = near(middle, from, size);
+    if (Math.abs(end - middle) < bend) end = [near(middle - bend, from, size), near(middle + bend, from, size)].sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle))[0];
+    const missing = bend - Math.abs(end - middle);
+    return [missing > 0 ? near(middle + (end > middle ? -missing : missing), cardFrom, cardSize) : middle, end];
+  };
+  const cx = card.left + card.width / 2, cy = card.top + card.height / 2, tip = 7, room = 30;
+  const across = (from, to) => {
+    const [y1, y2] = ends(cy, box.y, box.h, card.top, card.height, Math.abs(to - from));
+    return `M${from} ${y1}C${(from + to) / 2} ${y1} ${(from + to) / 2} ${y2} ${to} ${y2}`;
+  };
+  const upright = (from, to) => {
+    const [x1, x2] = ends(cx, box.x, box.w, card.left, card.width, Math.abs(to - from));
+    return `M${x1} ${from}C${x1} ${(from + to) / 2} ${x2} ${(from + to) / 2} ${x2} ${to}`;
+  };
   if (box.x + box.w + room <= card.left) return across(card.left, box.x + box.w + tip);
   if (box.x - room >= card.right) return across(card.right, box.x - tip);
   if (box.y + box.h + room <= card.top) return upright(card.top, box.y + box.h + tip);
