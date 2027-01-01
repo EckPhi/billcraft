@@ -614,7 +614,7 @@ impl PluginRun {
                 }
             })
             .collect();
-        format!("Choices loaded ({})", parts.join(", "))
+        format!("Choices loaded ({})", parts.join("; "))
     }
 
     /// Save a config value on the integration and for the rest of this run.

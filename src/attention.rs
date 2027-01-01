@@ -581,10 +581,10 @@ impl Builder<'_> {
     fn missing_invoice(&mut self, vendor: &Vendor, last: &Document, late: &Late) {
         let number = match last.number_or_file() {
             "" => String::new(),
-            number => format!("{number} "),
+            number => format!(", {number},"),
         };
         let mut detail = format!(
-            "The {} invoice expected around {} did not arrive. The last one is {number}from {}",
+            "The {} invoice expected around {} did not arrive. The last one{number} is from {}",
             late.rhythm.name(),
             late.expected,
             last.date
@@ -750,7 +750,7 @@ fn evaluate(
         let subject = format!("{}:{}", month.destination, month.month);
         let reasons = month.reasons.iter().map(|text| text.trim_end_matches('.'));
         let reasons = reasons.collect::<Vec<_>>().join(". ");
-        let detail = format!("{} for {}: {reasons}", month.name, month.month);
+        let detail = format!("{}, {}: {reasons}", month.name, month.month);
         let facts = json!([month.reasons, month.changed, month.facts]);
         let issue = build.add(Kind::MonthlyExport, &subject, facts, detail);
         issue.destination = Some(month.destination);
