@@ -162,6 +162,29 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
   assert.equal(requests[1].body.status, 'accepted');
 });
 
+test('the printed date replaces the day a file arrived, but no saved or edited date', () => {
+  const suggestion = (value) => ({ value, evidence: { page: 1 } });
+  const date = (change, data = {}, edit) => {
+    const { ctx, inputs, receive } = harness();
+    ctx.docPane({ id: 'mail', status: 'pending', provider: 'email', date: '2026-12-21', vendor: 'Muster GmbH', invoice_id: '', metadata: {}, ...change }, undefined, {});
+    const input = inputs[2];
+    if (edit) {
+      input.value = edit;
+      input.input();
+    }
+    receive({ invoice_suggestions: { invoice_id: suggestion('0007'), date: suggestion('2026-12-20') }, ...data });
+    return input.value;
+  };
+  assert.equal(date({}), '2026-12-20');
+  assert.equal(date({ provider: 'local' }), '2026-12-20');
+  assert.equal(date({}, {}, '2026-12-22'), '2026-12-22');
+  assert.equal(date({ invoice_id: '0007' }), '2026-12-21', 'a person saved the values');
+  assert.equal(date({ metadata: { invoice_ocr_reviewed: ['date'] } }), '2026-12-21');
+  assert.equal(date({}, { invoice_field_sources: { date: { kind: 'manual' } } }), '2026-12-21');
+  assert.equal(date({ provider: 'portal' }), '2026-12-21');
+  assert.equal(date({ status: 'accepted' }), '2026-12-21');
+});
+
 test('detailed review saves exact amounts, a clear, and intentionally removed OCR rows', async () => {
   const { ctx, nodes, requests, receive } = harness();
   const review = {};
