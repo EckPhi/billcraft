@@ -80,7 +80,7 @@ async fn headless_and_serve_start_authenticated_web_interface_without_a_window()
             .await
             .unwrap();
         assert!(page.contains("app.js"));
-        for script in ["paths.js", "language.js", "languages/de.js"] {
+        for script in ["paths.js", "language.js", "languages/de.js", "languages/messages.de.js"] {
             assert!(client
                 .get(format!("{}/{script}", server.url))
                 .send()

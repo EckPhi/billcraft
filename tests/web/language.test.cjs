@@ -38,6 +38,45 @@ for (const [code, translations] of Object.entries(load().TRANSLATIONS)) {
   });
 }
 
+for (const [code, messages] of Object.entries(load().MESSAGES)) {
+  test(`every translated message exists in the server and keeps its values: ${code}`, () => {
+    const files = fs.readdirSync('src', { recursive: true }).filter((file) => file.endsWith('.rs'));
+    const source = files.map((file) => fs.readFileSync(`src/${file}`, 'utf8')).join('\n')
+      .replace(/\\\r?\n\s*/g, '').replace(/\\"/g, '"');
+    for (const [key, text] of Object.entries(messages)) {
+      assert.ok(text.trim(), key);
+      assert.equal(placeholders(text), placeholders(key), key);
+      // The code can put a message together from parts, and a part can be a value there.
+      const parts = key.split(/\{\d+\}/).filter((part) => part.trim().length > 3);
+      const whole = parts.every((part) => source.includes(part));
+      const value = () => key.match(/^(Enter a|The) (.+) (name|\{0\} is not installed)$/);
+      const expected = () => key.match(/^The \{0\} invoice expected|^It is headed \{0\}, so it looks like/);
+      assert.ok(whole || value() || expected(), `no message in src/ for "${key}"`);
+    }
+  });
+}
+
+test('messages from the server, with their values filled in', () => {
+  const { serverText } = load([], 'de');
+  assert.equal(serverText('Unknown vendor'), 'Unbekannter Lieferant');
+  assert.equal(serverText('Collecting from Power $& Co. failed'), 'Das Abholen von Power $& Co. ist fehlgeschlagen');
+  // A message inside of a message, and a failure with its cause.
+  assert.equal(serverText('It is headed “Quote 7”, so it looks like a quote, but it prints a total.'),
+    'Die Überschrift „Quote 7“ deutet auf ein Angebot hin, aber das Dokument nennt einen Gesamtbetrag.');
+  assert.equal(serverText('Archive: Collecting invoices failed. The mail server did not answer in time'),
+    'Archive: Das Abholen der Rechnungen ist fehlgeschlagen. Der Mailserver hat nicht rechtzeitig geantwortet');
+  assert.equal(serverText('The exporter paper.less is not installed. Used by A, B'), 'Der Exporter paper.less ist nicht installiert. Verwendet von A, B');
+  assert.equal(serverText('The monthly invoice expected around 2026-12-01 did not arrive. The last one is R-1 from 2026-11-01'),
+    'Die monatliche Rechnung, die um den 2026-12-01 erwartet wurde, ist nicht angekommen. Die letzte ist R-1 vom 2026-11-01');
+  // With or without the full stop.
+  assert.equal(serverText('The ERP connection changed.'), 'Die ERP-Verbindung hat sich geändert.');
+  assert.equal(serverText('The invoice is already paid'), 'Die Rechnung ist schon bezahlt');
+  // What another server said stays.
+  assert.equal(serverText('Sending failed: 550 mailbox full'), 'Senden fehlgeschlagen: 550 mailbox full');
+  for (const other of ['constructor', '', null, undefined, 'a\nb']) assert.equal(serverText(other), other);
+  assert.equal(load().serverText('Unknown vendor'), 'Unknown vendor');
+});
+
 test('a saved choice decides, and English is the default', () => {
   assert.equal(load(['de-AT', 'en']).language, 'en');
   assert.equal(load(['de-AT', 'en']).locale, undefined);

@@ -81,7 +81,7 @@ async function api(method, path, body, org = currentOrg) {
   // Someone with the server password may only become an administrator, and then sets up a second step.
   if (r.status === 403 && data?.needsAdministrator) showNewAdministrator();
   if (r.status === 403 && data?.needsSecondStep) showSecondStep();
-  if (!r.ok) throw Object.assign(new Error((data && data.error) || tr`Request failed (${r.status})`), { data, status: r.status });
+  if (!r.ok) throw Object.assign(new Error((data && serverText(data.error)) || tr`Request failed (${r.status})`), { data, status: r.status });
   return data;
 }
 
@@ -94,7 +94,7 @@ const uploadSummary = (r) => [
   trn(r.added, "{0} document added", "{0} documents added", r.added) + (r.skipped ? `, ${tr`${r.skipped} skipped`}` : ""),
   ...(r.duplicates || []).slice(0, 3).map((d) => d.deleted ? tr`${d.file} is already saved as ${d.name || d.id}, in the trash` : tr`${d.file} is already saved as ${d.name || d.id}`),
   r.failed?.length ? tr`Could not save ${r.failed.join(", ")}. Upload again.` : "",
-  ...(r.unreadable || []).map((f) => tr`Could not read the e-invoice ${f.file}: ${f.error}`),
+  ...(r.unreadable || []).map((f) => tr`Could not read the e-invoice ${f.file}: ${serverText(f.error)}`),
   r.incomplete ? tr("The upload broke off, so check that no file is missing.") : "",
 ].filter(Boolean).join(". ").replaceAll(".. ", ". ");
 const fail = (e) => toast(e.message || String(e), true);
@@ -1087,7 +1087,7 @@ function invoicesView() {
       }), label));
     }
     const exp = Object.values(d.exports || {});
-    const expMark = exp.some((e) => e.status === "failed") ? h("span", { class: "badge red", title: exp.map((e) => e.error).filter(Boolean).join("\n") }, "!") : null;
+    const expMark = exp.some((e) => e.status === "failed") ? h("span", { class: "badge red", title: exp.map((e) => serverText(e.error)).filter(Boolean).join("\n") }, "!") : null;
     const tagMark = missingTagsBadge(d);
     body.append(h("div", { class: "inv-row" + (u.selected === d.id ? " on" : ""), onclick: (e) => { if (e.target.type === "checkbox") return; u.selected = d.id; render(); } },
       h("input", { type: "checkbox", checked: u.checked.has(d.id), "aria-label": tr`Select ${d.vendor || tr("Unknown Vendor")} invoice ${d.invoice_id || d.metadata?.file_name || d.id}`, onchange: (e) => { e.target.checked ? u.checked.add(d.id) : u.checked.delete(d.id); render(); } }),
@@ -1190,7 +1190,7 @@ function pdfTextLine(d) {
 function pdfTextLabel(t) {
   const pages = trn(t.pages, "1 page", "{0} pages", t.pages);
   const ocr = t.ocr_pages ? tr`, ${t.ocr_pages} with OCR` : "";
-  const why = t.error ? ` (${t.error})` : "";
+  const why = t.error ? ` (${serverText(t.error)})` : "";
   switch (t.status) {
     case "pending": return tr("PDF text: waiting to be read");
     case "extracted": return tr`PDF text: read (${pages}${ocr})`;
@@ -1227,7 +1227,7 @@ const candidatePlace = (candidate) => candidate.e_invoice ? {} : { evidence: can
 /** What to know about the invoice data of a document before its values are used. */
 function eInvoiceNote(read) {
   if (!read) return null;
-  if (read.error) return h("p", { class: "notice" }, tr`The e-invoice data of this document can't be read: ${read.error}`);
+  if (read.error) return h("p", { class: "notice" }, tr`The e-invoice data of this document can't be read: ${serverText(read.error)}`);
   if (read.matches === false) return h("p", { class: "notice" }, tr("The e-invoice data has a number or a total that the PDF does not show. Check which one is right."));
   return h("p", { class: "muted small" }, tr`This document has e-invoice data (${read.format}). Its values are suggested first.`);
 }
@@ -1634,7 +1634,7 @@ function reviewViewer(d, picker) {
   };
   const addBoxes = (page, found) => {
     page.boxes = found.boxes;
-    page.problem = found.problem;
+    page.problem = serverText(found.problem);
     page.buttons = new Map(found.boxes.map((box, index) => {
       const [left, top, right, bottom] = box.region;
       const button = h("button", { type: "button", class: "value-box", tabindex: index ? -1 : 0,
@@ -1831,7 +1831,7 @@ function vendorUpdateFacts(d, data, now, org) {
 function invoiceExports(d) {
   const exports = Object.entries(d.exports || {}).map(([id, e]) => {
     const dest = S.destinations.find((x) => x.id === id);
-    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, STATES[e.status] || e.status), " ", dest ? dest.name || dest.type : tr("Removed destination"), " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, e.error) : null, e.note ? h("div", { class: "muted" }, e.note) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, tr`Missing recommended tags: ${e.warnings.map((g) => g.name).join(", ")}`) : null);
+    return h("div", { class: "small" }, h("span", { class: "badge " + (e.status === "completed" ? "green" : e.status === "failed" ? "red" : "amber") }, STATES[e.status] || e.status), " ", dest ? dest.name || dest.type : tr("Removed destination"), " · ", fmtTime(e.timestamp), e.error ? h("div", { class: "muted" }, serverText(e.error)) : null, e.note ? h("div", { class: "muted" }, serverText(e.note)) : null, exportNextStep(dest, e), e.warnings?.length ? h("div", { class: "muted" }, tr`Missing recommended tags: ${e.warnings.map((g) => g.name).join(", ")}`) : null);
   });
   return exports.length ? field(tr("Exports"), h("div", { style: "display:grid;gap:6px" }, exports)) : null;
 }
@@ -2883,7 +2883,7 @@ async function runInvoiceExport(request, confirmation = null) {
       method: "POST", headers: { "Content-Type": "application/json", "X-Org": currentOrg }, body: JSON.stringify(body),
     });
     if (response.status === 409) { exportReport(await response.json(), request); return; }
-    if (!response.ok) { const r = await response.json(); throw new Error(r.error || tr("Could not create ZIP")); }
+    if (!response.ok) { const r = await response.json(); throw new Error(serverText(r.error) || tr("Could not create ZIP")); }
     const skipped = (response.headers.get("X-Billcraft-Skipped") || "").split(",").filter(Boolean);
     const url = URL.createObjectURL(await response.blob());
     h("a", { href: url, download: "invoices.zip" }).click();
@@ -2894,14 +2894,14 @@ async function runInvoiceExport(request, confirmation = null) {
   const report = await api("POST", "/api/documents/export", body);
   if (report.validation_required || !report.queued) { exportReport(report, request); return; }
   const unavailable = report.unavailable_destinations || [];
-  toast([tr("Export started"), ...unavailable.map((d) => `${d.name || tr("Destination without a name")}: ${d.error}`)].join(". "), unavailable.length > 0);
+  toast([tr("Export started"), ...unavailable.map((d) => `${d.name || tr("Destination without a name")}: ${serverText(d.error)}`)].join(". "), unavailable.length > 0);
   setTimeout(async () => { await reload("docs", "destinations"); render(); }, 2500);
 }
 
 function exportReport(report, request) {
   const blocked = report.blocked || [], warnings = report.warnings || [], partial = report.partial || [];
   const others = report.eligible_without_partial || [];
-  const line = (x) => h("li", {}, h("b", {}, x.vendor || tr("Unknown Vendor")), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · " + [x.groups.length ? tr`missing ${x.groups.join(", ")}` : null, x.reason].filter(Boolean).join(". ")));
+  const line = (x) => h("li", {}, h("b", {}, x.vendor || tr("Unknown Vendor")), " ", x.invoice_id || fmtDate(x.date), h("span", { class: "muted" }, " · " + [x.groups.length ? tr`missing ${x.groups.join(", ")}` : null, serverText(x.reason)].filter(Boolean).join(". ")));
   const actions = [];
   if (report.eligible_ids?.length) actions.push({
     label: partial.length ? tr("Send again anyway") : blocked.length ? tr("Export eligible invoices") : tr("Export with warnings"), class: partial.length ? "danger" : "primary",
@@ -2982,7 +2982,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     if (data.analysis) readings.push(h("p", {}, classifications[data.analysis.classification] || tr("Document type needs review")));
     const statuses = { disabled: tr("Hosted OCR is off. BillCraft can still read printed details and QR codes locally."), unavailable: tr("Hosted OCR credentials are missing. BillCraft can still read printed details and QR codes locally."), plugin_missing: tr("The plugin for hosted OCR is not installed. The analysis waits until you install it under Settings → Plugins."), setup_needed: tr("The provider for hosted OCR needs your attention. The analysis waits until its settings and key are complete under Settings → Plugins."), not_analyzed: tr("This document has not been analyzed for payment details."), queued: tr("Payment analysis queued. Refresh to check progress."), processing: tr("Reading payment details. Refresh to check progress."), failed: tr("Payment analysis failed. Your saved values are preserved.") };
     if (statuses[data.status]) (["queued", "processing", "failed", "plugin_missing", "setup_needed"].includes(data.status) ? notices : readings).push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
-    if (data.error) notices.push(h("p", { class: "notice" }, data.error));
+    if (data.error) notices.push(h("p", { class: "notice" }, serverText(data.error)));
     if (data.e_invoice) (data.e_invoice.error || data.e_invoice.matches === false ? notices : readings).push(eInvoiceNote(data.e_invoice));
     // They ask for the choice how the invoice is paid, so they go away with it.
     const collected = [];
@@ -3107,9 +3107,9 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
           ? tr("Unverified same-page comparison. Check that the QR and printed bank details refer to the same payment.")
           : tr("Unverified same-page comparison. Check whether the QR belongs to this slip before using either source.")) : null,
         h("div", { class: "payment-table-scroll", tabindex: 0, "aria-label": tr("Printed and QR payment comparison") }, h("table", { class: "payment-table" }, h("thead", {}, h("tr", {}, h("th", { scope: "col" }, tr("Field")), h("th", { scope: "col" }, tr("Printed")), h("th", { scope: "col" }, tr("Decoded QR")))), h("tbody", {}, rows))));
-      for (const warning of instruction.warnings || []) evidenceNodes.push(h("p", { class: "notice small" }, warning));
+      for (const warning of instruction.warnings || []) evidenceNodes.push(h("p", { class: "notice small" }, serverText(warning)));
     }
-    for (const warning of data.analysis?.warnings || []) readings.push(h("p", { class: "notice small" }, warning));
+    for (const warning of data.analysis?.warnings || []) readings.push(h("p", { class: "notice small" }, serverText(warning)));
     for (const [fieldName, source] of Object.entries(data.review.sources || {})) {
       const kind = data.review.source_kinds?.[fieldName] || "printed";
       const candidate = source[kind]?.[fieldName];
@@ -3349,7 +3349,7 @@ function paymentCode(d) {
   let latest = 0;
   const load = () => api("GET", `/api/documents/${encodeURIComponent(d.id)}/payment-code`);
   const show = (found) => element.replaceChildren(found.problems.length
-    ? h("span", { class: "muted" }, tr`No QR code to pay: ${found.problems.join(" ")}`)
+    ? h("span", { class: "muted" }, tr`No QR code to pay: ${found.problems.map(serverText).join(" ")}`)
     : h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: async (event) => {
       const button = event.currentTarget;
       const request = ++latest;
@@ -3389,7 +3389,7 @@ function paymentCodeContent({ image, transfer, status, doubt, notes }) {
   const known = { unpaid: tr("The bank data shows no payment yet."), partial: tr("A part of the invoice is already paid.") }[status];
   return [h("p", {}, tr("Scan the code with your banking app and compare the values there before you approve the payment. BillCraft never pays by itself.")),
     known ? h("p", {}, known) : h("p", { class: "notice small" }, tr`BillCraft does not know whether this invoice is already paid. ${ERP_PAYMENT_DOUBT[doubt] || tr("Check it before you pay.")}`),
-    notes.map((note) => h("p", { class: "notice small" }, note)),
+    notes.map((note) => h("p", { class: "notice small" }, serverText(note))),
     h("div", { class: "pay-code-view" }, h("img", { src: image, alt: tr("QR code for the payment with the values next to it") }),
       h("dl", { class: "pay-rows" }, rows.map(([label, value]) => [h("dt", {}, label), h("dd", {}, value)])))];
 }
@@ -3891,8 +3891,8 @@ function mailCheckNote(d) {
   const check = d.email?.check;
   // Only the Inbox is checked.
   if (check?.verdict === "waiting") return d.status === "pending" ? h("span", { class: "small muted" }, tr("Checking if it is an invoice…")) : null;
-  if (check?.verdict === "uncertain") return h("span", { class: "small" }, trParts`Not sure if it is an invoice. ${check.reason}`, check.remembered ? ` ${check.remembered}` : null);
-  if (notAnInvoice(d)) return h("span", { class: "small" }, check.reason);
+  if (check?.verdict === "uncertain") return h("span", { class: "small" }, trParts`Not sure if it is an invoice. ${serverText(check.reason)}`, check.remembered ? ` ${check.remembered}` : null);
+  if (notAnInvoice(d)) return h("span", { class: "small" }, serverText(check.reason));
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);
   const iban = otherIban(vendor, check?.ibans) ? vendorIbans(vendor).length > 1 ? tr`Shows another IBAN than those saved for ${vendor.name}.` : tr`Shows another IBAN than the one saved for ${vendor.name}.` : null;
   return iban || check?.remembered ? h("span", { class: "small" }, [check?.remembered, iban].filter(Boolean).join(" ")) : null;
@@ -4157,10 +4157,10 @@ const STATUS_TEXT = {
 function itemText(it) {
   if (it.status === "choosing" && it.prompt) return tr`Waiting for you to choose a value for ${it.prompt.title}`;
   if (it.status === "collecting") return it.found ? trn(it.found, "{0} invoice found", "{0} invoices found", it.found) : tr("Collecting invoices");
-  if (it.status === "done" && it.reason) return it.reason;
+  if (it.status === "done" && it.reason) return serverText(it.reason);
   if (it.status === "done") return it.new ? trn(it.new, "{0} new invoice", "{0} new invoices", it.new) : tr("No new invoices");
-  if (it.status === "failed") return it.reason ? tr`Failed: ${it.reason}` : tr("Failed");
-  if (it.status === "skipped") return it.reason || tr("Skipped");
+  if (it.status === "failed") return it.reason ? tr`Failed: ${serverText(it.reason)}` : tr("Failed");
+  if (it.status === "skipped") return serverText(it.reason) || tr("Skipped");
   return (STATUS_TEXT[it.status] || ["", it.status])[1];
 }
 
@@ -4272,7 +4272,7 @@ async function fillTotals(saved) {
     const source = row.evidence;
     entry.element = h("tr", {}, h("td", {}, entry.tick),
       h("td", {}, h("b", {}, row.vendor || tr("Unknown Vendor")), h("div", { class: "small" }, [row.number, fmtDate(row.date), row.type === "refund" ? tr("Credit note") : null].filter(Boolean).join(" · "))),
-      h("td", {}, h("div", { class: "row" }, entry.total, entry.currency), row.problem ? h("div", { class: "small" }, row.problem) : null),
+      h("td", {}, h("div", { class: "row" }, entry.total, entry.currency), row.problem ? h("div", { class: "small" }, serverText(row.problem)) : null),
       h("td", {}, source ? h("div", { class: "muted small payment-quote" }, source.quote.replace(/\s+/g, " ")) : null,
         row.ocr ? h("div", { class: "small" }, tr("Read from a scan")) : null,
         source ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource({ id: row.id }, source, org, null, tr("Invoice source")) }, tr`Page ${source.page}`)
@@ -4328,7 +4328,7 @@ function issueRow(issue, decide) {
   };
   return h("div", { class: "rowi", "data-entry": issue.id }, h("div", { class: "t" },
     invoice ? h("div", {}, invoice) : null,
-    h("div", { class: invoice ? "small" : "" }, issue.doubt ? ERP_PAYMENT_DOUBT[issue.doubt] || issue.detail : issue.detail),
+    h("div", { class: invoice ? "small" : "" }, issue.doubt ? ERP_PAYMENT_DOUBT[issue.doubt] || serverText(issue.detail) : serverText(issue.detail)),
     issue.amount || issue.due ? h("div", { class: "small" }, [issue.amount ? issue.kind === "overpaid" ? tr`${exactMoney(issue.amount)} difference` : tr`${exactMoney(issue.amount)} open` : null, issue.due ? tr`due ${fmtDate(issue.due)}` : null].filter(Boolean).join(" · ")) : null,
     issue.tags.length ? h("div", { class: "chips" }, issue.tags.map((tag) => h("span", { class: "pill" }, tag.name))) : null,
     last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? tr("Ignored") : tr("Acknowledged")} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
@@ -4434,7 +4434,7 @@ function collectPage() {
   const items = run.items || [];
   const finished = items.filter(isFinished).length;
   const newCount = items.reduce((a, i) => a + i.new, 0);
-  const headline = run.mode === "options" ? (running ? tr("Loading choices") : items[0]?.status === "done" ? items[0].reason || tr("Choices loaded") : tr`Loading choices: ${items[0]?.reason || STATES[items[0]?.status] || tr("not finished")}`) : run.mode === "sign-in" ? (running ? tr("Testing the sign-in") : items.every((i) => i.status === "done") ? tr("Sign-in works") : tr`Sign-in test: ${items[0]?.reason || tr("not finished")}`) : running ? tr`Collecting from ${items.filter((i) => i.status !== "skipped").length} integrations` : newCount ? trn(newCount, "{0} new invoice collected", "{0} new invoices collected", newCount) : items.some((i) => i.status === "failed" || i.reason === "Needs sign-in") ? tr("Needs your attention") : tr("You are up to date");
+  const headline = run.mode === "options" ? (running ? tr("Loading choices") : items[0]?.status === "done" ? serverText(items[0].reason) || tr("Choices loaded") : tr`Loading choices: ${serverText(items[0]?.reason) || STATES[items[0]?.status] || tr("not finished")}`) : run.mode === "sign-in" ? (running ? tr("Testing the sign-in") : items.every((i) => i.status === "done") ? tr("Sign-in works") : tr`Sign-in test: ${serverText(items[0]?.reason) || tr("not finished")}`) : running ? tr`Collecting from ${items.filter((i) => i.status !== "skipped").length} integrations` : newCount ? trn(newCount, "{0} new invoice collected", "{0} new invoices collected", newCount) : items.some((i) => i.status === "failed" || i.reason === "Needs sign-in") ? tr("Needs your attention") : tr("You are up to date");
   body.append(h("div", { class: "card" },
     h("div", { class: "row" }, h("b", {}, headline), h("span", { class: "spacer" }), h("span", { class: "muted small" }, `${running ? tr("Started") : tr("Last run")} ${fmtTime(run.started_at)}${run.trigger ? ` · ${run.trigger === "schedule" ? tr("automatic") : tr("started by hand")}` : ""}`)),
     h("div", { class: "progress" }, h("div", { style: `width:${items.length ? (finished / items.length) * 100 : 0}%` })),
@@ -4462,7 +4462,7 @@ const openLogs = new Set();
 function runItem(it, hasLive, running, all) {
   const [dot] = STATUS_TEXT[it.status] || [""];
   const shown = openLogs.has(it.integration_id);
-  const logBox = h("div", { class: "log mono", "data-log": it.integration_id, style: (shown ? "" : "display:none;") + "margin-top:-4px;margin-bottom:8px" }, (it.log || []).join("\n") || tr("Nothing yet"));
+  const logBox = h("div", { class: "log mono", "data-log": it.integration_id, style: (shown ? "" : "display:none;") + "margin-top:-4px;margin-bottom:8px" }, (it.log || []).map(serverText).join("\n") || tr("Nothing yet"));
   // An integration that was deleted since then has no organization, and nothing to start.
   const org = S.integrations.some((i) => i.id === it.integration_id) ? currentOrg : S.orgs.find((o) => o.collectors?.some((i) => i.id === it.integration_id))?.id;
   return h("div", {},
@@ -4541,7 +4541,7 @@ function runHistory(runs) {
     const tbl = h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, tr("Started")), h("th", {}, tr("How")), h("th", {}, tr("Integrations")), h("th", { style: "text-align:right" }, tr("New invoices")))));
     const tb = h("tbody");
     for (const r of runs.slice(0, 15)) tb.append(h("tr", {}, h("td", { style: "white-space:nowrap" }, fmtTime(r.started_at)), h("td", { class: "muted" }, r.trigger ? [r.trigger === "schedule" ? tr("Automatic") : tr("By hand"), " · "] : null, { smart: tr("Run all"), ready: tr("Only ready"), force: tr("Every integration") }[r.mode] || r.mode),
-      h("td", { class: "small" }, r.items.map((i) => `${i.name}: ${i.status === "done" ? tr`${i.new} new` : i.reason || STATES[i.status] || i.status}`).join(" · ") || tr("Nothing to run")), h("td", { class: "num" }, r.new_documents)));
+      h("td", { class: "small" }, r.items.map((i) => `${i.name}: ${i.status === "done" ? tr`${i.new} new` : serverText(i.reason) || STATES[i.status] || i.status}`).join(" · ") || tr("Nothing to run")), h("td", { class: "num" }, r.new_documents)));
     tbl.append(tb);
     wrap.append(h("div", { class: "card", style: "padding:0" }, tbl));
   }
@@ -5391,8 +5391,8 @@ function erpLinkContent(link, act) {
     link.can_overwrite ? erpDifferences(tr("Overwrite would change in the ERP"), link.overwrite) : null,
     link.status === "other_kind" ? h("div", {}, tr("The type changed after the transfer, and BillCraft cannot change it in the ERP. Delete the draft in the ERP, choose Check now and send it again.")) : null,
     link.findings.map((found) => h("div", { class: "muted" }, erpFinding(found))),
-    link.message ? h("div", { class: "muted" }, link.message) : null,
-    link.problem ? h("div", { class: "muted" }, tr`The last check failed: ${link.problem}`) : null,
+    link.message ? h("div", { class: "muted" }, serverText(link.message)) : null,
+    link.problem ? h("div", { class: "muted" }, tr`The last check failed: ${serverText(link.problem)}`) : null,
     h("div", { class: "row" },
       link.can_send ? button(tr("Send changes"), "send") : null,
       link.can_keep ? button(tr("Keep ERP version"), "keep") : null,
@@ -5488,7 +5488,7 @@ function erpSync(erp, picker, next) {
     const line = (row, label, color) => h("div", { class: "rowi" },
       row.token ? h("input", { type: "checkbox", checked: chosen.has(row.token), "aria-label": tr`Send ${row.vendor || tr("invoice")} ${row.invoice_number} to ERP`,
         onchange: (event) => { if (event.target.checked) chosen.add(row.token); else chosen.delete(row.token); count(); } }) : null,
-      h("div", { class: "t" }, h("div", {}, name(row)), row.message ? h("div", { class: "d" }, row.message) : null,
+      h("div", { class: "t" }, h("div", {}, name(row)), row.message ? h("div", { class: "d" }, serverText(row.message)) : null,
         (row.preview?.findings || []).map((found) => h("div", { class: "d" }, erpFinding(found))),
         row.preview ? erpAttachButtons(row.preview, sync.revision, () => refresh()) : null),
       h("span", { class: `badge ${color}` }, label));
@@ -5542,9 +5542,9 @@ function erpSync(erp, picker, next) {
         }, tr("Changes queued for the ERP.")) }, tr`Send all ${updates.length} changes`) : null,
         sync.enabled ? h("button", { class: "btn", onclick: () => run(() => api("POST", "/api/erp-sync/check", { revision: sync.revision }), tr("Checking the linked invoices…")) }, tr("Check now")) : null),
       section(tr("Needs a decision"), sync.links.map((link) => h("div", { class: "rowi", "data-entry": link.document }, h("div", { class: "t" }, h("div", {}, name(link)), erpLinkContent(link, act)), link.exists && !link.orphan ? open(link) : null))),
-      section(tr("Stopped transfers"), sync.transfers.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)), h("div", { class: "d" }, ERP_TRANSFER_PHASES[row.transfer.phase][0], row.transfer.error ? `: ${row.transfer.error}` : "")), open(row)))),
+      section(tr("Stopped transfers"), sync.transfers.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)), h("div", { class: "d" }, ERP_TRANSFER_PHASES[row.transfer.phase][0], row.transfer.error ? `: ${serverText(row.transfer.error)}` : "")), open(row)))),
       section(tr("Waiting to be sent"), sync.waiting.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)),
-        row.findings.map((found) => h("div", { class: "d" }, erpFinding(found))), row.message ? h("div", { class: "d" }, row.message) : null),
+        row.findings.map((found) => h("div", { class: "d" }, erpFinding(found))), row.message ? h("div", { class: "d" }, serverText(row.message)) : null),
         h("span", { class: `badge ${row.held ? "amber" : ""}` }, row.held ? tr("Needs review") : tr("Waiting")),
         row.held && sync.enabled ? h("button", { class: "btn sm", onclick: () => erpPreview([row.document], erp).catch(fail) }, tr("ERP preview")) : open(row)))),
       sync.links.length + sync.transfers.length + sync.waiting.length ? null : h("p", { class: "muted" }, tr("Nothing needs a decision.")),
@@ -5964,7 +5964,7 @@ function erpBank() {
       h("button", { class: "btn sm", onclick: () => confirmPeriod(account) }, tr("Confirm period")),
       h("button", { class: "btn sm", onclick: () => confirmBox(tr("Remove bank account"), tr`Remove ${account.label} and its bookings and confirmations from BillCraft? Nothing changes in the ERP.`, tr("Remove"), () => change("PUT", "/accounts", { account: account.id, start: null }, tr("Removed"))) }, tr("Remove"))),
     h("div", { class: "small muted" }, tr`From ${fmtDate(account.start)} · ${account.refreshed_at ? tr`All months read since ${new Date(account.refreshed_at * 1000).toLocaleString(locale)}` : tr("Not read yet")}${account.stale && account.observed_at ? tr` · Bank data from ${new Date(account.observed_at * 1000).toLocaleString(locale)}` : ""} · ${account.covered_through ? tr`Complete through ${fmtDate(account.covered_through)}` : tr("Completeness not proven")}`),
-    account.problem ? h("div", { class: "small" }, tr`The last attempt failed: ${account.problem}`) : null,
+    account.problem ? h("div", { class: "small" }, tr`The last attempt failed: ${serverText(account.problem)}`) : null,
     account.confirmations.map((entry) => h("div", { class: "row small" }, h("span", {}, tr`Confirmed by a person on ${new Date(entry.confirmed_at).toLocaleDateString(locale)}: ${fmtDate(entry.period.from)} – ${fmtDate(entry.period.through)} · ${entry.note}`),
       h("button", { class: "btn sm", onclick: act("DELETE", "/confirmations", { confirmation: entry.id }, tr("Confirmation withdrawn")) }, tr("Withdraw")))),
     h("details", { class: "small" }, h("summary", {}, tr("What the ERP reports for each month")), h("ul", {}, account.months.map((entry) => h("li", {},
@@ -6026,7 +6026,7 @@ function erpTransferContent(transfer, act) {
     h("div", { class: "row" }, h("span", { class: `badge ${color}` }, label),
       transfer.url ? h("a", { href: transfer.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP"))
         : transfer.record ? h("span", { class: "muted" }, tr`ERP record ${transfer.record}`) : null),
-    transfer.error ? h("div", { class: "muted" }, transfer.error) : null,
+    transfer.error ? h("div", { class: "muted" }, serverText(transfer.error)) : null,
     transfer.paused ? only("admin", h("a", { href: "#/settings/erp" }, tr("ERP connection settings")))
       : retry ? h("div", { class: "muted" }, tr`Next retry ${retry}`) : null,
     transfer.can_retry ? h("button", { class: "btn sm", onclick: () => act(transfer, "retry") }, tr("Retry")) : null,
@@ -6190,7 +6190,7 @@ function notificationForm(data, redraw, body) {
       const [label, color] = NOTIFICATION_STATUS[entry.status];
       return h("div", { class: "rowi" }, h("div", { class: "t" },
         h("div", {}, fmtDate(entry.day), " ", h("span", { class: `pill ${color}` }, label)),
-        entry.error && entry.status !== "sent" ? h("div", { class: "small" }, entry.error) : null,
+        entry.error && entry.status !== "sent" ? h("div", { class: "small" }, serverText(entry.error)) : null,
         h("div", { class: "d" }, trn(entry.attempts, "{0} attempt, last {1}", "{0} attempts, last {1}", entry.attempts, fmtTime(entry.updated_at)))),
       ["waiting", "uncertain"].includes(entry.status) ? h("button", { class: "btn sm", onclick: run(() => api("POST", "/api/notifications/again", { id: entry.id }), tr("Tried again")) }, entry.status === "uncertain" ? tr("Send again") : tr("Try now")) : null);
     })) : null,
@@ -6235,7 +6235,7 @@ function backupSettings() {
       });
       if (response.status === 401) { showLogin(); refreshLogin(); return; }
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || tr("Could not restore the backup."));
+      if (!response.ok) throw new Error(serverText(data.error) || tr("Could not restore the backup."));
       file.value = "";
       picker.update();
       result.replaceChildren(
@@ -6286,7 +6286,7 @@ function fileSize(bytes) {
 function backupStatus({ settings, inside_data, running, next, last, failed }) {
   return [
     settings.paused ? h("p", { class: "notice" }, tr("The backups are paused, because this installation was restored from a backup. Save these settings to turn them on again.")) : null,
-    failed ? h("p", { class: "notice", role: "alert" }, tr`The backup from ${fmtTime(failed.at)} failed. ${failed.error}`) : null,
+    failed ? h("p", { class: "notice", role: "alert" }, tr`The backup from ${fmtTime(failed.at)} failed. ${serverText(failed.error)}`) : null,
     inside_data ? h("p", { class: "notice" }, tr("The backup folder is inside the BillCraft data folder. If that disk is lost, the backups are lost as well. Choose a folder on another disk.")) : null,
     h("p", {}, running ? tr("A backup is running…") : last ? [tr("Last backup: "), h("b", {}, fmtTime(last.at)), `, ${fileSize(last.size)}, `, h("code", {}, last.name)] : tr("There is no backup yet.")),
     next ? h("p", { class: "muted small" }, tr`Next backup: ${fmtTime(next)}`) : null,
@@ -6549,7 +6549,7 @@ function ocrSetup(id, plugin) {
     info.local ? setupSection("programs", settings.local_problem ? h("p", { class: "notice" }, `${settings.local_problem}.`)
       : h("p", {}, tr("Poppler and Tesseract are installed.")), fields)
       : setupSection("connection",
-      active && settings.problem ? h("p", { class: "notice" }, tr`${settings.problem}. Until you save valid settings, BillCraft sends nothing.`)
+      active && settings.problem ? h("p", { class: "notice" }, tr`${serverText(settings.problem)}. Until you save valid settings, BillCraft sends nothing.`)
         : active && settings.approval_required ? h("p", { class: "notice" }, tr("The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.")) : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
       key ? field(keyLabel, account ? filePicker(key) : secretField(key), keyHint) : h("p", { class: "notice" }, problem),
@@ -6798,7 +6798,7 @@ const ROLE_HINTS = {
 async function adminRequest(method, path, body) {
   const response = await fetch(instancePath(path), { method, headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: body && JSON.stringify(body) });
   const data = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(data?.error || tr`Request failed (${response.status})`);
+  if (!response.ok) throw new Error(serverText(data?.error) || tr`Request failed (${response.status})`);
   return data;
 }
 
@@ -6861,7 +6861,7 @@ async function signInWithPasskey() {
   const send = async (path, body) => {
     const reply = await fetch(instancePath(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await reply.json().catch(() => null);
-    if (!reply.ok) throw new Error(data?.error || tr("Login Failed"));
+    if (!reply.ok) throw new Error(serverText(data?.error) || tr("Login Failed"));
     return data;
   };
   const { id, options } = await send("/api/login/passkey/start", {});
@@ -7064,8 +7064,8 @@ function credentialStorageRow(storage) {
   if (!storage) return null;
   const [text, label, color] = {
     encrypted: [storage.source === "keychain" ? tr("Encrypted. The key is in the system keychain.") : tr("Encrypted with the key from BC_SECRET_KEY_FILE."), tr("Encrypted"), "green"],
-    locked: [tr`BillCraft cannot save credentials, or read encrypted ones, without its encryption key. ${storage.problem || ""} Provide the key and restart BillCraft.`, tr("Locked"), "red"],
-    unencrypted: [tr`Not encrypted. ${storage.problem || ""} To encrypt them, set BC_SECRET_KEY_FILE as described in the setup guide.`, tr("Not encrypted"), "amber"],
+    locked: [tr`BillCraft cannot save credentials, or read encrypted ones, without its encryption key. ${serverText(storage.problem) || ""} Provide the key and restart BillCraft.`, tr("Locked"), "red"],
+    unencrypted: [tr`Not encrypted. ${serverText(storage.problem) || ""} To encrypt them, set BC_SECRET_KEY_FILE as described in the setup guide.`, tr("Not encrypted"), "amber"],
   }[storage.status];
   const unreadable = storage.unreadable.length && storage.status !== "locked"
     ? h("div", { class: "d" }, tr("Encrypted with a key that BillCraft does not have. Enter them again, or add the earlier key:"),
@@ -7627,11 +7627,11 @@ function pluginsSettings(type = "", focus = "") {
         continue;
       }
       if (catalog.error) {
-        available.append(h("p", { class: "notice" }, catalog.error));
+        available.append(h("p", { class: "notice" }, serverText(catalog.error)));
         continue;
       }
       if (catalog.warning) available.append(h("p", { class: "notice", role: "status" },
-        tr("Showing the last verified catalog"), catalog.verified_at ? tr` from ${new Date(catalog.verified_at).toLocaleString(locale)}.` : ".", " ", catalog.warning));
+        tr("Showing the last verified catalog"), catalog.verified_at ? tr` from ${new Date(catalog.verified_at).toLocaleString(locale)}.` : ".", " ", serverText(catalog.warning)));
       const installedFiles = new Set(S.plugins.filter((p) => p.source_category === source.id).map((p) => p.source_file));
       const plugins = catalog.plugins.filter((p) => inView(p, catalogIsCollector) && !installedFiles.has(p.file) && matches(p.name, p.file, p.location));
       available.append(plugins.length ? h("div", { class: "plugin-grid" }, plugins.map((p) => h("div", { class: "rowi plugin-card" }, avatar(p.name || p.file, "avatar"),
@@ -8991,7 +8991,7 @@ function exportSettings() {
             h("div", { class: "d" }, d.booking ? d.booking.schedule && !d.booking.schedule.paused ? tr("Automatic monthly packages") : tr("Monthly packages") : tr`${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, tr` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
             d.exporter_error ? h("div", { class: "plugin-incompatible" }, d.exporter_error) : null),
           h("label", { class: "row small" }, tog, tr("On")),
-          definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(r.message); } catch (e) { fail(e); } } }, tr("Test")) : null,
+          definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(serverText(r.message)); } catch (e) { fail(e); } } }, tr("Test")) : null,
           definition && d.booking && d.enabled ? h("button", { class: "btn sm", onclick: () => bookingDialog(d) }, tr("Export month")) : null,
           definition && failedIds.length ? h("button", { class: "btn sm", onclick: () => exportDialog(failedIds, d.id) }, tr("Retry failed")) : null,
           definition ? h("button", { class: "btn sm", onclick: () => editDestination(d) }, tr("Settings")) : null,
@@ -9056,8 +9056,8 @@ function bookingDialog(d, chosen) {
       });
       if (!response.ok) {
         const reply = await response.json().catch(() => ({}));
-        if (reply.preview) { show(reply.preview, reply.error); return; }
-        throw new Error(reply.error || tr("The export failed"));
+        if (reply.preview) { show(reply.preview, serverText(reply.error)); return; }
+        throw new Error(serverText(reply.error) || tr("The export failed"));
       }
       if (output === "zip") {
         const url = URL.createObjectURL(await response.blob());
@@ -9096,7 +9096,7 @@ function bookingHistory(data, actions) {
       const problems = waits ? job.problems : latest?.incomplete || [];
       return h("div", { class: "rowi" }, h("div", { class: "t" },
         h("div", {}, h("b", {}, month), " ", h("span", { class: `pill ${color}` }, label)),
-        problems.map((text) => h("div", { class: "small" }, text)),
+        problems.map((text) => h("div", { class: "small" }, serverText(text))),
         waits && job.next_attempt ? h("div", { class: "d" }, tr`Next check ${fmtTime(job.next_attempt)}`) : null,
         revisions.map((run) => h("div", { class: "d" }, trn(run.invoices, "Revision {0} · {1} · {2} invoice · {3} · run {4}", "Revision {0} · {1} · {2} invoices · {3} · run {4}", run.revision, fmtTime(run.created_at), run.invoices, run.folder ? tr("saved to the folder") : run.unknown_channel ? tr("folder or ZIP not recorded") : run.complete ? tr("downloaded as ZIP") : tr("not finished"), run.id)))),
       waits ? h("button", { class: "btn sm", onclick: () => actions.retry(month) }, tr("Try again now")) : null,
@@ -9108,7 +9108,7 @@ function bookingHistory(data, actions) {
 function bookingReport(report, note, deliver) {
   const who = (x) => [h("b", {}, x.vendor || tr("Unknown Vendor")), " ", x.invoice_number || fmtDate(x.invoice_date), x.kind === "credit_note" ? h("span", { class: "pill", style: "margin-left:6px" }, tr("Credit note")) : null];
   const reasons = (title, rows, open) => rows.length ? h("details", { open }, h("summary", {}, `${title} (${rows.length})`),
-    h("ul", {}, rows.map((x) => h("li", {}, who(x), h("span", { class: "muted" }, ` · ${x.reason}`))))) : null;
+    h("ul", {}, rows.map((x) => h("li", {}, who(x), h("span", { class: "muted" }, ` · ${serverText(x.reason)}`))))) : null;
   const attention = report.blocked;
   const changes = { added: tr("new"), changed: tr("changed") };
   const previous = report.previous;
@@ -9129,7 +9129,7 @@ function bookingReport(report, note, deliver) {
         h("td", {}, who(x), correction && changes[x.change] ? h("span", { class: "pill", style: "margin-left:6px" }, changes[x.change]) : null,
           x.other_months.length ? h("div", { class: "small muted" }, tr`Also paid in ${x.other_months.join(", ")}`) : null,
           x.missing_groups.length ? h("div", { class: "small muted" }, tr`Missing recommended tag: ${x.missing_groups.join(", ")}`) : null,
-          x.notes.map((text) => h("div", { class: "small", style: "color:var(--red)" }, text))),
+          x.notes.map((text) => h("div", { class: "small", style: "color:var(--red)" }, serverText(text)))),
         h("td", { class: "num" }, exactMoney(x.paid)), h("td", { class: "num" }, exactMoney(x.total)), h("td", { class: "small mono", style: "overflow-wrap:anywhere" }, x.path)))))) : null,
     reasons(tr("Blocked: not in the package until you fix them"), report.blocked, true),
     reasons(tr("Skipped"), report.skipped, false),
@@ -9275,9 +9275,9 @@ function editDestination(d, isNew) {
   const body = () => ({ type: d.type, exporter_version: definition?.version, fields: changedFields() });
   const secret = fields.some((f) => ["password", "headers"].includes(f.type) || d.fields?.[f.key] === MASK);
   const gate = testGate(() => (secret && !isEmpty(changedFields()) ? changedFields() : null),
-    async () => (await api("POST", "/api/destinations/test", { ...body(), ...(isNew ? {} : { id: d.id }) })).message);
+    async () => serverText((await api("POST", "/api/destinations/test", { ...body(), ...(isNew ? {} : { id: d.id }) })).message));
   modal(isNew ? tr`Add ${d.name}` : tr`${d.name || d.type} settings`, [definition?.hostCapability?.kind === "mail" ? mailServerNotice() : null, field(tr("Name"), name), fieldEls, bookingEls, patternEls,
-      d.exporter_error ? h("div", { class: "notice" }, d.exporter_error) : null, exporterAccess(definition?.hostCapability, fields),
+      d.exporter_error ? h("div", { class: "notice" }, serverText(d.exporter_error)) : null, exporterAccess(definition?.hostCapability, fields),
       invoiceOnly, field(tr("Document types"), h("div", { class: "grid2" }, types), tr("None selected: all types except Other."))],
     [{ label: tr("Test"), keep: true, onclick: () => gate.test() },
     { label: tr("Save"), class: "primary", gate, onclick: async () => {
@@ -9539,7 +9539,7 @@ function integrationPage(id) {
   const testDone = !runningThis && runItemNow && S.run?.run?.mode === "sign-in";
   const optionsDone = !runningThis && runItemNow && S.run?.run?.mode === "options";
   const missing = i.kind === "plugin" && missingPlugin("collector", i.plugin_id);
-  const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Choices loaded") : tr`Loading choices: ${runItemNow.reason || STATES[runItemNow.status] || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? runItemNow.reason || tr("Sign-in works") : tr`Sign-in test: ${runItemNow.reason || STATES[runItemNow.status] || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${lr.message}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? lr.message || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
+  const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Choices loaded") : tr`Loading choices: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Sign-in works") : tr`Sign-in test: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${serverText(lr.message)}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? serverText(lr.message) || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
   const live = (S.run?.live || []).includes(i.id);
   return Object.assign(h("div", { class: "content", style: "max-width:900px" },
     missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, tr("The settings stay, but nothing is collected until you install it."))) : null,
@@ -9557,7 +9557,7 @@ function integrationPage(id) {
             h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), tr("Start"))))),
     runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, tr("Choose"))) : null,
     live ? liveView(i.id, runItemNow) : null,
-    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, tr("Run log")), h("div", { class: "log mono", "data-log": i.id }, (runItemNow.log || []).join("\n") || tr("Nothing yet"))) : null), { headActions: bar });
+    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, tr("Run log")), h("div", { class: "log mono", "data-log": i.id }, (runItemNow.log || []).map(serverText).join("\n") || tr("Nothing yet"))) : null), { headActions: bar });
 }
 
 // ---------- login & start ----------
@@ -9579,7 +9579,7 @@ function showLogin() {
       const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value, code: code?.value }) });
       if (r.ok) return signedIn();
       const reply = await r.json();
-      if (!reply.needsCode || code) throw new Error(reply.error || tr("Login Failed"));
+      if (!reply.needsCode || code) throw new Error(serverText(reply.error) || tr("Login Failed"));
       code = h("input", { type: "text", "aria-label": tr("Code"), placeholder: tr("Code"), autocomplete: "one-time-code", maxlength: 40, style: "width:100%;margin:12px 0" });
       code.addEventListener("keydown", enter);
       for (const part of [name, pw, passkey]) if (part) part.hidden = true;
