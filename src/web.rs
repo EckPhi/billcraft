@@ -3608,7 +3608,12 @@ async fn integrations(
             .filter(|i| i.org_id == org.id)
             .map(|i| {
                 if key_reads_integrations(&credential) {
-                    mask_integration(s, i)
+                    let mut listed = mask_integration(s, i);
+                    // It can repeat what a website or a mail server said.
+                    if let Some(run) = listed["last_run"].as_object_mut() {
+                        run.remove("message");
+                    }
+                    listed
                 } else if credential.is_some() {
                     json!({"id": i.id, "name": i.name, "kind": i.kind, "org_id": i.org_id})
                 } else {
@@ -3675,27 +3680,27 @@ fn check_integration_by_key(
             return Err(keeps_password("The mail server"));
         }
     }
-    if i.kind != "plugin" {
-        let known = crate::test_invoices::SETTINGS;
-        let mut config = change["config"].as_object().into_iter().flatten();
-        return match config.find(|(key, _)| !known.contains(&key.as_str())) {
-            Some((key, _)) => Err(bad(format!(
-                "There is no setting {key}, only {}",
-                known.join(", ")
-            ))),
-            None => Ok(()),
-        };
+    if change["fresh_session"]
+        .as_bool()
+        .is_some_and(|fresh| fresh != i.fresh_session)
+    {
+        return Err(people_only("whether a saved sign-in is kept"));
     }
+    let own = (i.kind == crate::test_invoices::KIND).then(crate::test_invoices::schema);
+    let schema = own.as_ref().or(schema);
     for (key, value) in change["config"].as_object().into_iter().flatten() {
-        let old = &saved["config"][key];
-        if value == old {
+        let old = saved["config"].get(key);
+        if Some(value) == old {
             continue;
         }
         let setting = schema.map(|schema| &schema[key]);
         let Some(setting) = setting.filter(|setting| setting.is_object()) else {
-            return Err(bad(format!("This plugin has no setting {key}")));
+            return Err(bad(format!("There is no setting {key}")));
         };
-        if setting["type"] == "password" || old == MASK || value == MASK {
+        if setting["hidden"] == true {
+            return Err(people_only(&format!("the setting {key}")));
+        }
+        if setting["type"] == "password" || old.is_some_and(|old| old == MASK) || value == MASK {
             return Err(people_only("the passwords of integrations"));
         }
         let found = i.config_options.get(key).into_iter().flatten();

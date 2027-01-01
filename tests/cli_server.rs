@@ -589,11 +589,19 @@ async fn integrations_are_managed_without_the_web_page() {
     assert!(!shown.to_string().contains("hunter2"));
 
     let test = ["integrations", "add", "test", "--config"];
-    cli.fails(&[&test[..], &["coutn=3"]].concat(), 2, "rejected");
-    let options = ["count=3", "--config", "content=series"];
+    for wrong in ["coutn=3", "files=pdf", "count=many"] {
+        cli.fails(&[&test[..], &[wrong]].concat(), 2, "rejected");
+    }
+    let options = [
+        "count=3",
+        "--config",
+        "content=series",
+        "--config=twice=yes",
+    ];
     let added = cli.json(&[&test[..], &options].concat(), 0);
     assert_eq!(added["integration"]["config"]["count"], 3);
-    cli.json(&["integrations", "plugins"], 0);
+    let plugins = cli.json(&["integrations", "plugins"], 0);
+    assert!(plugins.to_string().contains("e_invoice"), "{plugins}");
     cli.fails(&["integrations", "add", "nothing"], 5, "not_found");
     cli.fails(&["integrations", "remove", "Mail"], 2, "usage");
     cli.json(&["integrations", "remove", "Mail", "--yes"], 0);

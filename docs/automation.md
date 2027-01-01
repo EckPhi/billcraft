@@ -172,8 +172,10 @@ billcraft integrations remove Mail --yes
 - **Passwords stay with people.** A person enters them in the web interface, and commands only show that there is one.
 - **While a password is saved,** a program cannot change the mail server or a setting with free text, because it can decide
   where the password is sent. Choices, numbers and switches stay possible.
+- The result of a run is shown without its reason, which can repeat what a website said. A person finds it in the web
+  interface.
 - Check the settings before you enter a password in an integration that a program added or changed.
-- `add test` adds [Test invoices](setup.md#test-invoices), with settings such as `--config count=3`.
+- `add test` adds [Test invoices](setup.md#test-invoices), with settings such as `--config count=3`. `integrations plugins` lists them as well.
 - Loading choices from a website, testing a sign-in and the live browser stay in the web interface. To run an
   integration, use `billcraft collect --only ID`, which needs the scope `collect`.
 

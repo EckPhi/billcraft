@@ -137,6 +137,7 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
             let integration = chosen(client, &wanted).await?;
             let settings = match integration["kind"] == "plugin" {
                 true => settings(&plugin_of(client, &integration).await?),
+                false if integration["kind"] == "test" => settings(&test_invoices()),
                 false => Vec::new(),
             };
             let mut text = line(&integration);
@@ -156,8 +157,9 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
             })
         }
         Command::Plugins => {
-            let plugins = collectors(client).await?;
-            let mut text = format!("{} plugins, and also: email, test", plugins.len());
+            let mut plugins = collectors(client).await?;
+            plugins.push(test_invoices());
+            let mut text = "For a mailbox: integrations add email --server HOST".to_owned();
             let mut shown = Vec::new();
             for plugin in &plugins {
                 let settings = settings(plugin);
@@ -182,7 +184,9 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
         Command::Add(what, change) => {
             let mut body = json!({"kind": what, "name": change.name});
             let mut settings = None;
-            if !["email", "test"].contains(&what.as_str()) {
+            if what == "test" {
+                settings = Some(test_invoices());
+            } else if what != "email" {
                 let plugins = collectors(client).await?;
                 let id = find(&plugins, &what, "plugin", by_name)?;
                 body["kind"] = "plugin".into();
@@ -219,9 +223,12 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
             if integration["kind"] == "test" {
                 body["config"] = integration["config"].clone();
             }
-            let plugin = match integration["kind"] == "plugin" && !change.config.is_empty() {
-                true => Some(plugin_of(client, &integration).await?),
-                false => None,
+            let plugin = match str_of(&integration["kind"]) {
+                "plugin" if !change.config.is_empty() => {
+                    Some(plugin_of(client, &integration).await?)
+                }
+                "test" => Some(test_invoices()),
+                _ => None,
             };
             fill(&mut body, change, plugin.as_ref())?;
             save(client, &integration, body).await
@@ -284,6 +291,15 @@ async fn plugin_of(client: &ApiClient, integration: &Value) -> Result<Value> {
     }
 }
 
+/// The included test invoices, described like a plugin.
+fn test_invoices() -> Value {
+    json!({
+        "id": "test",
+        "name": "Test invoices",
+        "definition": {"configSchema": crate::test_invoices::schema()},
+    })
+}
+
 /// The settings of a plugin, without those that it hides.
 fn settings(plugin: &Value) -> Vec<Value> {
     let schema = plugin["definition"]["configSchema"].as_object();
@@ -323,17 +339,14 @@ fn describe(settings: &[Value]) -> String {
 
 fn line(integration: &Value) -> String {
     let run = &integration["last_run"];
-    let message = str_of(&run["message"]);
     format!(
-        "{}  {}  {}{}{}{}",
+        "{}  {}  {}{}",
         str_of(&integration["name"]),
         str_of(&integration["id"]),
         match str_of(&run["status"]) {
             "" => "never run",
             status => status,
         },
-        if message.is_empty() { "" } else { ": " },
-        message,
         if integration["in_run_all"] == false {
             "  (only runs on its own)"
         } else {
@@ -364,18 +377,12 @@ fn fill(body: &mut Value, change: Change, plugin: Option<&Value>) -> Result<()> 
         body["email"][key] = value;
     }
     for (key, text) in change.config {
-        let value = match kind.as_str() {
-            "email" => {
-                let message = "A mailbox has no --config; see --help for its options";
-                return fail(Usage, message);
-            }
-            "plugin" => {
-                let setting = plugin.map(|plugin| &plugin["definition"]["configSchema"][&key]);
-                typed(setting.unwrap_or(&Value::Null), &text)
-            }
-            // Words of test invoices are names such as "pdf".
-            _ => serde_json::from_str(&text).unwrap_or(json!(text)),
-        };
+        if kind == "email" {
+            let message = "A mailbox has no --config; see --help for its options";
+            return fail(Usage, message);
+        }
+        let setting = plugin.map(|plugin| &plugin["definition"]["configSchema"][&key]);
+        let value = typed(setting.unwrap_or(&Value::Null), &text);
         body["config"][key] = value;
     }
     Ok(())

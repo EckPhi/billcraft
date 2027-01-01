@@ -422,7 +422,7 @@ async fn a_key_manages_integrations_without_their_passwords() {
     allow_settings(&server, true);
     server.app.store.update(|state| {
         let schema = json!({
-            "shop": {"type": "string"}, "pin": {"type": "password"}, "all": {"type": "boolean"},
+            "shop": {"type": "string"}, "pin": {"type": "password"}, "all": {"type": "boolean"}, "secretly": {"type": "string", "hidden": true},
             "area": {"type": "string", "options": [{"value": "a"}, {"value": "b"}]},
         });
         let definition = json!({"id": "shop", "name": "Shop", "configSchema": schema});
@@ -455,6 +455,9 @@ async fn a_key_manages_integrations_without_their_passwords() {
         (json!({"config": {"pin": "1"}}), FORBIDDEN),
         (json!({"config": {"other": "1"}}), StatusCode::BAD_REQUEST),
         (json!({"config": {"all": "yes"}}), StatusCode::BAD_REQUEST),
+        (json!({"config": {"shop": null}}), StatusCode::BAD_REQUEST),
+        (json!({"config": {"secretly": "1"}}), FORBIDDEN),
+        (json!({"fresh_session": true}), FORBIDDEN),
         (json!({"config": {"area": "c"}}), StatusCode::BAD_REQUEST),
     ] {
         let (status, answer) = send(&key, "POST", PATH, new(more.clone())).await;
@@ -486,6 +489,11 @@ async fn a_key_manages_integrations_without_their_passwords() {
             assert_eq!(status, expected, "{change}: {answer}");
         }
     }
+    server.app.store.update(|state| {
+        let mut all = state.integrations.iter_mut();
+        let own = all.find(|entry| entry.id == added["id"].as_str().unwrap());
+        own.unwrap().last_run.message = "password 1234 was refused".into();
+    });
     let (_, seen) = send(&key, "GET", PATH, Value::Null).await;
     assert!(!seen.to_string().contains("1234"), "{seen}");
     let all = seen.as_array().unwrap();
