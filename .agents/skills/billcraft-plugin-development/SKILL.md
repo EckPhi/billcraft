@@ -14,11 +14,14 @@ server's schemas and validator as the source of truth.
 Discover the configured BillCraft MCP tools; their client-visible names may have a
 namespace prefix. The server identifies itself as `billcraft-plugins`. If unavailable,
 explain **Settings → Server → Plugin development (MCP) → Enable MCP server → Save**
-and connect the client using the URL and bearer header displayed there. Use that
+and connect the client using the URL displayed there, with a personal key as the bearer
+token: the user creates it under their own name → **New key**, for all organizations, with
+the permission **Plugin development (MCP)**, and the server has to allow **Programs may
+read and change settings**. Only a server without sign-in shows a token instead. Use that
 instance's displayed URL: MCP uses `/mcp` on the main web host and port, including
-Docker and reverse-proxy prefixes. Keep the token out of chat, source files, and logs.
-Use HTTPS or a private tunnel for remote connections; a web sign-in cookie or ordinary
-API credential cannot replace the MCP bearer token.
+Docker and reverse-proxy prefixes. Keep the key out of chat, source files, and logs.
+Use HTTPS or a private tunnel for remote connections; a web sign-in cookie or a
+key without this permission does not work.
 
 MCP is off by default. Leave enablement to the user. If it is unavailable, continue
 any authorized source-file work and report live testing as unavailable. The upstream

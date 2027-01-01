@@ -6715,7 +6715,7 @@ const KEY_PERMISSIONS = [
   { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), settings: true, levels: [[tr("Read"), ["mappings:read"], "mappings:read"], [tr("Change"), ["mappings:change"], "mappings:change"]] },
   { label: tr("Integrations"), hint: tr("Without their passwords"), settings: true, levels: [[tr("Read"), ["integrations:read"], "integrations:read"], [tr("Change"), ["integrations:change"], "integrations:change"]] },
   { label: tr("Organizations"), hint: tr("Change: also add one"), settings: true, levels: [[tr("Read"), ["organizations:read"], "organizations:read"], [tr("Change"), ["organizations:change"], "organizations:change"]] },
-  { label: tr("Plugin development (MCP)"), hint: tr("For all organizations. Also controls the browser that collects"), settings: true, levels: [[tr("Allowed"), ["plugins:develop"], "admin"]] },
+  { label: tr("Plugin development (MCP)"), hint: tr("For all organizations. Reaches signed-in pages and plugins that use saved passwords"), settings: true, levels: [[tr("Allowed"), ["plugins:develop"], "admin"]] },
   { label: tr("Server settings"), hint: tr("Without passwords"), settings: true, levels: [[tr("Read"), ["server:read"], "admin"]] },
   { label: tr("Backups"), hint: tr("In the backup folder of the server"), settings: true, levels: [[tr("Create"), ["backups:create"], "admin"]] },
 ];
@@ -7166,7 +7166,7 @@ function serverSettings() {
       rowItem(tr("Status"), null, h("span", { class: "badge " + (s.mcp?.running ? "green" : "") }, s.mcp?.running ? tr("Running") : tr("Stopped"))),
       s.mcp?.running ? rowItem(tr("MCP URL"), tr("Use Streamable HTTP in your MCP client. Remote connections should use HTTPS or a private tunnel."), inp(mcpUrl, { readonly: true })) : null,
       s.mcp?.running && S.state.person ? rowItem(tr("Key"), trParts`Use your own key with the permission “Plugin development (MCP)”. Create one under ${h("a", { href: "#/account" }, tr("Your account"))}.`) : null,
-      s.mcp?.token ? rowItem(S.state.person ? tr("Shared token") : tr("Bearer token"), S.state.person ? tr("From an earlier version. It belongs to nobody, and no permission limits it. Remove it once your programs use keys.") : tr("Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages."),
+      s.mcp?.token ? rowItem(S.state.person ? tr("Shared token") : tr("Bearer token"), S.state.person ? tr("From an earlier version, or from before people signed in here. It belongs to nobody, and no permission limits it. Remove it once your programs use keys.") : tr("Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages."),
         h("div", { class: "row" }, h("input", { type: "password", value: s.mcp.token, readonly: true, "aria-label": tr("Bearer token"), onclick: (event) => event.target.select() }),
           S.state.person ? h("button", { class: "btn sm danger", onclick: () => confirmBox(tr("Remove shared token"), tr("Programs that use it lose access at once."), tr("Remove"), async () => { await api("DELETE", "/api/settings/mcp-token"); await reload("settings"); render(); }) }, tr("Remove")) : null)) : null,
       s.mcp?.running ? h("div", { class: "rowi rowi-stacked" },

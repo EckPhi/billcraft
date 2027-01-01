@@ -313,7 +313,7 @@ Lists for the `read` scope mark invoices of the [Test invoices](setup.md#test-in
 `"test": true`. The `finance` API leaves them out unless the integration allows exports.
 
 Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Only `edit` and `erp`
-cannot be given without `read`. Credentials cannot manage other credentials, plugins, integration secrets or live browsers, or download and restore backups, and only `edit` changes documents.
+cannot be given without `read`. Credentials cannot manage other credentials or integration secrets, or (except with `plugins:develop`) plugins and live browsers, or download and restore backups, and only `edit` changes documents.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
 the CLI default, and bearer-driven runs never wait for interactive browser sign-in. Collection is
 still serialized server-wide; another organization's active run can make submission report busy.

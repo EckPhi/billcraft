@@ -588,6 +588,12 @@ async fn a_key_develops_plugins_only_with_its_permission() {
         json!({"running": true, "url": "/mcp", "token": null})
     );
 
+    let (revoked, gone) = create(&server, &admin, Value::Null, &scopes).await;
+    assert_eq!(ping(&gone).await, OK);
+    let path = format!("/api/account/keys/{revoked}");
+    let removed = server.send(&admin, "DELETE", &path, None, Value::Null);
+    assert_eq!(removed.await.status, OK);
+    assert_eq!(ping(&gone).await, REFUSED);
     allow_settings(&server, false);
     assert_eq!(ping(&key).await, REFUSED);
     allow_settings(&server, true);

@@ -30,6 +30,21 @@ pub struct Enabled {
     active: watch::Sender<bool>,
 }
 
+impl Enabled {
+    fn new(app: &Arc<App>, token: Option<String>) -> Self {
+        let (active, rx) = watch::channel(true);
+        Self {
+            connection: Arc::new(Connection {
+                app: Arc::downgrade(app),
+                token,
+                active: rx,
+                requests: Semaphore::new(4),
+            }),
+            active,
+        }
+    }
+}
+
 impl Drop for Enabled {
     fn drop(&mut self) {
         let _ = self.active.send(false);
@@ -49,28 +64,31 @@ impl Control {
         if !enabled || self.enabled.is_some() {
             return Ok(None);
         }
-        let token = read_token(app)?;
-        let (active, rx) = watch::channel(true);
-        Ok(Some(Enabled {
-            connection: Arc::new(Connection {
-                app: Arc::downgrade(app),
-                token,
-                active: rx,
-                requests: Semaphore::new(4),
-            }),
-            active,
-        }))
+        let token = match read_token(app) {
+            // Keys work without it.
+            Err(error) if app.store.has_people()? => {
+                eprintln!("Could not read the shared MCP token: {error:#}");
+                None
+            }
+            token => token?,
+        };
+        Ok(Some(Enabled::new(app, token)))
     }
 
     /// Ends the access with the shared token. A server without people gets a new one, because keys
     /// belong to people.
     pub fn forget_token(&mut self, app: &Arc<App>) -> Result<()> {
+        let has_people = app.store.has_people()?;
         match std::fs::remove_file(app.store.dir.join("mcp-token")) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        if self.enabled.take().is_some() {
-            self.enabled = self.prepare(app, true)?;
+        if self.enabled.is_some() {
+            let token = match has_people {
+                true => None,
+                false => read_token(app)?,
+            };
+            self.enabled = Some(Enabled::new(app, token));
         }
         Ok(())
     }

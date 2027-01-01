@@ -20,7 +20,9 @@ for authoring guidance and the edit, run, and browser-debugging workflow.
 
 1. Open **Settings → Server → Plugin development (MCP)**.
 2. Check **Enable MCP server** and click **Save**.
-3. Copy the displayed client configuration into your MCP client. The transport is
+3. [Create a key](#your-key) with the permission **Plugin development (MCP)**. A server without sign-in has no keys and shows
+   a token instead.
+4. Copy the displayed client configuration into your MCP client, and replace `YOUR_KEY`. The transport is
    [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports),
    with a bearer token in the `Authorization` header. For example:
 
@@ -47,6 +49,8 @@ the `Authorization` and `MCP-Protocol-Version` headers and the POST response.
 Settings builds the connection URL from the web address you are using, including
 any installation prefix. For remote clients, use HTTPS or a private tunnel.
 
+### Your key
+
 Each person uses an own key with the permission **Plugin development (MCP)**: click your name at the bottom of the
 sidebar, and choose **New key**. Only administrators can give this permission, only to a key for all organizations,
 because these share the plugins, and it needs the switch **Settings → Server → Programs may read and change settings**.
@@ -66,7 +70,7 @@ Before version 2.17.0, all MCP clients used one token from **Settings → Server
 it. It keeps working after an update, until an administrator removes it there. Do this once your clients use keys.
 
 A server on which nobody signs in has no keys, so it still makes such a token when you enable MCP, and **Client
-configuration** contains it. It is saved in `mcp-token` in the data folder (permissions `0600` on Unix), and not in
+configuration** contains it. It keeps working when people get a sign-in later, so remove it then. It is saved in `mcp-token` in the data folder (permissions `0600` on Unix), and not in
 settings or backups. To replace it, disable MCP, delete that file and enable MCP again.
 
 ## Development workflow
