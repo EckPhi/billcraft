@@ -964,4 +964,18 @@ MESSAGES.de = {
   "Scans may be up to 20 MiB": "Scans dürfen höchstens 20 MiB groß sein",
   "Enter a BillCraft instance URL": "Geben Sie die Adresse einer BillCraft-Instanz ein",
   "Enter an HTTP or HTTPS BillCraft address without credentials": "Geben Sie eine HTTP- oder HTTPS-Adresse von BillCraft ohne Zugangsdaten ein",
+  // Desktop app
+  "Connecting to {0}…": "Verbindung mit {0} wird hergestellt…",
+  "{0} is unavailable: {1}": "{0} ist nicht erreichbar: {+1}",
+  "Use Reload to retry, or choose Local.": "Laden Sie neu, um es noch einmal zu versuchen, oder wählen Sie Lokal.",
+  "Select it again to retry.": "Wählen Sie ihn noch einmal aus.",
+  "Opened Local instead.": "Stattdessen ist Lokal geöffnet.",
+  "The server is unavailable.": "Der Server ist nicht erreichbar.",
+  "Saved as {0}.": "Gespeichert als {0}.",
+  "Download saved.": "Download gespeichert.",
+  "Download failed or was cancelled.": "Der Download ist fehlgeschlagen oder wurde abgebrochen.",
+  "Saved server address is invalid: {0}": "Die gespeicherte Adresse des Servers ist ungültig: {+0}",
+  "Unknown server": "Unbekannter Server",
+  "Enter a server name": "Geben Sie einen Namen für den Server ein",
+  "Switch away from this server before removing it": "Wechseln Sie zu einem anderen Server, bevor Sie diesen entfernen",
 };

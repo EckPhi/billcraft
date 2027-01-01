@@ -49,14 +49,14 @@ test('a desktop app without a file for this computer is not treated as a server'
   assert.doesNotMatch(JSON.stringify(app.dialogs[0].body), /Docker/);
 });
 
-function windowBar() {
+function windowBar(lang = 'en') {
   const sent = [], elements = {};
   const element = () => ({ hidden: false, attrs: {}, children: [], setAttribute(name, value) { this.attrs[name] = value; }, append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
   const page = fs.readFileSync('web/desktop.html', 'utf8');
   for (const [, tag, id] of page.matchAll(/<(\w+) [^>]*?\bid="([\w-]+)"/g)) elements[id] = Object.assign(element(), { tag });
   for (const id of ['manage', 'release', 'release-toggle']) elements[id].hidden = true;
   const window = { ipc: { postMessage: (text) => sent.push(JSON.parse(text)) } };
-  const context = vm.createContext({ ...require('./language.cjs'), window, document: { getElementById: (id) => elements[id], createElement: element } });
+  const context = vm.createContext({ window, document: { documentElement: { lang }, querySelectorAll: () => [], getElementById: (id) => elements[id], createElement: element } });
   vm.runInContext(page.slice(page.indexOf('<script>') + 8, page.indexOf('</script>')), context);
   const show = (newer_release) => window.updateState({ instances: [], active: null, default_instance: null, message: '', newer_release });
   return { elements, sent, show };
@@ -80,6 +80,20 @@ test('the window bar shows the new version and names only the action', () => {
   show(null);
   assert.equal(el.release.hidden, true, 'the panel closes when the check is turned off');
   assert.deepEqual(sent.at(-1), { action: 'manage', open: false });
+});
+
+test('the window bar is in the language of the system', () => {
+  const { elements: el, show } = windowBar('de');
+  show({ ...release, desktop: true });
+  assert.equal(el['release-toggle'].textContent, 'Version 2.14.0 verfügbar');
+  // Each text of the page has a German one, and no German one is left over.
+  const page = fs.readFileSync('web/desktop.html', 'utf8');
+  const keys = new Set([...page.slice(page.indexOf('const TEXTS'), page.indexOf('} };')).matchAll(/^  "([^"]+)": /gm)].map((m) => m[1]));
+  const html = page.slice(page.indexOf('<title>'), page.indexOf('<script>')).replace(/<style>[^]*?<\/style>/, '');
+  const shown = [...html.matchAll(/>([^<]*\w[^<]*)</g), ...html.matchAll(/(?:title|aria-label|placeholder)="([^"]+)"/g), ...page.matchAll(/\btr\("([^"]+)"/g)].map((m) => m[1].trim());
+  const same = ['BillCraft', 'https://billcraft.example.com'];
+  assert.deepEqual([...new Set(shown)].filter((text) => !keys.has(text) && !same.includes(text)), []);
+  assert.deepEqual([...keys].filter((text) => !shown.includes(text)), []);
 });
 
 test('the window bar has one open panel', () => {

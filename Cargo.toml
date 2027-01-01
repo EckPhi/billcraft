@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:keyring", "dep:wry", "dep:tao", "dep:rfd", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk"]
+desktop = ["dep:keyring", "dep:wry", "dep:tao", "dep:rfd", "dep:sys-locale", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk"]
 # Sends exporter, supplier and ERP requests to local test services. Never enable it in a release.
 package-test = []
 
@@ -58,6 +58,7 @@ flate2 = "1"
 wasmtime = { version = "=36.0.12", default-features = false, features = ["cranelift", "runtime", "std"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 wry = { version = "0.58.2", optional = true }
+sys-locale = { version = "0.3", optional = true }
 tao = { version = "0.38", optional = true }
 rfd = { version = "0.18", optional = true, default-features = false, features = ["gtk3"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
