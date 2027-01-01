@@ -52,7 +52,7 @@ TRANSLATIONS.de = {
 
   // Document types
   "Invoice": "Rechnung",
-  "Receipt": "Beleg",
+  "Receipt": "Kassenbeleg",
   "Credit Note": "Gutschrift",
   "Outgoing Invoice": "Ausgangsrechnung",
   "Outgoing Credit Note": "Ausgangsgutschrift",

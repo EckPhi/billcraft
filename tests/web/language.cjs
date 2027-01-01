@@ -13,42 +13,58 @@ function load(languages = ['en-US'], saved = null) {
 /** All texts that web/app.js shows through the translation functions, as the keys of a translation. */
 function texts(source) {
   const found = [];
-  const quoted = (at) => {
-    let end = at + 1;
-    while (source[end] !== source[at]) end += source[end] === '\\' ? 2 : 1;
-    return [vm.runInNewContext(source.slice(at, end + 1)), end + 1];
+  const fail = (at, problem) => { throw new Error(`web/app.js:${source.slice(0, at).split('\n').length}: ${problem}`); };
+  const closing = { '(': ')', '[': ']', '{': '}' };
+  // Each function takes the place where something starts and returns the place after it.
+  const until = (at, pattern) => {
+    pattern.lastIndex = at;
+    return pattern.exec(source) ? pattern.lastIndex : fail(at, 'this has no end');
   };
-  // Texts inside of values are found on their own.
-  const template = (at) => {
-    let key = '', start = at + 1, end = start, values = 0;
-    const part = () => vm.runInNewContext(`\`${source.slice(start, end)}\``);
-    while (source[end] !== '`') {
-      if (source.startsWith('${', end)) {
-        key += `${part()}{${values++}}`;
-        end = start = expression(end + 2);
+  const quoted = (at) => until(at, /(["'])(?:\\[^]|(?!\1)[^\\\n])*\1/y);
+  const template = (at, key = { text: '', values: 0 }) => {
+    for (let start = at + 1, end = start; ;) {
+      if (end >= source.length) fail(at, 'this template has no end');
+      const closes = source[end] === '`', value = source.startsWith('${', end);
+      if (closes || value) key.text += vm.runInNewContext(`\`${source.slice(start, end)}\``);
+      if (closes) return end + 1;
+      if (value) {
+        key.text += `{${key.values++}}`;
+        start = end = code(end + 2, '}') + 1;
       } else end += source[end] === '\\' ? 2 : 1;
     }
-    return [key + part(), end + 1];
   };
-  const expression = (at) => {
-    for (let depth = 1; ; ) {
-      if (source[at] === '`') at = template(at)[1];
-      else if (source[at] === '"' || source[at] === "'") at = quoted(at)[1];
-      else {
-        depth += source[at] === '{' ? 1 : source[at] === '}' ? -1 : 0;
-        at += 1;
-        if (!depth) return at;
-      }
+  /** Goes to the next of the characters in `ends` that is not inside of something else. */
+  const code = (at, ends) => {
+    for (let i = at; i < source.length;) {
+      const char = source[i];
+      if (ends.includes(char)) return i;
+      if (char === '`') i = template(i);
+      else if (char === '"' || char === "'") i = quoted(i);
+      else if (source.startsWith('//', i)) i = source.indexOf('\n', i);
+      else if (source.startsWith('/*', i)) i = source.indexOf('*/', i) + 2;
+      // A slash after a value divides, and otherwise starts a regular expression.
+      else if (char === '/' && /(?:[(,=:[!&|?{};]|=>|return)\s*$/.test(source.slice(Math.max(0, i - 20), i))) i = until(i, /\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//y);
+      else if (closing[char]) i = code(i + 1, closing[char]) + 1;
+      else i += 1;
     }
+    return fail(at, 'this has no end');
   };
-  for (const match of source.matchAll(/(?<![\w.])(tr|trParts)`|(?<![\w.])tr\((?=["'])/g)) {
-    const at = match.index + match[0].length;
-    found.push({ key: (match[1] ? template(at - 1) : quoted(at))[0] });
-  }
-  for (const match of source.matchAll(/(?<![\w.]|function )trn\(/g)) {
-    // trn(count, "one", "other", ...): the count has no quotes.
-    const one = source.indexOf('"', match.index), [oneText, next] = quoted(one);
-    found.push({ key: quoted(source.indexOf('"', next))[0], one: oneText });
+  const literal = (at) => {
+    const start = at + source.slice(at).match(/^\s*/)[0].length;
+    if (source[start] !== '"' && source[start] !== "'") fail(start, 'the text of a translation has to be written out here');
+    const end = quoted(start);
+    return [vm.runInNewContext(source.slice(start, end)), end];
+  };
+  for (const match of source.matchAll(/(?<![\w.$]|function )(tr|trn|trParts)([(`])/g)) {
+    const [, name, opening] = match, at = match.index + name.length;
+    if (opening === '`') {
+      const key = { text: '', values: 0 };
+      template(at, key);
+      found.push({ key: key.text });
+    } else if (name === 'trn') {
+      const [one, next] = literal(code(at + 1, ',') + 1);
+      found.push({ key: literal(code(next, ',') + 1)[0], one });
+    } else found.push({ key: literal(at + 1)[0] });
   }
   return found;
 }

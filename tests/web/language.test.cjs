@@ -7,8 +7,13 @@ const shown = texts(fs.readFileSync('web/app.js', 'utf8'));
 const placeholders = (text) => [...new Set(text.match(/\{\d+\}/g))].sort().join();
 
 test('the texts of the interface are found, also inside of other texts', () => {
-  const source = 'tr("A \\"b\\""); tr`One ${x ? tr`two ${y}` : "}`"} three`; trParts`See ${h("a", {}, tr("four"))}.`; trn(n["a"].length, "{0} day", "{0} days", n); str("no")'.replace('n["a"]', 'n.a');
-  assert.deepEqual(texts(source).map(({ key }) => key).sort(), ['A "b"', 'One {0} three', 'See {0}.', 'four', 'two {0}', '{0} days']);
+  const found = (source) => texts(source).map(({ key }) => key);
+  assert.deepEqual(found('tr("A \\"b\\""); tr(\n  "next line")'), ['A "b"', 'next line']);
+  assert.deepEqual(found('tr`One ${x ? tr`two ${y}` : "}`"} three`; trParts`See ${h("a", {}, tr("four"))}.`'), ['One {0} three', 'two {0}', 'See {0}.', 'four']);
+  assert.deepEqual(found('tr`a ${s.replace(/["`/}]/g, "") /* it\'s */ + 4 / 2} b`'), ['a {0} b']);
+  assert.deepEqual(texts('trn(n["a", 1], "{0} day", "{0} days", n)'), [{ key: '{0} days', one: '{0} day' }]);
+  assert.throws(() => texts('\ntr(x ? "A" : "B")'), /app\.js:2: .*written out/);
+  assert.throws(() => texts('tr`a ${b`'), /no end/);
   assert.ok(shown.length > 200);
 });
 
