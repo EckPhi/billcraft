@@ -137,8 +137,7 @@ test('only explicit adoption and save writes the payment endpoint',async()=>{
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   const adopt=app.nodes.find(n=>n['aria-label']==='Use printed Amount to pay');
   assert.ok(adopt); adopt.onclick();
-  const save=app.nodes.find(n=>n.children.includes('Save payment details'));
-  await save.onclick();
+  await app.nodes.find(n=>n.savePayment).savePayment();
   assert.equal(app.calls[1].url,'/api/documents/doc/payment-review');
   assert.equal(app.calls[1].body.fields.amount,'12.30');
   assert.equal(app.calls[1].body.adoptions.amount.instruction_id,'p');
@@ -151,8 +150,7 @@ test('manual draft and clear survive refresh and a late OCR result',async()=>{
   app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   const amounts=app.nodes.filter(n=>n['aria-label']==='Your Amount to pay');
   assert.equal(amounts.at(-1).value,'');
-  const save=app.nodes.filter(n=>n.children.includes('Save payment details')).at(-1);
-  await save.onclick();
+  await app.nodes.findLast(n=>n.savePayment).savePayment();
   assert.equal(app.calls.at(-1).body.fields.amount,null);
 });
 
@@ -167,8 +165,7 @@ test('stale saves retain the draft and require explicit reconciliation with late
   assert.ok(reconcile);
   assert.ok(app.nodes.some(n=>n.tag==='dd'&&n.children.includes('22.00')));
   reconcile.onclick(); await new Promise(setImmediate);
-  const save=app.nodes.filter(n=>n.children.includes('Save payment details')).at(-1);
-  await save.onclick();
+  await app.nodes.findLast(n=>n.savePayment).savePayment();
   assert.equal(app.calls.at(-1).body.revision,2);
   assert.equal(app.calls.at(-1).body.fields.amount,'17.00');
 });
@@ -187,7 +184,7 @@ test('editing a field after adoption removes machine source attribution',async()
   const app=harness(data()); app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   app.nodes.find(n=>n['aria-label']==='Use printed Amount to pay').onclick();
   const input=app.nodes.find(n=>n['aria-label']==='Your Amount to pay'); input.value='21.00'; input.oninput();
-  await app.nodes.find(n=>n.children.includes('Save payment details')).onclick();
+  await app.nodes.find(n=>n.savePayment).savePayment();
   assert.equal(app.calls.at(-1).body.adoptions.amount,undefined);
   assert.equal(app.calls.at(-1).body.fields.amount,'21.00');
 });
@@ -204,11 +201,11 @@ test('edits made in a reopened panel while a save is pending remain unsaved chan
   };
   app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   const amount=app.nodes.find(n=>n['aria-label']==='Your Amount to pay'); amount.value='17.00'; amount.oninput();
-  const pending=app.nodes.find(n=>n.children.includes('Save payment details')).onclick();
+  const pending=app.nodes.find(n=>n.savePayment).savePayment();
   app.context.paymentPanel({id:'doc'}); await new Promise(setImmediate);
   const next=app.nodes.filter(n=>n['aria-label']==='Your Amount to pay').at(-1); next.value='19.00'; next.oninput();
   finish({revision:1,fields:{amount:'17.00'}}); await pending;
-  await app.nodes.filter(n=>n.children.includes('Save payment details')).at(-1).onclick();
+  await app.nodes.findLast(n=>n.savePayment).savePayment();
   assert.equal(writes[1].revision,1);
   assert.equal(writes[1].fields.amount,'19.00');
 });
