@@ -113,6 +113,27 @@ pub(super) async fn change_password(
     ok()
 }
 
+#[derive(Deserialize)]
+pub(super) struct Language {
+    language: String,
+}
+
+/// A person chooses the language in which they see BillCraft, on all their devices.
+pub(super) async fn choose_language(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Json(choice): Json<Language>,
+) -> ApiResult {
+    // Without a sign-in, only the browser remembers it.
+    if let Caller::Person(person) = caller {
+        let store = &web.app.store;
+        store
+            .choose_language(&person.id, &choice.language)
+            .map_err(refused)?;
+    }
+    ok()
+}
+
 pub(super) fn storage(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     err(StatusCode::INTERNAL_SERVER_ERROR, error)
 }

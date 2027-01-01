@@ -15,7 +15,7 @@ pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS people (
         id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, sign_in_name TEXT UNIQUE NOT NULL,
         role TEXT NOT NULL, all_organizations INTEGER NOT NULL, password TEXT NOT NULL,
-        stamp TEXT NOT NULL, created_at TEXT NOT NULL
+        stamp TEXT NOT NULL, created_at TEXT NOT NULL, language TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS person_organizations (
         person TEXT NOT NULL REFERENCES people(id), org TEXT NOT NULL,
@@ -62,6 +62,8 @@ pub struct Person {
     pub all_organizations: bool,
     pub organizations: Vec<String>,
     pub created_at: String,
+    /// Two letters, such as "de". Empty until the person chooses a language.
+    pub language: String,
     /// New with every password, so that sign-ins with an earlier one end.
     #[serde(skip)]
     pub stamp: String,
@@ -137,7 +139,8 @@ fn matches(password: &str, hash: &str) -> bool {
 
 fn load(db: &Connection, column: &str, value: &str) -> Result<Option<Person>> {
     let sql = format!(
-        "SELECT id, name, role, all_organizations, created_at, stamp FROM people WHERE {column} = ?1"
+        "SELECT id, name, role, all_organizations, created_at, stamp, language FROM people
+         WHERE {column} = ?1"
     );
     let person = db.query_row(&sql, [value], row).optional()?;
     person
@@ -154,6 +157,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
         organizations: vec![],
         created_at: row.get(4)?,
         stamp: row.get(5)?,
+        language: row.get(6)?,
     })
 }
 
@@ -205,7 +209,7 @@ impl Store {
     pub fn people(&self) -> Result<Vec<Person>> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let mut found = db.prepare(
-            "SELECT id, name, role, all_organizations, created_at, stamp FROM people
+            "SELECT id, name, role, all_organizations, created_at, stamp, language FROM people
              ORDER BY sign_in_name",
         )?;
         let found = found.query_map([], row)?;
@@ -374,6 +378,18 @@ impl Store {
         }
         tx.commit()?;
         Ok(removed)
+    }
+
+    /// Saves the language that the person chose for themselves.
+    pub fn choose_language(&self, id: &str, language: &str) -> Result<()> {
+        ensure!(
+            language.len() == 2 && language.bytes().all(|byte| byte.is_ascii_lowercase()),
+            "Unknown language"
+        );
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let sql = "UPDATE people SET language = ?2 WHERE id = ?1";
+        db.execute(sql, [id, language])?;
+        Ok(())
     }
 
     /// Changes the person's own password and returns the new stamp. None if the current one is

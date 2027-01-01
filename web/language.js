@@ -4,19 +4,16 @@
 // docs/translations.md explains how to add a text or a language.
 
 const TRANSLATIONS = {};
-// What people can choose. German joins when the whole interface is translated; until then,
-// localStorage.setItem("billcraft-language", "de") turns it on in one browser.
-const LANGUAGES = { en: "English" };
+// What people can choose, each in its own language.
+const LANGUAGES = { en: "English", de: "Deutsch" };
 
-const language = (() => {
-  const saved = localStorage.getItem("billcraft-language");
-  if (/^[a-z]{2}$/.test(saved || "")) return saved;
-  const wanted = (navigator.languages || []).map((tag) => tag.slice(0, 2).toLowerCase());
-  return wanted.find((code) => LANGUAGES[code]) || "en";
-})();
+// The choice in this browser. Without one it is English, because messages from the server are still in English.
+const chosenLanguage = localStorage.getItem("billcraft-language")?.match(/^[a-z]{2}$/)?.[0];
+const language = chosenLanguage || "en";
 // Dates, numbers and amounts: the chosen language, in the form used in the person's region.
+// Without a choice, the browser decides.
 const locale = (() => {
-  if (language === "en" && Object.keys(LANGUAGES).length === 1) return undefined;
+  if (!chosenLanguage) return undefined;
   const tags = navigator.languages || [];
   const own = tags.find((tag) => tag.slice(0, 2).toLowerCase() === language);
   const region = tags[0]?.match(/-([A-Z]{2})$/)?.[1];

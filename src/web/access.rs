@@ -198,7 +198,14 @@ const READER: &[(&str, &[&str])] = &[
             "/api/account/keys",
         ],
     ),
-    ("PUT", &["/api/account/password", "/api/account/keys/{}"]),
+    (
+        "PUT",
+        &[
+            "/api/account/password",
+            "/api/account/language",
+            "/api/account/keys/{}",
+        ],
+    ),
     ("DELETE", &["/api/account/keys/{}"]),
 ];
 const EDITOR: &[(&str, &[&str])] = &[
