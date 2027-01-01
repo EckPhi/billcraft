@@ -9,7 +9,7 @@ function load({ role = 'admin', rights = [], version = '2.17.0', person = {}, se
   const can = (wanted) => role === 'admin' || wanted !== 'admin';
   const context = vm.createContext({ ...require('./language.cjs'), can,
     may: (right) => can('admin') || rights.includes(right), opens: () => can('admin'),
-    S: { state: { version, passwordProtected: !!person, person: person && { guide: seen, ...person } } },
+    S: { state: { version, passwordProtected: !!person, person: person && { id: 'p1', guide: seen, ...person } } },
     localStorage: { getItem: (key) => stored[key] ?? null, setItem: (key, value) => { stored[key] = value; } },
     api: async (...call) => { calls.push(call); }, fail: (error) => { throw error; }, $: () => null,
     h: (tag, attrs, ...children) => ({ tag, attrs, children }),
@@ -42,6 +42,9 @@ test('a new person gets the welcome guide once, also after they refuse it', asyn
   buttons(offer).at(-1).attrs.onclick();
   await null;
   assert.deepEqual(JSON.parse(JSON.stringify(guide.calls)), [['PUT', '/api/account/guide', { version: '2.17.0' }]]);
+  assert.equal(guide.guideOffer(), null);
+  // An answer that the server sent before does not bring it back.
+  guide.context.S.state = { ...guide.context.S.state, person: { id: 'p1', guide: '' } };
   assert.equal(guide.guideOffer(), null);
 });
 

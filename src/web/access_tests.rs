@@ -542,7 +542,7 @@ fn names_and_passwords_are_checked() {
 }
 
 #[test]
-fn people_of_an_earlier_version_have_no_language_and_no_guide_yet() {
+fn people_of_an_earlier_version_have_no_language_yet_and_only_see_what_is_new() {
     let server = Server::new(None);
     let id = server.add("Person", "reader", &["first"]);
     let store = &server.app.store;
@@ -551,7 +551,10 @@ fn people_of_an_earlier_version_have_no_language_and_no_guide_yet() {
     store.db.lock().unwrap().execute_batch(older).unwrap();
     crate::database::open(&store.dir, crate::secrets::Keys::None).unwrap();
     let person = store.person(&id).unwrap().unwrap();
-    assert_eq!((&*person.language, &*person.guide), ("", ""));
+    assert_eq!((&*person.language, &*person.guide), ("", "2.16.0"));
+    // New people still get the welcome guide.
+    let id = server.add("New", "reader", &["first"]);
+    assert_eq!(store.person(&id).unwrap().unwrap().guide, "");
 }
 
 #[tokio::test]

@@ -31,6 +31,8 @@ const welcomeStops = () => [
 ];
 
 const newStops = () => [
+  { version: "2.17.0", path: "#/invoices", mark: () => firstShown(".guide-button"), title: tr("A guide to BillCraft"),
+    text: tr("The welcome guide shows the most important pages. You can open it here at any time.") },
   { version: "2.17.0", path: S.state.person ? "#/account" : "#/settings/general", mark: () => firstShown(".language-choice")?.closest(".rowi"), title: tr("BillCraft speaks German"),
     text: tr("You choose your language here. With your own sign-in, it applies on all your devices.") },
   { version: "2.17.0", when: !!S.state.person, path: "#/account", mark: () => firstShown(".own-keys"), title: tr("Keys for programs and AI assistants"),
@@ -51,11 +53,17 @@ const forThisPerson = (stops) => stops.filter((stop) => stop.when ?? true);
 const stopsSince = (seen) => forThisPerson(newStops()).filter((stop) => newerVersion(stop.version, seen) && !newerVersion(stop.version, S.state.version));
 
 // The version up to which the person has seen or refused a guide. Without a sign-in, the browser remembers it.
-const guideSeen = () => S.state.person ? S.state.person.guide : localStorage.getItem("billcraft-guide") || "";
+const guideSeen = () => {
+  const { person } = S.state;
+  if (!person) return localStorage.getItem("billcraft-guide") || "";
+  return guideAnswer && guideAnswer.person === person.id ? guideAnswer.version : person.guide;
+};
+// An older answer of the server, which is still on its way, must not bring the offer back.
+let guideAnswer = null;
 async function keepGuideSeen() {
   const version = versionNumbers(S.state.version).join(".");
   if (!S.state.person) return localStorage.setItem("billcraft-guide", version);
-  S.state.person.guide = version;
+  guideAnswer = { person: S.state.person.id, version };
   await api("PUT", "/api/account/guide", { version });
 }
 
@@ -90,16 +98,18 @@ const GUIDE_GAP = 44, GUIDE_EDGE = 3, GUIDE_PAD = 6;
 
 function startGuide(stops) {
   guide?.end();
-  const cameFrom = location.hash;
+  const cameFrom = location.hash, focused = document.activeElement?.closest("button:not(.menu *)");
   let at = 0, shown = "", frame = 0, settled = 0;
   const marks = h("div", { class: "guide-marks", "aria-hidden": "true" });
   const title = h("h2", { id: "guide-title" }), text = h("p", { id: "guide-text" }), count = h("span", { class: "guide-count" });
-  const end = () => {
+  const end = (goBack = true) => {
     cancelAnimationFrame(frame);
     removeEventListener("keydown", keys, true);
     guide = null;
     document.documentElement.classList.remove("guide-open");
+    if (!goBack) return layer.remove();
     if (location.hash !== cameFrom) location.hash = cameFrom || "#/invoices";
+    (focused?.isConnected ? focused : $(".guide-button"))?.focus({ preventScroll: true });
     // A second click on "Done" must not reach the page below.
     layer.classList.add("guide-over");
     setTimeout(() => layer.remove(), 400);
@@ -120,13 +130,13 @@ function startGuide(stops) {
   };
   const back = h("button", { class: "btn sm ghost", onclick: () => go(at - 1) }, tr("Back"));
   const next = h("button", { class: "btn sm primary guide-next", onclick: () => go(at + 1) });
-  const close = h("button", { class: "icon-btn guide-close", title: tr("End the guide"), "aria-label": tr("End the guide"), onclick: end }, "×");
+  const close = h("button", { class: "icon-btn guide-close", title: tr("End the guide"), "aria-label": tr("End the guide"), onclick: () => end() }, "×");
   // It stays in one place, with its buttons at the bottom, so that Next is always under the mouse.
   const card = h("div", { class: "guide-card" }, close, h("div", { "aria-live": "polite" }, title, text),
     h("div", { class: "row" }, count, h("span", { class: "spacer" }), back, next));
   const layer = h("div", { class: "guide", role: "dialog", "aria-modal": "true", "aria-labelledby": "guide-title", "aria-describedby": "guide-text" }, marks, card);
   const keys = (event) => {
-    if (layer.hidden) return;
+    if (layer.hidden || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === "Escape") end();
     else if (event.key === "ArrowRight") go(at + 1);
     else if (event.key === "ArrowLeft") go(at - 1);
@@ -141,12 +151,17 @@ function startGuide(stops) {
   // The page below loads and changes by itself, so the marks follow it.
   const follow = () => {
     frame = requestAnimationFrame(follow);
+    // Another person can sign in next.
+    if (loginVisible || $(".login")) return end(false);
     // A question from a collection that runs comes first.
-    layer.hidden = !!$(".modal-back") || !!loginVisible;
+    const wasHidden = layer.hidden;
+    layer.hidden = !!$(".modal-back");
     if (layer.hidden) return;
+    if (wasHidden) next.focus({ preventScroll: true });
     const stop = stops[at], narrow = innerWidth <= 800, place = card.getBoundingClientRect();
-    const mark = location.hash === stop.path ? stop.mark() : null;
-    // Also again when something above it loads a little later. After that, the person can scroll.
+    // The page appears only after its data has loaded.
+    const mark = location.hash === stop.path && shownHash === stop.path ? stop.mark() : null;
+    // Also again when something above it loads a little later. After that, the page stays where it is.
     if (mark && performance.now() < settled) {
       const { top, bottom } = mark.getBoundingClientRect();
       // In the middle, a small element is above the card.

@@ -49,6 +49,10 @@ pub fn migrate(db: &Connection) -> Result<()> {
             db.execute_batch(&format!(
                 "ALTER TABLE people ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}';"
             ))?;
+            if column == "guide" {
+                // They know BillCraft already, so they get what is new and not the welcome guide.
+                db.execute("UPDATE people SET guide = '2.16.0'", [])?;
+            }
         }
     }
     Ok(())

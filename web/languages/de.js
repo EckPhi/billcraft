@@ -2737,6 +2737,8 @@ TRANSLATIONS.de = {
   "Plugins connect more websites, accounting services and ERPs. Their updates appear here too.": "Plugins verbinden weitere Websites, Buchhaltungsdienste und ERPs. Auch ihre Updates erscheinen hier.",
   "That’s it": "Das war’s",
   "You can open this guide again here at any time.": "Hier können Sie diese Einführung jederzeit wieder öffnen.",
+  "A guide to BillCraft": "Eine Einführung in BillCraft",
+  "The welcome guide shows the most important pages. You can open it here at any time.": "Die Einführung zeigt die wichtigsten Seiten. Sie können sie hier jederzeit öffnen.",
   "BillCraft speaks German": "BillCraft spricht Deutsch",
   "You choose your language here. With your own sign-in, it applies on all your devices.": "Hier wählen Sie Ihre Sprache. Mit eigener Anmeldung gilt sie auf allen Ihren Geräten.",
   "With your own key, a program works in your name. You choose what it may do.": "Mit einem eigenen Schlüssel arbeitet ein Programm in Ihrem Namen. Sie legen fest, was es darf.",

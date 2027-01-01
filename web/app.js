@@ -707,6 +707,8 @@ function goToInvoices(filters) {
   if (location.hash === target) render(); else location.hash = target;
 }
 
+// The address of the page on the screen. A new one needs some time if its data has to load first.
+let shownHash = "";
 function render() {
   if (loginVisible) return;
   const [a, b, c, d] = parts();
@@ -737,6 +739,7 @@ function render() {
     view = h("div", { class: "boot" }, tr`Something went wrong: ${e.message}`);
   }
   $("#root").replaceChildren(view);
+  shownHash = location.hash;
   drawInvoiceWindow(!a || a === "invoices");
   if (openViewer && !openViewer.element.isConnected) openViewer.leave();
   if (a === "inbox") {
