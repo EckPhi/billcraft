@@ -329,6 +329,67 @@ fn a_payroll_document_or_an_accounting_report_is_known_by_its_file_name() {
     }
 }
 
+/// An accountant's invoice names the same things as the documents it is for.
+#[test]
+fn an_invoice_for_payroll_or_accounting_is_not_hidden() {
+    let verdict = |text: &str, file: &str, subject: &str| judge(&read(text), file, subject).0;
+    let invoice = "Rechnung\nRechnungsnummer: 12\nGesamtbetrag   240,00 EUR\n";
+    // A reminder comes first, whatever else the name says.
+    for (file, subject) in [
+        ("scan.pdf", "Mahnung Lohnabrechnung November 2026"),
+        ("scan.pdf", "Zahlungserinnerung - Lohnabrechnung 11/2026"),
+        ("Mahnung_BWA_11.pdf", ""),
+    ] {
+        assert_eq!(
+            verdict(invoice, file, subject),
+            Verdict::Uncertain,
+            "{file} {subject}"
+        );
+    }
+    // Neither a number with another label nor the lack of a heading hides it.
+    let other = "Kanzlei Muster\nATU12345678\nBelegnummer 2026-118\nGesamtbetrag   240,00 EUR\nIBAN AT61 1904 3002 3457 3201\n";
+    for file in [
+        "RE-2026-118_Lohnabrechnung.pdf",
+        "Honorar_Lohnabrechnung_11_2026.pdf",
+        "Kostennote_BWA_11_2026.pdf",
+    ] {
+        assert_eq!(verdict(other, file, ""), Verdict::Uncertain, "{file}");
+    }
+    // Services in a letterhead are no heading.
+    for services in ["Buchhaltung   Lohnabrechnung   Beratung", "Lohnabrechnung"] {
+        for invoice in [
+            invoice,
+            "ATU12345678\nHonorarnote Nr. 2026-118\nGesamtbetrag   240,00 EUR\n",
+        ] {
+            let text = format!("Kanzlei Muster\n{services}\n{invoice}");
+            assert_eq!(verdict(&text, "", ""), Verdict::Invoice, "{text}");
+        }
+        let text = format!("{services}\n{other}");
+        assert_eq!(verdict(&text, "", ""), Verdict::Uncertain, "{text}");
+    }
+}
+
+/// "Verrechnung" and some reports only end like an invoice. An accountant can also bill for payroll.
+#[test]
+fn words_that_end_like_an_invoice_are_none() {
+    let verdict = |text: &str, file: &str| judge(&read(text), file, "").0;
+    for (title, expected) in [
+        ("Lohnverrechnung November 2026", Verdict::Uncertain),
+        ("Gehaltsverrechnung 11/2026", Verdict::Uncertain),
+        ("Personalverrechnung 11/2026", Verdict::Uncertain),
+        ("Einnahmenüberschussrechnung 2026", Verdict::NotInvoice),
+        ("Einnahmen-Überschuss-Rechnung 2026", Verdict::NotInvoice),
+    ] {
+        let text = format!("Muster GmbH\n{title}\nSumme   1.980,55\n");
+        assert_eq!(verdict(&text, ""), expected, "{title}");
+    }
+    let numbered = "Muster GmbH\nRechnungsnummer: 12\n";
+    assert_eq!(
+        verdict(numbered, "Lohnverrechnung_11.pdf"),
+        Verdict::Uncertain
+    );
+}
+
 mod intake {
     use super::*;
     use crate::model::{Integration, Vendor};
