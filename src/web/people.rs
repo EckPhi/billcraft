@@ -159,6 +159,7 @@ pub(super) async fn create_administrator(
         role: Role::Admin,
         all_organizations: true,
         organizations: vec![],
+        rights: vec![],
         password: Some(body.password),
     };
     let (store, rescue) = (web.app.store.clone(), web.password_rescue);

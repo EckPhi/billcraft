@@ -80,6 +80,17 @@ open **Settings → People**. Each person gets a name, a password with at least 
 For editors and read-only people, choose the organizations that they see, or all of them, including new ones.
 A change counts at once, also for people who are signed in. Editors can start collecting, but only
 administrators can sign in to a website or answer a question of an integration while it runs.
+An administrator can also give an editor **rights to settings**, one by one:
+
+| Setting | Read | Change |
+| --- | --- | --- |
+| Tags | Every editor | Create, rename and delete tags and their groups |
+| Tagging rules | Every editor | Create, change, order and delete rules, and apply them to existing invoices |
+| ERP mappings and sync | The mappings, open decisions and the vendor sync | Map vendors and tags, send existing invoices, decide about differences with ERP vendors |
+| Organizations | The settings of their organizations | Change these settings, and add organizations. Whoever adds one sees it. |
+
+They apply only in the organizations of the person. People, server settings, backups, plugins, integrations, exports,
+notifications, bank data, ERP connections and deleting an organization stay with administrators.
 People change their own password by clicking their name at the bottom of the sidebar.
 
 A server with people always asks for a sign-in, even if you remove the server password.

@@ -6,13 +6,14 @@ const vm = require('node:vm');
 const source = fs.readFileSync('web/app.js', 'utf8');
 
 /** The dialog for a key, as the person with this role sees it. */
-function dialog(role, key) {
+function dialog(role, key, rights = []) {
   const requests = [], roles = ['reader', 'editor', 'admin'];
   const selects = {};
   let save;
   const context = vm.createContext({ ...require('./language.cjs'),
     S: { orgs: [{ id: 'org', name: 'House' }], settings: {} }, currentOrg: 'org',
     can: (needed) => roles.indexOf(role) >= roles.indexOf(needed),
+    may: (right) => role === 'admin' || rights.includes(right),
     h: () => ({}), rowItem: () => ({}), field: () => ({}), icon: () => null,
     inp: (value) => ({ value, focus() {} }),
     sel: (value, options, attrs) => selects[attrs['aria-label']] = { value, options: [...options].map(([, label]) => label) },
@@ -28,10 +29,15 @@ const key = (scopes) => ({ id: 'key', label: 'Robot', org_id: 'org', scopes });
 
 test('a person only chooses what their role permits', () => {
   const offered = (role) => dialog(role, key([])).selects;
-  assert.deepEqual(Object.keys(offered('reader')), ['Organization', 'Invoices and vendors', 'Payment data']);
+  assert.deepEqual(Object.keys(offered('reader')), ['Organization', 'Invoices and vendors', 'Payment data', 'Tagging rules']);
   assert.deepEqual(offered('reader')['Invoices and vendors'].options, ['No access', 'Read']);
   assert.deepEqual(offered('editor')['Invoices and vendors'].options, ['No access', 'Read', 'Change']);
   assert.equal(offered('editor').Tags, undefined);
+  assert.deepEqual(offered('editor')['Tagging rules'].options, ['No access', 'Read']);
+  const advanced = dialog('editor', key([]), ['tags:change']).selects;
+  assert.deepEqual(advanced.Tags.options, ['No access', 'Change']);
+  assert.deepEqual(advanced['Tagging rules'].options, ['No access', 'Read']);
+  assert.equal(advanced['Notices from the ERP'], undefined);
   assert.deepEqual(offered('admin')['Tagging rules'].options, ['No access', 'Read', 'Change']);
 });
 

@@ -29,6 +29,8 @@ MESSAGES.de = {
   "Enter a name for the key (up to 100 characters)": "Geben Sie einen Namen für den Schlüssel ein (höchstens 100 Zeichen)",
   "Choose what the key may do": "Wählen Sie, was der Schlüssel darf",
   "Unknown permission: {0}": "Unbekanntes Recht: {0}",
+  "Only an administrator can change the names of exported files": "Nur ein Administrator kann die Namen exportierter Dateien ändern",
+  "Unknown right: {0}": "Unbekanntes Recht: {0}",
   "Your role does not permit this: {0}": "Ihre Rolle erlaubt das nicht: {0}",
   "A key that changes invoices or sends them to the ERP also needs to read them": "Ein Schlüssel, der Rechnungen ändert oder ans ERP sendet, muss sie auch lesen dürfen",
   "Could not generate a key": "Der Schlüssel konnte nicht erzeugt werden",

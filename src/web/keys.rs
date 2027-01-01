@@ -47,7 +47,7 @@ pub(super) fn admit(
     }
     let owner = owner(web, &key)?;
     if let Some(owner) = &owner {
-        if owner.role < access::needed(method, path) {
+        if !access::permits(owner, method, path) {
             return Err(err(
                 StatusCode::FORBIDDEN,
                 "The role of the person who owns this key does not permit this",

@@ -57,3 +57,59 @@ test('the page does not ask for what only administrators may read', async () => 
     assert.equal(run('S.state.role'), role);
   }
 });
+
+test('a right opens its settings pages, and nothing else', () => {
+  const { run } = harness();
+  const pages = ['general', 'plugins', 'tags', 'export', 'people', 'server', 'backup', 'erp', 'erp-mappings', 'erp-sync', 'erp-vendors', 'erp-bank', 'constructor'];
+  const opened = (role, rights) => {
+    run(`S.state = ${JSON.stringify({ role, rights })}`);
+    return pages.filter((page) => run(`opens("${page}")`));
+  };
+  assert.deepEqual(opened('editor', []), []);
+  assert.equal(run('settingsStart()'), undefined);
+  assert.deepEqual(opened('editor', ['rules:change']), ['tags']);
+  assert.equal(run('settingsStart()'), '#/settings/tags');
+  assert.equal(run('may("tags:change")'), false);
+  assert.deepEqual(opened('editor', ['mappings:read', 'organizations:read']), ['general', 'erp-mappings', 'erp-sync', 'erp-vendors']);
+  assert.deepEqual(opened('admin', []), pages);
+  assert.equal(run('settingsStart()'), '#/settings/general');
+});
+
+/** The dialog for a person, with the choices on it. */
+function personDialog(person) {
+  const requests = [], selects = {};
+  let save, settings;
+  const element = (attrs = {}) => ({ ...attrs, hidden: false, value: '', focus() {} });
+  const context = vm.createContext({ ...require('./language.cjs'), account: {}, render() {}, reload() {}, toast() {},
+    S: { orgs: [{ id: 'org', name: 'House' }], state: {} }, ROLE_LABELS: { reader: 'Read only', editor: 'Editor', admin: 'Administrator' }, ROLE_HINTS: {},
+    h: (tag, attrs, ...children) => { const made = element(attrs); if (children.some((child) => child?.title === 'Settings this person may change')) settings = made; if (attrs?.class === 'section-title') made.title = children[0]; return made; },
+    rowItem: () => ({}), field: () => element(), secretField: () => ({}), inp: (value = '') => ({ ...element(), value }),
+    checkbox: (label, checked) => ({ input: { checked, addEventListener() {} } }),
+    sel: (value, options, attrs) => selects[attrs['aria-label']] = { value, options: [...options].map(([, label]) => label), onchange: attrs.onchange },
+    modal: (title, body, actions) => { save = actions[0].onclick; },
+    adminRequest: async (method, path, body) => requests.push(JSON.parse(JSON.stringify(body))),
+  });
+  vm.runInContext(between('/** The settings that an editor can get', '/** The outgoing mail server.'), context);
+  context.personDialog(person, async () => {});
+  return { selects, requests, save, hidden: () => settings.hidden };
+}
+
+test('an editor gets a right for each setting, and another role gets none', async () => {
+  const rights = ['tags:change', 'mappings:read', 'organizations:change'];
+  const { selects, requests, save, hidden } = personDialog({ id: 'anna', name: 'Anna', role: 'editor', all_organizations: false, organizations: ['org'], rights });
+  assert.deepEqual(selects.Tags.options, ['Read', 'Change']);
+  const shown = ['Tags', 'Tagging rules', 'ERP mappings and sync', 'Organizations'].map((label) => selects[label].value);
+  assert.deepEqual(shown, ['1', '0', '1', '2']);
+  assert.equal(hidden(), false);
+  await save();
+  assert.deepEqual(requests[0].rights, rights);
+  selects['Tagging rules'].value = '1';
+  selects.Organizations.value = '0';
+  await save();
+  assert.deepEqual(requests[1].rights, ['tags:change', 'rules:change', 'mappings:read']);
+  selects.Role.value = 'reader';
+  selects.Role.onchange();
+  assert.equal(hidden(), true);
+  await save();
+  assert.deepEqual(requests[2].rights, []);
+});

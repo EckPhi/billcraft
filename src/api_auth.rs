@@ -30,8 +30,8 @@ impl std::fmt::Debug for Secret {
     }
 }
 
-/// What a key may do, with the least role that its owner needs. Without the role, the key keeps
-/// the scope, but it has no effect.
+/// What a key may do, with the least role that its owner needs. An editor can also have the right
+/// of the same name. Without either, the key keeps the scope, but it has no effect.
 const SCOPES: &[(&str, Role)] = &[
     ("read", Role::Reader),
     ("finance", Role::Reader),
@@ -41,7 +41,7 @@ const SCOPES: &[(&str, Role)] = &[
     ("erp", Role::Editor),
     ("notify", Role::Admin),
     ("tags:change", Role::Admin),
-    ("rules:read", Role::Admin),
+    ("rules:read", Role::Reader),
     ("rules:change", Role::Admin),
 ];
 
@@ -91,11 +91,14 @@ pub struct KeyInput {
     pub scopes: Vec<String>,
 }
 
-fn check_scopes(scopes: &[String], role: Role) -> Result<()> {
+fn check_scopes(scopes: &[String], permits: impl Fn(&str, Role) -> bool) -> Result<()> {
     ensure!(!scopes.is_empty(), "Choose what the key may do");
     for scope in scopes {
         let least = least_role(scope).with_context(|| format!("Unknown permission: {scope}"))?;
-        ensure!(role >= least, "Your role does not permit this: {scope}");
+        ensure!(
+            permits(scope, least),
+            "Your role does not permit this: {scope}"
+        );
     }
     let has = |name: &str| scopes.iter().any(|scope| scope == name);
     ensure!(
@@ -133,7 +136,9 @@ impl Store {
         input: &KeyInput,
     ) -> Result<(Credential, Option<Secret>)> {
         let label = check_label(&input.label)?;
-        check_scopes(&input.scopes, owner.role)?;
+        check_scopes(&input.scopes, |scope, least| {
+            owner.role >= least || owner.has_right(scope)
+        })?;
         let scopes = serde_json::to_string(&input.scopes)?;
         let all = input.org_id.is_none();
         let org = input.org_id.as_deref().unwrap_or_default();
@@ -189,7 +194,7 @@ impl Store {
         scopes: Vec<String>,
     ) -> Result<(Credential, Secret)> {
         let (id, secret) = (uuid::Uuid::new_v4().to_string(), new_secret()?);
-        check_scopes(&scopes, Role::Admin)?;
+        check_scopes(&scopes, |_, _| true)?;
         let db = self.db.lock().unwrap();
         db.execute(
             "INSERT INTO api_credentials (id, label, org_id, scopes, digest, created_at)

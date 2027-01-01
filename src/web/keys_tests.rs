@@ -237,3 +237,28 @@ async fn keys_of_an_administrator_wait_for_the_second_step() {
     assert_eq!(lost.await.status, OK);
     assert_eq!(read().await, FORBIDDEN);
 }
+
+#[tokio::test]
+async fn a_key_changes_the_settings_that_its_editor_may_change() {
+    let server = Server::new(Some("server"));
+    let id = server.add_with_rights("Advanced", "editor", &["first"], &["tags:change"]);
+    let advanced = server.sign_in("Advanced").await;
+    let input = json!({"label": "Robot", "org_id": "first", "scopes": ["rules:change"]});
+    let refused = server.send(&advanced, "POST", "/api/account/keys", None, input);
+    assert_eq!(refused.await.status, StatusCode::BAD_REQUEST);
+    let scopes = ["tags:change", "rules:read"];
+    let (_, secret) = create(&server, &advanced, json!("first"), &scopes).await;
+    allow_settings(&server, true);
+    let add = async |name| {
+        let tag = json!({"name": name});
+        call(&server, &secret, "POST", "/api/tags", "first", tag)
+            .await
+            .0
+    };
+    assert_eq!(add("House").await, OK);
+    let input = json!({"name": "Advanced", "role": "editor", "organizations": ["first"]});
+    let input = serde_json::from_value(input).unwrap();
+    let store = &server.app.store;
+    store.save_person(Some(&id), &input, true).unwrap();
+    assert_eq!(add("Garden").await, FORBIDDEN);
+}

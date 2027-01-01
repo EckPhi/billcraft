@@ -59,8 +59,17 @@ impl Server {
     }
 
     pub fn add(&self, name: &str, role: &str, orgs: &[&str]) -> String {
-        let input =
-            json!({"name": name, "role": role, "organizations": orgs, "password": "long enough"});
+        self.add_with_rights(name, role, orgs, &[])
+    }
+
+    pub fn add_with_rights(
+        &self,
+        name: &str,
+        role: &str,
+        orgs: &[&str],
+        rights: &[&str],
+    ) -> String {
+        let input = json!({"name": name, "role": role, "organizations": orgs, "rights": rights, "password": "long enough"});
         let input = serde_json::from_value(input).unwrap();
         let person = self.app.store.save_person(None, &input, true).unwrap();
         person.id
@@ -531,4 +540,121 @@ fn people_of_an_earlier_version_have_no_language_yet() {
     store.db.lock().unwrap().execute_batch(older).unwrap();
     crate::database::open(&store.dir, crate::secrets::Keys::None).unwrap();
     assert_eq!(store.person(&id).unwrap().unwrap().language, "");
+}
+
+#[tokio::test]
+async fn an_editor_manages_the_settings_that_they_have_a_right_to() {
+    let server = Server::new(Some("server"));
+    let rights = ["tags:change", "mappings:read", "organizations:change"];
+    let id = server.add_with_rights("Advanced", "editor", &["first"], &rights);
+    server.add("Editor", "editor", &["first"]);
+    server.add("Admin", "admin", &[]);
+    let advanced = server.sign_in("Advanced").await;
+    let editor = server.sign_in("Editor").await;
+    let admin = server.sign_in_secured("Admin").await;
+    let state = server.get(&advanced, "/api/state").await.body;
+    assert_eq!(
+        state["rights"],
+        json!([
+            "tags:change",
+            "mappings:read",
+            "organizations:read",
+            "organizations:change"
+        ])
+    );
+    let state = server.get(&editor, "/api/state").await.body;
+    assert_eq!(state["rights"], json!([]));
+
+    let (ok, no) = (StatusCode::OK, StatusCode::FORBIDDEN);
+    let vat = json!({"vat_number": "ATU1"});
+    for (method, path, body, with, without) in [
+        ("POST", "/api/tags", json!({"name": "House"}), ok, no),
+        (
+            "POST",
+            "/api/tagging-rules/order",
+            json!({"ids": []}),
+            no,
+            no,
+        ),
+        ("GET", "/api/erp-sync", Value::Null, ok, no),
+        (
+            "POST",
+            "/api/erp-sync/check",
+            json!({"revision": "x"}),
+            no,
+            no,
+        ),
+        ("PATCH", "/api/orgs/first", vat.clone(), ok, no),
+        (
+            "PATCH",
+            "/api/orgs/first",
+            json!({"export_pattern": {}}),
+            no,
+            no,
+        ),
+        ("DELETE", "/api/orgs/first", Value::Null, no, no),
+        ("PUT", "/api/settings", json!({"theme": "dark"}), no, no),
+        ("GET", "/api/people", Value::Null, no, no),
+        ("GET", "/api/backup", Value::Null, no, no),
+        ("GET", "/api/erp-connection", Value::Null, no, no),
+        (
+            "POST",
+            "/api/integrations",
+            json!({"kind": "email"}),
+            no,
+            no,
+        ),
+    ] {
+        let first = Some("first");
+        let answer = server.send(&advanced, method, path, first, body.clone());
+        assert_eq!(answer.await.status, with, "{method} {path}");
+        let answer = server.send(&editor, method, path, first, body);
+        assert_eq!(answer.await.status, without, "{method} {path}");
+    }
+
+    // Another organization stays closed, whatever the address says.
+    for org in [None, Some("first")] {
+        let other = server.send(&advanced, "PATCH", "/api/orgs/second", org, vat.clone());
+        assert_eq!(other.await.status, StatusCode::BAD_REQUEST);
+    }
+    let orgs = server.app.store.read(|s| s.organizations.clone());
+    assert_eq!((&*orgs[0].vat_number, &*orgs[1].vat_number), ("ATU1", ""));
+    let seen = server.get(&advanced, "/api/orgs").await.body;
+    assert_eq!(seen.as_array().unwrap().len(), 1);
+    assert_eq!(seen[0]["vat_number"], "ATU1");
+    assert!(seen[0].get("payment_ocr").is_none());
+    assert!(seen[0].get("export_pattern").is_none());
+    let seen = server.get(&editor, "/api/orgs").await.body;
+    assert!(seen[0].get("vat_number").is_none());
+
+    // Whoever adds an organization sees it. Others do not.
+    let new = json!({"name": "New"});
+    let new = server.send(&advanced, "POST", "/api/orgs", None, new).await;
+    assert_eq!(new.status, ok);
+    let count = async |cookie| {
+        let orgs = server.get(cookie, "/api/orgs").await.body;
+        orgs.as_array().unwrap().len()
+    };
+    assert_eq!(count(&advanced).await, 2);
+    assert_eq!(count(&editor).await, 1);
+
+    // Another role ends the rights, and they do not come back with the earlier role.
+    let path = format!("/api/people/{id}");
+    for role in ["reader", "editor"] {
+        let given = if role == "reader" {
+            json!(rights)
+        } else {
+            json!([])
+        };
+        let input =
+            json!({"name": "Advanced", "role": role, "organizations": ["first"], "rights": given});
+        let changed = server.send(&admin, "PATCH", &path, None, input).await;
+        assert_eq!(changed.body["rights"], json!([]), "{role}");
+        let tag = json!({"name": "Garden"});
+        let refused = server.send(&advanced, "POST", "/api/tags", None, tag);
+        assert_eq!(refused.await.status, no);
+    }
+    let input = json!({"name": "Advanced", "role": "editor", "organizations": ["first"], "rights": ["people:change"]});
+    let changed = server.send(&admin, "PATCH", &path, None, input).await;
+    assert_eq!(changed.status, StatusCode::BAD_REQUEST);
 }
