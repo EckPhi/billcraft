@@ -239,7 +239,8 @@ BillCraft can keep the details of linked vendors the same on both sides. An admi
 | Details | Rule |
 | --- | --- |
 | Name, address, VAT ID, tax ID, contact email, website | Go both ways |
-| IBAN and BIC, as one detail | Go both ways, but only after a person on the receiving side confirmed the new account |
+| IBAN and BIC of the main account, as one detail | Go both ways, but only after a person on the receiving side confirmed the new account |
+| All other bank accounts, as one detail | Like the main account, if the ERP plugin reads them |
 | Sender addresses, domains, acceptance, other names | Stay in BillCraft. The sync never changes how invoices are accepted |
 
 **Settings → ERP Vendors** shows every linked vendor and what is different.
@@ -406,16 +407,17 @@ New kinds of requests need no new operation. So an adapter passes `input` and ea
 {"version": {"record": <record ID>, "revision": "7"}, "active": true,
  "values": {"name": "Example Energy", "vat_id": "ATU12345678", "tax_id": "", "email": "office@example.com", "website": "",
   "address": {"street": "Hauptstraße 1", "street2": "", "postal_code": "4020", "city": "Linz", "region": "", "country": "AT"},
-  "iban": "AT611904300234573201", "bic": ""},
+  "iban": "AT611904300234573201", "bic": "", "other_accounts": [{"iban": "DE89370400440532013000", "bic": "COBADEFF"}]},
  "changed_at": "2026-12-31T10:00:00Z", "changed_by": "Ada", "url": "https://erp.example.com/vendor/17"}
 ```
 
 - `read_vendors` takes up to 50 record IDs, and returns `requested` and `vendor` for each. `vendor` is null only if the ERP says that the record does not exist. If the ERP renamed or merged the vendor, return the record that replaced it.
 - `list_vendors` returns the vendors of the company in pages.
 - An empty value means that the ERP has none. Leave a detail out if the ERP has no place for it. Return the primary address and the primary bank account.
+- `other_accounts` holds up to 40 other bank accounts with an IBAN. Leave it out if the adapter only knows the primary one, because an empty list means that the ERP has no others.
 - `revision` must change with every value, so it also covers an address or a bank account that is a separate record.
 - `active` is false if the ERP keeps the vendor, but nobody should use it any more.
-- `update_vendor` gets `expected` and the `values` to change, and returns the vendor as it is afterwards. The other details stay. It never contains `iban` or `bic`, and the ERP should refuse them. An empty country or region means that the ERP keeps its own.
+- `update_vendor` gets `expected` and the `values` to change, and returns the vendor as it is afterwards. The other details stay. It never contains `iban`, `bic` or `other_accounts`, and the ERP should refuse them. An empty country or region means that the ERP keeps its own.
 - The ERP refuses an update with HTTP 409 if `expected` is not the current revision, 403 if the account may not change vendors, and 417 or 422 if a value is not valid. After 403, 417, 422 or a second 409 for the same revision, BillCraft tries the same values again an hour later, or sooner if the ERP changed them. It does the same if the answer still has the old value. The host does not repeat an update by itself. BillCraft reads the vendor again if the answer is lost.
 
 The `data` of `find_vendors`:
@@ -432,7 +434,7 @@ The `data` of `find_vendors`:
 ```
 
 - `waiting` holds linked vendors that are not the same yet. `condition` is `shared`, `missing`, `inactive`, `start`, `decide` or `waiting`.
-- `field` is `name`, `postal_address`, `vat_id`, `tax_id`, `contact_email`, `website` or `bank`, which is the IBAN, a space and the BIC. `step` is `to_erp`, `from_erp` or `conflict`. `name_taken` means that another BillCraft vendor already has the name from the ERP, so people merge or rename one of them in BillCraft first. `by_hand` means that a person in the ERP has to enter the value there. The ERP then saves it itself, and BillCraft sees that both sides are the same. To take BillCraft's value in a conflict, do the same.
+- `field` is `name`, `postal_address`, `vat_id`, `tax_id`, `contact_email`, `website`, `bank`, which is the IBAN, a space and the BIC, or `other_banks`, which has each other account like that, sorted and with `, ` between them. Two values of `other_banks` are the same if they have the same IBANs. This detail is left out while `bank` differs, because it depends on which account is the main one. `step` is `to_erp`, `from_erp` or `conflict`. `name_taken` means that another BillCraft vendor already has the name from the ERP, so people merge or rename one of them in BillCraft first. `by_hand` means that a person in the ERP has to enter the value there. The ERP then saves it itself, and BillCraft sees that both sides are the same. To take BillCraft's value in a conflict, do the same.
 - `address` has the parts of BillCraft's address, as in `values`. A detail or a vendor of the `billcraft` list has it only if the parts are certain.
 - `problem` is null, `missing`, `not_allowed`, `refused` or `failed`.
 - `billcraft` holds BillCraft vendors without a link, and `suggested` the ERP vendors that match one of them. `reason` is `vat_id` or `iban`. `linked` holds the IDs of up to 5,000 linked ERP vendors.

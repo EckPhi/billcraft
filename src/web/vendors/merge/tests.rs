@@ -398,7 +398,10 @@ async fn umlauts_ignore_case_and_an_invoice_on_its_way_finds_the_vendor() {
     let (status, merged) = world.merge(choices, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{merged}");
     let found = world.store.vendor_for(&world.org, "MÜLLER GMBH", None);
-    assert_eq!(found.unwrap().id, "a");
+    let found = found.unwrap();
+    assert_eq!(found.id, "a");
+    let ibans = ["DE89370400440532013000", "AT611904300234573201"];
+    assert!(found.profile.ibans().eq(ibans), "both stay known");
     let mut late = world.store.read(|state| {
         let doc = state.documents[0].clone();
         // Another IBAN counts now, so Auto Accept must not go on by itself.

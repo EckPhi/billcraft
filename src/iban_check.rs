@@ -1,6 +1,6 @@
-//! Whether an invoice shows another IBAN than the one saved for its vendor. A changed IBAN is a common
+//! Whether an invoice shows another IBAN than those saved for its vendor. A changed IBAN is a common
 //! invoice fraud, so such an invoice is never accepted automatically.
-use crate::model::Document;
+use crate::model::{Document, VendorProfile};
 use crate::pdf_text::{Extraction, PdfText};
 
 /// Every valid IBAN in the text and in the e-invoice data, each once, with its page. Data has no page.
@@ -89,21 +89,20 @@ pub fn decisive(text: &Extraction) -> Vec<String> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Comparison {
-    /// Nothing speaks against the saved IBAN, or none is saved.
+    /// Nothing speaks against the saved IBANs, or none is saved.
     Fine,
-    /// The invoice shows IBANs, and none of them is the saved one.
+    /// The invoice shows IBANs, and none of them is saved.
     Differs,
     /// The text is not read yet.
     Unknown,
 }
 
-pub fn compare(saved: &str, found: Option<&[String]>) -> Comparison {
+pub fn compare(vendor: &VendorProfile, found: Option<&[String]>) -> Comparison {
+    let saved = |iban: &String| vendor.ibans().any(|saved| saved == iban);
     match found {
-        _ if saved.is_empty() => Comparison::Fine,
+        _ if vendor.ibans().next().is_none() => Comparison::Fine,
         None => Comparison::Unknown,
-        Some(found) if found.is_empty() || found.iter().any(|iban| iban == saved) => {
-            Comparison::Fine
-        }
+        Some(found) if found.is_empty() || found.iter().any(saved) => Comparison::Fine,
         Some(_) => Comparison::Differs,
     }
 }
@@ -123,6 +122,7 @@ pub fn of_document(store: &crate::store::Store, doc: &Document) -> Option<Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::BankAccount;
 
     #[test]
     fn ibans_are_found_without_the_text_around_them() {
@@ -173,10 +173,27 @@ mod tests {
     #[test]
     fn only_another_iban_differs() {
         let found = ["A".to_owned(), "B".to_owned()];
-        assert_eq!(compare("B", Some(&found)), Comparison::Fine);
-        assert_eq!(compare("C", Some(&found)), Comparison::Differs);
-        assert_eq!(compare("C", Some(&[])), Comparison::Fine);
-        assert_eq!(compare("C", None), Comparison::Unknown);
-        assert_eq!(compare("", None), Comparison::Fine);
+        let vendor = |ibans: &[&str]| {
+            let mut vendor = VendorProfile::default();
+            for iban in ibans {
+                vendor.add_account(BankAccount {
+                    iban: (*iban).into(),
+                    ..Default::default()
+                });
+            }
+            vendor
+        };
+        assert_eq!(compare(&vendor(&["B"]), Some(&found)), Comparison::Fine);
+        assert_eq!(
+            compare(&vendor(&["C", "B"]), Some(&found)),
+            Comparison::Fine
+        );
+        assert_eq!(
+            compare(&vendor(&["C", "D"]), Some(&found)),
+            Comparison::Differs
+        );
+        assert_eq!(compare(&vendor(&["C"]), Some(&[])), Comparison::Fine);
+        assert_eq!(compare(&vendor(&["C"]), None), Comparison::Unknown);
+        assert_eq!(compare(&vendor(&[]), None), Comparison::Fine);
     }
 }

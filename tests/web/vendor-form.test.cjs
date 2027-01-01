@@ -17,7 +17,8 @@ function open(vendor, fail) {
     reload: async (...what) => { reloads.push(what); }, api: async (method, path, body) => { requests.push(JSON.parse(JSON.stringify({ method, path, body }))); if (fail) throw new Error('changed'); },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
-  vm.runInContext(source.slice(source.indexOf('const RHYTHMS ='), source.indexOf('const MERGE_LABELS')), ctx);
+  vm.runInContext(source.slice(source.indexOf('const plainIban ='), source.indexOf('// What the invoice says about the seller'))
+    + source.slice(source.indexOf('const RHYTHMS ='), source.indexOf('const MERGE_LABELS')), ctx);
   ctx.vendorForm({ vendor });
   return { requests, reloads, made, save: () => actions[0].onclick() };
 }
@@ -43,8 +44,20 @@ test('an account always goes as a whole, and a conflict loads the current detail
   const form = open(vendor, true);
   form.made.IBAN.value = 'AT2';
   await assert.rejects(form.save(), /changed/);
-  assert.deepEqual(form.requests[0].body, { iban: 'AT2', bic: 'B1', remove_register_source: false, expected: { iban: 'AT1', bic: 'B1' } });
+  assert.deepEqual(form.requests[0].body, { iban: 'AT2', bic: 'B1', other_accounts: [], remove_register_source: false, expected: { iban: 'AT1', bic: 'B1', other_accounts: [] } });
   assert.deepEqual(form.reloads, [['vendors'], 'shown']);
+});
+
+test('other accounts have one line each, with or without a BIC', async () => {
+  const other_accounts = [{ iban: 'DE89370400440532013000', bic: 'COBADEFF' }];
+  const form = open({ ...vendor, other_accounts });
+  const box = form.made['Other bank accounts'];
+  assert.equal(box.value, 'DE89 3704 0044 0532 0130 00 COBADEFF');
+  box.value += '\n\n at61 1904 3002 3457 3201 \nGB82WEST12345698765432 westgb22xxx';
+  await form.save();
+  assert.deepEqual(form.requests[0].body, { iban: 'AT1', bic: 'B1', other_accounts: [...other_accounts,
+    { iban: 'AT611904300234573201', bic: '' }, { iban: 'GB82WEST12345698765432', bic: 'WESTGB22XXX' }],
+  remove_register_source: false, expected: { iban: 'AT1', bic: 'B1', other_accounts } });
 });
 
 test('a new vendor is sent completely', async () => {

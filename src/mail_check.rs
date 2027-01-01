@@ -962,7 +962,7 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
         let ibans = found.ibans;
         let vendor = vendor.filter(|vendor| vendor.acceptance == Acceptance::AutoAccepted);
         let wanted = check.auto_accept && doc.deleted_at.is_none();
-        let iban = vendor.map(|vendor| compare(&vendor.profile.iban, Some(&ibans)));
+        let iban = vendor.map(|vendor| compare(&vendor.profile, Some(&ibans)));
         check.ibans = Some(ibans);
         let held = held.contains(&doc.id);
         if wanted && iban.is_some_and(|iban| auto_accept(doc, iban, held)) {

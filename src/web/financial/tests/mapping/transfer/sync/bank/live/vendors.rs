@@ -28,6 +28,8 @@ fn values() -> VendorValues {
         website: text(""),
         iban: text(IBAN),
         bic: text(""),
+        // Like an adapter that only knows the primary account.
+        other_accounts: None,
     }
 }
 
@@ -414,6 +416,118 @@ async fn bank_details_wait_for_a_person_on_the_receiving_side() {
         world.decides(&row, "bank", "erp").await,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn other_accounts_wait_for_a_person_on_the_receiving_side() {
+    use crate::financial::contract::VendorAccount;
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    let account = |iban: &str, bic: &str| VendorAccount {
+        iban: iban.into(),
+        bic: bic.into(),
+    };
+    // An adapter that only knows the primary account says nothing about others.
+    let other = json!({"other_accounts": [{"iban": OTHER_IBAN, "bic": "COBADEFF"}]});
+    world.saves(&id, other).await;
+    world.synced(&id, "synced").await;
+    world.edits("V1", |vendor| vendor.values.other_accounts = Some(vec![]));
+    let row = world.synced(&id, "waiting").await;
+    let detail_of = |row: &Value| detail(row, "other_banks").clone();
+    let waits = detail_of(&row);
+    assert_eq!(
+        (&waits["billcraft"], &waits["step"], &waits["by_hand"]),
+        (
+            &json!(format!("{OTHER_IBAN} COBADEFF")),
+            &json!("to_erp"),
+            &json!(true)
+        )
+    );
+    world.settles().await;
+    assert_eq!(world.writes(), 0);
+    world.edits("V1", |vendor| {
+        vendor.values.other_accounts = Some(vec![account(OTHER_IBAN, "")])
+    });
+    world.synced(&id, "synced").await;
+
+    // A new one from the ERP does not count before a person in BillCraft says so.
+    const THIRD: &str = "GB82WEST12345698765432";
+    world.edits("V1", |vendor| {
+        vendor.values.other_accounts = Some(vec![account(THIRD, ""), account(OTHER_IBAN, "")])
+    });
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(detail_of(&row)["erp"], format!("{OTHER_IBAN}, {THIRD}"));
+    assert_eq!(world.own(&id).profile.ibans().count(), 2);
+    // The payment code only asks about the main account.
+    world.invoice("waits", &[]);
+    world.confirm_account("waits");
+    assert!(world.code("waits").await["image"].is_string());
+    assert_eq!(
+        world.decides(&row, "other_banks", "erp").await,
+        StatusCode::OK
+    );
+    world.synced(&id, "synced").await;
+    let own = world.own(&id).profile;
+    assert!(own.ibans().eq([IBAN, OTHER_IBAN, THIRD]));
+    assert_eq!(world.writes(), 0);
+
+    // An account that the ERP no longer has gets no code.
+    world.edits("V1", |vendor| {
+        vendor.values.other_accounts = Some(vec![account(THIRD, "")])
+    });
+    world.synced(&id, "decide").await;
+    let waits = |iban| {
+        let fixture = &world.fixture;
+        crate::financial::vendors::bank_waits(&fixture.store, &fixture.org, &id, iban).ok()
+    };
+    assert_eq!((waits(OTHER_IBAN), waits(IBAN)), (Some(true), Some(false)));
+
+    // That is still so while the ERP has not confirmed a new main account.
+    let fourth = "FR1420041010050500013M02606";
+    world.saves(&id, json!({"iban": fourth})).await;
+    let row = world.synced(&id, "waiting").await;
+    assert_eq!(detail(&row, "bank")["step"], "to_erp");
+    assert_eq!(
+        (waits(OTHER_IBAN), waits(fourth)),
+        (Some(true), Some(false))
+    );
+}
+
+#[tokio::test]
+async fn the_main_account_is_decided_before_the_others() {
+    use crate::financial::contract::VendorAccount;
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    // Somebody adds a new default account in the ERP, and the previous one stays there.
+    world.edits("V1", |vendor| {
+        vendor.values.iban = text(OTHER_IBAN);
+        vendor.values.other_accounts = Some(vec![VendorAccount {
+            iban: IBAN.into(),
+            bic: String::new(),
+        }]);
+    });
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(row["details"].as_array().unwrap().len(), 1, "{row}");
+    assert_eq!(world.decides(&row, "bank", "erp").await, StatusCode::OK);
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(
+        world.decides(&row, "other_banks", "erp").await,
+        StatusCode::OK
+    );
+    world.synced(&id, "synced").await;
+    let own = world.own(&id).profile;
+    assert!(own.ibans().eq([OTHER_IBAN, IBAN]), "{own:?}");
+
+    // The ERP has no account any more. The one that is left here still has to go there.
+    world.edits("V1", |vendor| {
+        vendor.values.iban = text("");
+        vendor.values.other_accounts = Some(vec![]);
+    });
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(world.decides(&row, "bank", "erp").await, StatusCode::OK);
+    let row = world.synced(&id, "waiting").await;
+    assert_eq!(detail(&row, "bank")["step"], "to_erp");
+    assert!(world.own(&id).profile.ibans().eq([IBAN]));
 }
 
 #[tokio::test]

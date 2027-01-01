@@ -418,7 +418,7 @@ fn take(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
             let before = saved.row.clone();
             for (field, step, own, erp) in steps {
                 wanted |= step == Step::FromErp
-                    && field != Field::Bank
+                    && !field.is_bank()
                     && !(field == Field::Name && name_taken(state, org, &saved.vendor, &erp));
                 if step == Step::Same {
                     // The answer to this change got lost.
@@ -469,7 +469,7 @@ fn take(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
             let mut names = false;
             for (field, step, before, after) in steps {
                 if step != Step::FromErp
-                    || field == Field::Bank
+                    || field.is_bank()
                     || field == Field::Name && other
                     || !field.take(&after, vendor)
                 {
