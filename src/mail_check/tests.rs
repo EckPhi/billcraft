@@ -286,6 +286,49 @@ fn the_file_name_and_the_subject_only_add_to_the_text() {
     );
 }
 
+/// Accountants send these with names that say more than the text.
+#[test]
+fn a_payroll_document_or_an_accounting_report_is_known_by_its_file_name() {
+    let verdict = |text: &str, file: &str| judge(&read(text), file, "").0;
+    let table = "Muster GmbH\nMax Muster   1.980,55\nSumme   1.980,55\n";
+    for file in [
+        "Auszahlungsjournal_2026_12_1234.pdf",
+        "Lohnset_2026_12_1234.pdf",
+        "112026_Auswertungen .pdf",
+        "Lohnabrechnung_12.pdf",
+        "Gehaltszettel-2026-12.pdf",
+        "Lohn- und Gehaltsabrechnung.pdf",
+        "payslip_2026-12.pdf",
+        "BWA_11_2026.pdf",
+        "Saldenliste 2026-11.pdf",
+        "Gewinn- und Verlustrechnung 2026.pdf",
+        "Kurzfristige Erfolgsrechnung.pdf",
+    ] {
+        assert_eq!(verdict(table, file), Verdict::NotInvoice, "{file}");
+        // A printed invoice number leaves the decision to a person.
+        let numbered = format!("Rechnungsnummer: 12\n{table}");
+        assert_eq!(verdict(&numbered, file), Verdict::Uncertain, "{file}");
+        // The text wins over the name.
+        let invoice = format!("Honorarnote\n{numbered}");
+        assert_eq!(verdict(&invoice, file), Verdict::Invoice, "{file}");
+        let unread = Extraction {
+            unread_pages: 1,
+            ..read(table)
+        };
+        assert_eq!(judge(&unread, file, "").0, Verdict::Uncertain, "{file}");
+    }
+    for file in [
+        "Rechnung_Lohnabrechnung_12.pdf",
+        "Honorarnote Saldenliste 2026-11.pdf",
+        "Steuerberaterrechnung BWA.pdf",
+        "Salden.pdf",
+        "Lohner GmbH 12.pdf",
+        "Auswertungsgerät 12.pdf",
+    ] {
+        assert_eq!(verdict(table, file), Verdict::Uncertain, "{file}");
+    }
+}
+
 mod intake {
     use super::*;
     use crate::model::{Integration, Vendor};

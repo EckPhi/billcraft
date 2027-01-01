@@ -55,6 +55,8 @@ enum Other {
     Statement,
     PaymentAdvice,
     ProForma,
+    Payroll,
+    Report,
 }
 
 impl Other {
@@ -68,9 +70,22 @@ impl Other {
             Self::Statement => "an account statement",
             Self::PaymentAdvice => "a notice about a payment",
             Self::ProForma => "a pro forma invoice",
+            Self::Payroll => "a payroll document",
+            Self::Report => "an accounting report",
         }
     }
 }
+
+/// What an accountant sends about wages, as a heading or in a file name.
+const PAYROLL: &str = r"(?:jahres-?)?(?:lohn|gehalts?|verdienst)[\s-]?(?:abrechnung(?:en)?|zettel|konto|konten|journal|liste|nachweis|set)
+    |lohn-?\s*(?:und|&|/)\s*gehalts[\s-]?(?:abrechnung(?:en)?|zettel|liste)
+    |lohnsteuerbescheinigung|auszahlungsjournal
+    |pay[\s-]?(?:slips?|stubs?)|payroll\s+(?:report|journal|register|summary)|salary\s+(?:slip|statement)";
+/// The same about the books. Some of these end like an invoice.
+const REPORT: &str = r"(?:kurzfristige\s+)?erfolgsrechnung|gewinn-?\s*(?:und|u\.?|&)?\s*verlust-?\s?rechnung
+    |einnahmen[\s/-]*(?:und\s+)?ausgaben[\s-]*rechnung|betriebswirtschaftliche\s+auswertung(?:en)?
+    |summen-?\s*(?:und\s+)?saldenliste|kont(?:en|o)bl(?:att|ätter)|buchungsjournal|umsatzsteuer-?\s?voranmeldung
+    |(?:profit\s+(?:and|&)\s+loss|income)\s+statement|balance\s+sheet|trial\s+balance|general\s+ledger";
 
 /// What may follow the word in a heading: a number, a date, and what it is for.
 const TAIL: &str = r"(?:\s*\([^()]{1,30}\))?
@@ -138,10 +153,22 @@ static OTHERS: LazyLock<Vec<(Other, Regex)>> = LazyLock::new(|| {
             Other::ProForma,
             r"pro-?\s?forma(?:[\s-]*(?:rechnung|invoice))?",
         ),
+        (Other::Payroll, PAYROLL),
+        (Other::Report, REPORT),
     ]
     .into_iter()
     .map(|(kind, words)| (kind, heading_pattern(words)))
     .collect()
+});
+
+static PAYROLL_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?ix)\b(?:{PAYROLL})\b")).expect("payroll file name"));
+/// Some words say enough in a file name, but not in a text.
+static REPORT_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?ix)\b(?:{REPORT}|bwa|auswertung(?:en)?|saldenlisten?)\b"
+    ))
+    .expect("accounting file name")
 });
 
 static NUMBER_LABEL: LazyLock<Regex> = LazyLock::new(|| {
@@ -253,7 +280,7 @@ fn heading(cell: &str) -> Option<Heading> {
         .iter()
         .find(|(_, pattern)| pattern.is_match(cell))
         .map(|(kind, _)| Heading::Other(*kind));
-    if other == Some(Heading::Other(Other::ProForma)) {
+    if matches!(other, Some(Heading::Other(Other::ProForma | Other::Report))) {
         return other;
     }
     let invoice = INVOICE.captures(cell).is_some_and(|found| {
@@ -445,6 +472,8 @@ fn numbered(line: &str, next: Option<&str>) -> bool {
     })
 }
 
+const INVOICE_WORDS: [&str; 5] = ["rechnung", "invoice", "receipt", "faktura", "honorarnote"];
+
 /// What a file name or a subject says about the document.
 fn named(name: &str) -> Option<Heading> {
     let name = name.to_lowercase();
@@ -455,6 +484,16 @@ fn named(name: &str) -> Option<Heading> {
         .collect();
     let text = format!(" {} ", words.join(" "));
     let has = |list: &[&str]| list.iter().any(|word| text.contains(word));
+    // "Rechnung Lohnabrechnung" is the invoice for it.
+    for (kind, pattern) in [
+        (Other::Payroll, &PAYROLL_NAME),
+        (Other::Report, &REPORT_NAME),
+    ] {
+        let rest = pattern.replace_all(&text, " ");
+        if rest != text && !INVOICE_WORDS.iter().any(|word| rest.contains(word)) {
+            return Some(Heading::Other(kind));
+        }
+    }
     let other = if has(&[
         " agb ",
         "bedingungen ",
@@ -489,10 +528,9 @@ fn named(name: &str) -> Option<Heading> {
     } else {
         None
     };
-    other.map(Heading::Other).or_else(|| {
-        has(&["rechnung", "invoice", "receipt", "faktura", "honorarnote"])
-            .then_some(Heading::Invoice)
-    })
+    other
+        .map(Heading::Other)
+        .or_else(|| has(&INVOICE_WORDS).then_some(Heading::Invoice))
 }
 
 /// Judge one PDF. A missed invoice is worse than an extra document, so doubt means "uncertain".
@@ -669,7 +707,9 @@ fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, St
         // Reminders and statements name the invoices they are about.
         let expected = match kind {
             kind if about_payment(kind) => true,
-            Other::OrderConfirmation | Other::Quote => facts.number.is_none(),
+            Other::OrderConfirmation | Other::Quote | Other::Payroll | Other::Report => {
+                facts.number.is_none()
+            }
             Other::Terms | Other::DeliveryNote => printed.is_none(),
             _ => false,
         };
@@ -696,6 +736,15 @@ fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, St
                 None => format!("{is}."),
             })
         };
+    }
+    // Their sums look like the total of an invoice.
+    if let Some(Heading::Other(kind @ (Other::Payroll | Other::Report))) = file {
+        if !unread && facts.number.is_none() {
+            return (
+                Verdict::NotInvoice,
+                format!("The file name suggests {}.", kind.name()),
+            );
+        }
     }
     let payment = facts.others.iter().any(|(_, kind, _)| about_payment(kind));
     if unread

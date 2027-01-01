@@ -1,0 +1,7 @@
+Musterkanzlei Steuerberatung GmbH
+Klient 1234   Musterfirma GmbH
+Auszahlungsjournal Dezember 2026
+Dienstnehmer   IBAN   Betrag
+Max Muster   AT61 1904 3002 3457 3201   1.980,55
+Erika Beispiel   AT61 1904 3002 3457 3201   2.210,10
+Summe   4.190,65

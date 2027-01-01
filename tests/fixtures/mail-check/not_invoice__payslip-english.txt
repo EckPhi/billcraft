@@ -1,0 +1,6 @@
+Example Ltd
+Payslip December 2026
+Employee 17
+Gross pay   3,000.00
+Tax   500.00
+Total   2,500.00

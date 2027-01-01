@@ -1,0 +1,6 @@
+Musterfirma GmbH
+Kurzfristige Erfolgsrechnung November 2026
+Konto   Bezeichnung   Betrag
+4000   Erlöse   12.400,00
+7000   Mieten   1.200,00
+Summe   11.200,00
