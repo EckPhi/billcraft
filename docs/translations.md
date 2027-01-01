@@ -23,7 +23,7 @@ Then add the key to each file in `web/languages/`. `node --test tests/web/*.test
 
 ## Messages from the server
 
-The server writes its messages in English, for the web interface as well as for the API and the command line. `web/languages/messages.<code>.js` has their translations. The key is the English text in `src/`, with `{0}`, `{1}` and so on for the values of `format!`. In the translation, `{+0}` stands for a value that is a message itself, such as the cause of a failure. Names and other values stay as they are.
+The server writes its messages in English, for the web interface as well as for the API and the command line. `web/languages/messages.<code>.js` has their translations. The key is the English text in `src/`, with `{0}`, `{1}` and so on for the values of `format!`. In the translation, `{+0}` stands for a value that is a message itself, such as the cause of a failure, and `{#0}` for a whole number. Names and other values stay as they are.
 
 `serverText(message)` finds the entry by comparing the message with the keys. It also translates a message inside of another one, and several messages in a row. `api()` does this for errors. Use `serverText` wherever the page shows another message from the server, such as a reason or a problem, and compare only the message itself, not the result.
 

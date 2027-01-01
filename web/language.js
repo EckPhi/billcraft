@@ -46,23 +46,24 @@ function trParts(strings, ...values) {
 }
 // Texts with values, as patterns. The one with the most words of its own comes first.
 let messagePatterns;
-// A value at the start ends before the next sentence, so that it takes no other message with it.
-const LEADING_VALUE = "((?:(?!\\. |: |\\n)[^])+?)";
-const patternsOf = (texts) => Object.keys(texts).filter((key) => key.includes("{0}"))
-  .map((key) => ({ key, parts: key.split(/\{(\d+)\}/) }))
-  .map(({ key, parts }) => ({
+/** A value at the start ends before the next sentence, so that it takes no other message with it. */
+const valuePattern = (leads, isMessage, isNumber) => isNumber ? "(\\d+)" : leads ? "((?:(?!\\. |: |; |\\n)[^])+?)" : isMessage ? "([^]+?)" : "((?:(?!; |\\n)[^])+?)";
+const patternsOf = (texts) => Object.keys(texts).filter((key) => key.includes("{0}")).map((key) => {
+  const parts = key.split(/\{(\d+)\}/);
+  const pattern = parts.map((part, i) => i % 2
+    ? valuePattern(i === 1 && !parts[0], texts[key].includes(`{+${part}}`), texts[key].includes(`{#${part}}`))
+    : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("");
+  return {
     key,
     order: parts.filter((_, i) => i % 2),
     size: parts.filter((_, i) => i % 2 === 0).join("").length,
-    pattern: new RegExp(`^${parts.map((part, i) => i % 2 ? (i === 1 && !parts[0] ? LEADING_VALUE : "([^]+?)") : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("")}$`),
-  })).sort((a, b) => b.size - a.size);
-/**
- * A message from the server in the chosen language. What has no translation stays as it is, such as
- * the answer of another server inside of a message. Never compare the result with a text.
- */
-function serverText(message) {
-  const texts = MESSAGES[language];
-  if (!texts || typeof message !== "string" || !message || message.length > 10_000) return message;
+    pattern: new RegExp(`^${pattern}$`),
+  };
+}).sort((a, b) => b.size - a.size);
+/** The server writes dates as 2026-01-31. */
+const localDate = (value) => value.replace(/^\d{4}-\d\d-\d\d(?=$|\. )/, (date) =>
+  new Date(`${date}T00:00`).toLocaleDateString(locale, { year: "numeric", month: "2-digit", day: "2-digit" }));
+function singleMessage(texts, message) {
   if (Object.hasOwn(texts, message)) return texts[message];
   // Some callers leave out the full stop, and others add one.
   const stop = message.endsWith(".");
@@ -74,11 +75,35 @@ function serverText(message) {
     if (!found) continue;
     const values = [];
     order.forEach((at, i) => { values[at] = found[i + 1]; });
-    return texts[key].replace(/\{(\+?)(\d+)\}/g, (_, message, at) => message ? serverText(values[at]) : values[at]);
+    return texts[key].replace(/\{([+#]?)(\d+)\}/g, (_, kind, at) => localDate(kind === "+" ? serverText(values[at]) : values[at]));
   }
-  // Several messages in one, such as a failure and its cause.
-  const separator = ["\n", ". ", "; ", ": "].find((found) => message.indexOf(found) > 0);
-  return separator ? message.split(separator).map(serverText).join(separator) : message;
+  return undefined;
+}
+// The most parts that one message has, when it is inside of a longer one.
+const MESSAGE_PARTS = 6;
+/**
+ * A message from the server in the chosen language. What has no translation stays as it is, such as
+ * the answer of another server inside of a message. Never compare the result with a text.
+ */
+function serverText(message) {
+  const texts = MESSAGES[language];
+  if (!texts || typeof message !== "string" || !message || message.length > 10_000) return message;
+  const whole = singleMessage(texts, message);
+  if (whole !== undefined) return whole;
+  // Several messages in one, such as a name, a failure and its cause. Separators have odd places.
+  const parts = message.split(/(\n|\. |; |: )/);
+  let result = "";
+  for (let at = 0; at < parts.length;) {
+    let found, end = Math.min(parts.length, at + 2 * MESSAGE_PARTS - 1);
+    for (; end > at; end -= 2) {
+      found = (at || end < parts.length) && parts[at] ? singleMessage(texts, parts.slice(at, end).join("")) : undefined;
+      if (found !== undefined) break;
+    }
+    if (found === undefined) end = at + 1;
+    result += (found ?? parts[at]) + (parts[end] ?? "");
+    at = end + 1;
+  }
+  return result;
 }
 /** A label inside of a sentence. English writes it small, and German keeps its nouns large. */
 const midSentence = (label) => language === "en" ? label.toLowerCase() : label;
