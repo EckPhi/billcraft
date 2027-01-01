@@ -109,10 +109,13 @@ function startGuide(stops) {
     document.documentElement.classList.remove("guide-open");
     if (!goBack) return layer.remove();
     if (location.hash !== cameFrom) location.hash = cameFrom || "#/invoices";
-    (focused?.isConnected ? focused : $(".guide-button"))?.focus({ preventScroll: true });
     // A second click on "Done" must not reach the page below.
     layer.classList.add("guide-over");
-    setTimeout(() => layer.remove(), 400);
+    setTimeout(() => {
+      layer.remove();
+      // The page has changed meanwhile, which dropped the focus.
+      if (document.activeElement === document.body) (focused?.isConnected ? focused : $(".guide-button"))?.focus({ preventScroll: true });
+    }, 400);
   };
   const go = (to) => {
     if (to >= stops.length) return end();
