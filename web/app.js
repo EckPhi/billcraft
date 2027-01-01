@@ -6790,7 +6790,7 @@ function keyDialog(key, saved) {
 /** Downloads the new key, which BillCraft cannot show again, and explains how to use it. */
 async function createKey(input) {
   const response = await fetch(instancePath("/api/account/keys"), { method: "POST", headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: JSON.stringify(input) });
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || tr`Request failed (${response.status})`);
+  if (!response.ok) throw new Error(serverText((await response.json().catch(() => null))?.error) || tr`Request failed (${response.status})`);
   const url = URL.createObjectURL(await response.blob()), file = "~/Downloads/billcraft-token.txt";
   h("a", { href: url, download: "billcraft-token.txt" }).click();
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
