@@ -6683,8 +6683,10 @@ const KEY_PERMISSIONS = [
   { label: tr("Payment data"), hint: tr("Amounts and payments for reports"), role: "reader", levels: [[tr("Read"), ["finance"]]] },
   { label: tr("Notices from the ERP"), hint: tr("For the BillCraft page in ERPNext and Odoo"), role: "admin", levels: [[tr("Allowed"), ["notify"]]] },
   { label: tr("Tags"), hint: tr("Change: create, rename and delete. Keys that read invoices see tags anyway"), role: "admin", settings: true, levels: [[tr("Change"), ["tags:change"]]] },
-  { label: tr("Tagging rules"), role: "admin", settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:read", "rules:change"]]] },
+  { label: tr("Tagging rules"), role: "admin", settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:change"]]] },
 ];
+
+const ALL_ORGANIZATIONS = "*";
 
 /** The highest level of a permission that these scopes reach, or 0. */
 function keyLevel(permission, scopes) {
@@ -6696,7 +6698,7 @@ function keyPills(scopes) {
   return h("div", { class: "row", style: "flex-wrap:wrap;gap:5px;margin-top:7px" }, found.filter(([, level]) => level).map(([label, level]) => h("span", { class: "pill" }, `${label}: ${level}`)));
 }
 
-const keyOrganization = (key) => key.all_organizations ? tr("All organizations") : S.orgs.find((org) => org.id === key.org_id)?.name || tr("Deleted organization");
+const keyOrganization = (key) => key.all_organizations ? tr("All organizations") : S.orgs.find((org) => org.id === key.org_id)?.name || tr("Organization without access");
 const keyUsed = (key) => key.last_used_at ? tr`Last used ${fmtTime(key.last_used_at)}` : tr("Never used");
 
 /** A key in a list, with its permissions and some buttons. */
@@ -6747,7 +6749,9 @@ function ownKeys() {
 
 function keyDialog(key, saved) {
   const name = inp(key?.label, { maxlength: 100, "aria-label": tr("Name"), placeholder: tr("For example: Claude on my laptop") });
-  const organization = sel(key?.all_organizations ? "" : key?.org_id || currentOrg, [...S.orgs.map((org) => [org.id, org.name]), ["", tr("All my organizations, including new ones")]], { "aria-label": tr("Organization") });
+  // An organization that is gone stays empty, so that saving never widens the key by itself.
+  const chosen = key?.all_organizations ? ALL_ORGANIZATIONS : key?.org_id || currentOrg, known = chosen === ALL_ORGANIZATIONS || S.orgs.some((org) => org.id === chosen);
+  const organization = sel(known ? chosen : "", [...known ? [] : [["", tr("Choose an organization")]], ...S.orgs.map((org) => [org.id, org.name]), [ALL_ORGANIZATIONS, tr("All my organizations, including new ones")]], { "aria-label": tr("Organization") });
   const choices = KEY_PERMISSIONS.filter((permission) => can(permission.role)).map((permission) => {
     const levels = permission.levels.filter(([, , role]) => !role || can(role));
     return { ...permission, levels, select: sel(String(Math.min(keyLevel(permission, key?.scopes || []), levels.length)), [["0", tr("No access")], ...levels.map(([label], index) => [String(index + 1), label])], { "aria-label": permission.label }) };
@@ -6767,9 +6771,10 @@ function keyDialog(key, saved) {
       h("p", { class: "muted small" }, tr("Only in the web interface: passwords and keys, bank details, people, and approving what a plugin may do.")))),
   ], [{ label: key ? tr("Save") : tr("Create and download"), class: "primary", onclick: async () => {
     if (!name.value.trim()) throw new Error(tr("Enter a name"));
+    if (!organization.value) throw new Error(tr("Choose an organization"));
     const scopes = [...new Set(choices.flatMap(({ levels, select }) => levels[Number(select.value) - 1]?.[1] || []))];
     if (!scopes.length) throw new Error(tr("Choose at least one permission"));
-    const input = { label: name.value.trim(), org_id: organization.value || null, scopes };
+    const input = { label: name.value.trim(), org_id: organization.value === ALL_ORGANIZATIONS ? null : organization.value, scopes };
     if (key) await adminRequest("PUT", `/api/account/keys/${encodeURIComponent(key.id)}`, input);
     else await createKey(input);
     await saved();
@@ -6786,7 +6791,14 @@ async function createKey(input) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
   const server = new URL(instancePath("/"), location.href).href;
   const orgs = S.orgs.filter((org) => !input.org_id || org.id === input.org_id);
-  const profile = (org) => org.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "billcraft";
+  const names = new Set();
+  const profile = (org) => {
+    const name = org.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "billcraft";
+    let unique = name;
+    for (let number = 2; names.has(unique); number++) unique = `${name}-${number}`;
+    names.add(unique);
+    return unique;
+  };
   const commands = [`chmod 600 ${file}`, ...orgs.map((org) => `billcraft profile add ${profile(org)} --url ${server} --org ${org.id} --credential-file ${file}`)];
   modal(tr("Key created"), [h("p", {}, tr("The key was downloaded as billcraft-token.txt. BillCraft cannot show it again, so keep the file in a safe place.")),
     h("p", {}, tr("For the command line tool, enter this on the computer with the file. Adjust the folder if you moved it.")),

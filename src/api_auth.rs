@@ -84,7 +84,9 @@ impl Credential {
 #[serde(deny_unknown_fields)]
 pub struct KeyInput {
     pub label: String,
-    /// None for all organizations that the owner sees.
+    /// None for all organizations that the owner sees. It has to be named, because leaving it out
+    /// must not widen a key.
+    #[serde(deserialize_with = "Option::deserialize")]
     pub org_id: Option<String>,
     pub scopes: Vec<String>,
 }

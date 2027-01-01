@@ -74,6 +74,10 @@ async fn a_key_never_gets_more_than_its_owner() {
         let sent = server.send(&editor, "POST", "/api/account/keys", None, input);
         assert_eq!(sent.await.status, StatusCode::BAD_REQUEST, "{scopes:?}");
     }
+    // Leaving out the organization must not mean all of them.
+    let input = json!({"label": "Robot", "scopes": ["read"]});
+    let sent = server.send(&editor, "POST", "/api/account/keys", None, input);
+    assert_eq!(sent.await.status, StatusCode::UNPROCESSABLE_ENTITY);
     let (key, secret) = create(&server, &editor, Value::Null, &["read", "edit"]).await;
     let accept = json!({"ids": ["doc-first"], "status": "accepted"});
     let status = "/api/documents/status";
@@ -156,7 +160,7 @@ async fn the_switch_of_the_server_covers_settings_only() {
     let (_, other) = create(&server, &admin, json!("second"), &["tags:change"]).await;
     let path = format!("/api/tags/{tag}");
     let (status, _) = call(&server, &other, "DELETE", &path, "", Value::Null).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = call(&server, &secret, "DELETE", &path, "", Value::Null).await;
     assert_eq!(status, OK);
 }

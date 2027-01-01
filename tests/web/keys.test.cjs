@@ -44,11 +44,21 @@ test('the dialog shows the permissions of a key and saves them again', async () 
   assert.deepEqual(requests[0], { method: 'PUT', path: '/api/account/keys/key', body: { label: 'Robot', org_id: 'org', scopes } });
 });
 
+test('a key of an organization that is gone never widens by itself', async () => {
+  const { selects, requests, save } = dialog('admin', { ...key(['rules:change']), org_id: 'gone' });
+  assert.equal(selects.Organization.value, '');
+  assert.equal(selects['Tagging rules'].value, '2');
+  await assert.rejects(save, /Choose an organization/);
+  selects.Organization.value = 'org';
+  await save();
+  assert.deepEqual(requests[0].body, { label: 'Robot', org_id: 'org', scopes: ['rules:change'] });
+});
+
 test('sending to the ERP includes reading, and a key needs a permission', async () => {
   const { selects, requests, save } = dialog('editor', key([]));
   await assert.rejects(save, /at least one permission/);
   selects['ERP transfers'].value = '1';
-  selects.Organization.value = '';
+  selects.Organization.value = '*';
   await save();
   assert.deepEqual(requests[0].body, { label: 'Robot', org_id: null, scopes: ['read', 'erp'] });
 });
