@@ -62,7 +62,7 @@ const patternsOf = (texts) => Object.keys(texts).filter((key) => key.includes("{
  */
 function serverText(message) {
   const texts = MESSAGES[language];
-  if (!texts || typeof message !== "string" || !message) return message;
+  if (!texts || typeof message !== "string" || !message || message.length > 10_000) return message;
   if (Object.hasOwn(texts, message)) return texts[message];
   // Some callers leave out the full stop, and others add one.
   const stop = message.endsWith(".");
@@ -73,12 +73,12 @@ function serverText(message) {
     const found = message.match(pattern);
     if (!found) continue;
     const values = [];
-    order.forEach((at, i) => { values[at] = serverText(found[i + 1]); });
-    return fillText(texts[key], values);
+    order.forEach((at, i) => { values[at] = found[i + 1]; });
+    return texts[key].replace(/\{(\+?)(\d+)\}/g, (_, message, at) => message ? serverText(values[at]) : values[at]);
   }
   // Several messages in one, such as a failure and its cause.
-  const parts = message.match(/^([^]+?)(\n|\. |: |; )([^]+)$/);
-  return parts ? serverText(parts[1]) + parts[2] + serverText(parts[3]) : message;
+  const separator = ["\n", ". ", "; ", ": "].find((found) => message.indexOf(found) > 0);
+  return separator ? message.split(separator).map(serverText).join(separator) : message;
 }
 /** A label inside of a sentence. English writes it small, and German keeps its nouns large. */
 const midSentence = (label) => language === "en" ? label.toLowerCase() : label;

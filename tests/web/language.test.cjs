@@ -45,13 +45,13 @@ for (const [code, messages] of Object.entries(load().MESSAGES)) {
       .replace(/\\\r?\n\s*/g, '').replace(/\\"/g, '"');
     for (const [key, text] of Object.entries(messages)) {
       assert.ok(text.trim(), key);
-      assert.equal(placeholders(text), placeholders(key), key);
-      // The code can put a message together from parts, and a part can be a value there.
-      const parts = key.split(/\{\d+\}/).filter((part) => part.trim().length > 3);
-      const whole = parts.every((part) => source.includes(part));
-      const value = () => key.match(/^(Enter a|The) (.+) (name|\{0\} is not installed)$/);
-      const expected = () => key.match(/^The \{0\} invoice expected|^It is headed \{0\}, so it looks like/);
-      assert.ok(whole || value() || expected(), `no message in src/ for "${key}"`);
+      assert.equal(placeholders(text.replaceAll('{+', '{')), placeholders(key), key);
+      // The code puts some messages together, with these words as values.
+      const words = /\{\d+\}|(?<=The |A |a |same |Enter a )(?:heading|file name|payee|IBAN|reference|remittance text|amount to pay|payment|refund|tag|group|collector|data provider|ERP plugin|exporter|text recognition plugin)\b|(?<=expected around \{1\} did not arrive\. The last one)|(?<=so it looks like \{1\})/;
+      for (const part of key.split(words)) {
+        const own = part.replace(/^The (?= invoice)/, '').trim();
+        assert.ok(own.length < 4 || source.includes(own), `no message in src/ for "${key}"`);
+      }
     }
   });
 }
@@ -66,8 +66,11 @@ test('messages from the server, with their values filled in', () => {
   assert.equal(serverText('Archive: Collecting invoices failed. The mail server did not answer in time'),
     'Archive: Das Abholen der Rechnungen ist fehlgeschlagen. Der Mailserver hat nicht rechtzeitig geantwortet');
   assert.equal(serverText('The exporter paper.less is not installed. Used by A, B'), 'Der Exporter paper.less ist nicht installiert. Verwendet von A, B');
-  assert.equal(serverText('The monthly invoice expected around 2026-12-01 did not arrive. The last one is R-1 from 2026-11-01'),
-    'Die monatliche Rechnung, die um den 2026-12-01 erwartet wurde, ist nicht angekommen. Die letzte ist R-1 vom 2026-11-01');
+  assert.equal(serverText('The monthly invoice expected around 2026-12-01 did not arrive. The last one is from 2026-11-01. Collecting from Hetzner failed'),
+    'Die monatliche Rechnung, die um den 2026-12-01 erwartet wurde, ist nicht angekommen. Die letzte ist vom 2026-11-01. Das Abholen von Hetzner ist fehlgeschlagen');
+  // Names stay, also if they are the same as a message.
+  assert.equal(serverText('Left out because of the tag Unpaid'), 'Wegen des Schlagworts Unpaid ausgelassen');
+  assert.equal(serverText('Choices loaded (Account: 3 choices; Team: 1 choice)'), 'Auswahl geladen (Account: 3 Möglichkeiten; Team: 1 Möglichkeit)');
   // With or without the full stop.
   assert.equal(serverText('The ERP connection changed.'), 'Die ERP-Verbindung hat sich geändert.');
   assert.equal(serverText('The invoice is already paid'), 'Die Rechnung ist schon bezahlt');

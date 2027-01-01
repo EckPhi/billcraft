@@ -753,7 +753,7 @@ function destinationNav() {
   const entry = (d) => {
     const installed = exporters.has(d.exporter_id);
     const [state, color] = !installed ? [tr("Exporter not installed"), "var(--amber)"]
-      : d.exporter_error ? [d.exporter_error, "var(--amber)"]
+      : d.exporter_error ? [serverText(d.exporter_error), "var(--amber)"]
       : d.failed_exports ? [trn(d.failed_exports, "{0} failed export", "{0} failed exports", d.failed_exports), "var(--red)"]
         : d.enabled ? [tr("On"), "var(--green)"] : [tr("Off"), "var(--muted-fg)"];
     const name = d.name || exporters.get(d.exporter_id)?.name || d.exporter_id;
@@ -885,7 +885,7 @@ function addIntegrationMenu(anchor) {
     }
     list.replaceChildren(
       ...rows,
-      ...plugins.map((p) => h("div", { class: "mi", onclick: () => { close(); newPluginIntegration(p); } }, avatar(p.name, undefined, p.homepage), h("div", {}, p.name, h("div", { class: "muted small" }, p.file_path)))),
+      ...plugins.map((p) => h("div", { class: "mi", onclick: () => { close(); newPluginIntegration(p); } }, avatar(p.name, undefined, p.homepage), h("div", {}, p.name, h("div", { class: "muted small" }, serverText(p.file_path))))),
       h("hr"),
       h("div", { class: "mi muted", onclick: () => { close(); S.ui.pluginTab = "official"; location.hash = "#/settings/plugins/collector"; } }, icon("box"), tr("Find more plugins")),
     );
@@ -2327,7 +2327,7 @@ function docPane(d, extra, review, sourceLabel) {
     picks.changed();
   };
   // The notice about the vendor says more about another IBAN than the note in the list.
-  const mailNote = d.status !== "pending" ? null : notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : d.email?.check?.remembered;
+  const mailNote = d.status !== "pending" ? null : notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : serverText(d.email?.check?.remembered);
   // The view behind the window has the actions and what happened after the invoice was accepted.
   const more = extra?.window ? null : h("button", { type: "button", class: "btn", "aria-haspopup": "true", onclick: () => {
     const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
@@ -3891,11 +3891,11 @@ function mailCheckNote(d) {
   const check = d.email?.check;
   // Only the Inbox is checked.
   if (check?.verdict === "waiting") return d.status === "pending" ? h("span", { class: "small muted" }, tr("Checking if it is an invoice…")) : null;
-  if (check?.verdict === "uncertain") return h("span", { class: "small" }, trParts`Not sure if it is an invoice. ${serverText(check.reason)}`, check.remembered ? ` ${check.remembered}` : null);
+  if (check?.verdict === "uncertain") return h("span", { class: "small" }, trParts`Not sure if it is an invoice. ${serverText(check.reason)}`, check.remembered ? ` ${serverText(check.remembered)}` : null);
   if (notAnInvoice(d)) return h("span", { class: "small" }, serverText(check.reason));
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);
   const iban = otherIban(vendor, check?.ibans) ? vendorIbans(vendor).length > 1 ? tr`Shows another IBAN than those saved for ${vendor.name}.` : tr`Shows another IBAN than the one saved for ${vendor.name}.` : null;
-  return iban || check?.remembered ? h("span", { class: "small" }, [check?.remembered, iban].filter(Boolean).join(" ")) : null;
+  return iban || check?.remembered ? h("span", { class: "small" }, [serverText(check?.remembered), iban].filter(Boolean).join(" ")) : null;
 }
 
 function readMailsAgain(integration) {
@@ -6546,7 +6546,7 @@ function ocrSetup(id, plugin) {
       meta: [tr("Text recognition"), plugin?.included ? tr("Included with BillCraft") : tr`Version ${displayVersion(info.version)}`], state: ocrState(settings, id),
       action: active ? button(tr("Turn off"), turnOff) : null, status,
     },
-    info.local ? setupSection("programs", settings.local_problem ? h("p", { class: "notice" }, `${settings.local_problem}.`)
+    info.local ? setupSection("programs", settings.local_problem ? h("p", { class: "notice" }, `${serverText(settings.local_problem)}.`)
       : h("p", {}, tr("Poppler and Tesseract are installed.")), fields)
       : setupSection("connection",
       active && settings.problem ? h("p", { class: "notice" }, tr`${serverText(settings.problem)}. Until you save valid settings, BillCraft sends nothing.`)
@@ -7553,10 +7553,10 @@ function pluginsSettings(type = "", focus = "") {
       const state = h("div", { class: "row" });
       drawState(p, state);
       stateControls.set(p, state);
-      return h("div", { class: "rowi plugin-row", title: p.file_path }, avatar(p.name, "avatar", p.homepage),
+      return h("div", { class: "rowi plugin-row", title: serverText(p.file_path) }, avatar(p.name, "avatar", p.homepage),
         h("div", { class: "t" }, h("b", {}, p.name),
           h("div", { class: "d" }, [pluginKindLabel(p.kind), p.included ? tr("Included with BillCraft") : displayVersion(p.version), p.is_modified ? tr("Locally edited") : "", p.definition?.adapter ? tr("Legacy provider") : ""].filter(Boolean).join(" · ")),
-          p.conflict ? h("div", { class: "plugin-incompatible" }, p.conflict) : null),
+          p.conflict ? h("div", { class: "plugin-incompatible" }, serverText(p.conflict)) : null),
         h("div", { class: "row plugin-actions" }, state, p.included ? null : pluginMenu(p)));
     });
     if ((!type || type === "collector") && matches(tr("Email"), "IMAP inbox")) {
@@ -7590,7 +7590,7 @@ function pluginsSettings(type = "", focus = "") {
       if (!matches(offered?.name || "", needed.id, ...needed.used_by.map((use) => use.name))) return null;
       const waiting = catalogs.some(([, catalog]) => !catalog || catalog.loading);
       const failed = catalogs.some(([, catalog]) => catalog?.error);
-      const problem = offered ? offered.incompatibility : waiting ? "" : failed ? tr("Not every plugin source could be read, so BillCraft does not know where to get this plugin. Refresh the catalog.") : tr("Your plugin sources do not have this plugin. Add its source or its URL.");
+      const problem = offered ? serverText(offered.incompatibility) : waiting ? "" : failed ? tr("Not every plugin source could be read, so BillCraft does not know where to get this plugin. Refresh the catalog.") : tr("Your plugin sources do not have this plugin. Add its source or its URL.");
       return h("div", { class: "rowi plugin-row" }, avatar(offered?.name || needed.id, "avatar"),
         h("div", { class: "t" }, h("b", {}, offered?.name || needed.id),
           h("div", { class: "d" }, [PLUGIN_NAMES[needed.kind], needed.used_by.length ? tr`Used by ${needed.used_by.map((use) => use.name || tr("a destination without a name")).join(", ")}` : tr("Set up for this organization")].join(" · ")),
@@ -7637,7 +7637,7 @@ function pluginsSettings(type = "", focus = "") {
       available.append(plugins.length ? h("div", { class: "plugin-grid" }, plugins.map((p) => h("div", { class: "rowi plugin-card" }, avatar(p.name || p.file, "avatar"),
         h("div", { class: "t" }, h("b", {}, p.name || p.file),
           h("div", { class: "d" }, [pluginKindLabel(p.kind), p.version ? displayVersion(p.version) : ""].filter(Boolean).join(" · ")),
-          p.incompatibility ? h("div", { class: "plugin-incompatible" }, p.incompatibility) : null,
+          p.incompatibility ? h("div", { class: "plugin-incompatible" }, serverText(p.incompatibility)) : null,
           h("details", { class: "d" }, h("summary", {}, tr("Details")), h("div", {}, p.location), isExporter(p) ? exporterAccess(p.host_capability, []) : supplierDestinations(p.host_capability))),
         p.incompatibility ? h("span", { class: "pill" }, tr("Incompatible")) : installButton(source, p)))) : h("p", { class: "muted" }, tr("No matching plugins available")));
     }
@@ -8989,7 +8989,7 @@ function exportSettings() {
         return h("div", { class: "rowi", style: "background:var(--muted)" }, h("span", { style: "width:18px" }),
           h("div", { class: "t" }, h("div", {}, d.name || title, d.booking ? h("span", { class: "pill", style: "margin-left:6px" }, tr("by booking month")) : d.manual_only ? h("span", { class: "pill", style: "margin-left:6px" }, tr("only when asked")) : null),
             h("div", { class: "d" }, d.booking ? d.booking.schedule && !d.booking.schedule.paused ? tr("Automatic monthly packages") : tr("Monthly packages") : tr`${sent} exported`, failedIds.length ? h("span", { style: "color:var(--red)" }, tr` · ${failedIds.length} failed`) : null, d.fields?.directoryPath ? ` · ${d.fields.directoryPath}` : d.fields?.url ? ` · ${d.fields.url}` : d.fields?.recipientEmail ? ` · ${d.fields.recipientEmail}` : ""),
-            d.exporter_error ? h("div", { class: "plugin-incompatible" }, d.exporter_error) : null),
+            d.exporter_error ? h("div", { class: "plugin-incompatible" }, serverText(d.exporter_error)) : null),
           h("label", { class: "row small" }, tog, tr("On")),
           definition ? h("button", { class: "btn sm", onclick: async () => { try { const r = await api("POST", `/api/destinations/${d.id}/test`); toast(serverText(r.message)); } catch (e) { fail(e); } } }, tr("Test")) : null,
           definition && d.booking && d.enabled ? h("button", { class: "btn sm", onclick: () => bookingDialog(d) }, tr("Export month")) : null,
@@ -9121,7 +9121,7 @@ function bookingReport(report, note, deliver) {
     note ? h("p", { class: "notice", role: "alert" }, note) : null,
     previous ? h("p", { class: "small muted" }, previous.complete ? tr`Revision ${previous.revision} from ${fmtTime(previous.created_at)}.` : tr`Revision ${previous.revision} from ${fmtTime(previous.created_at)} was not finished.`, " ",
       correction ? tr("Something changed since. A correction adds new files with a new manifest. The earlier files stay.") : report.change === "none" ? tr("Nothing changed since.") : "") : null,
-    report.incomplete.length ? h("div", { class: "notice" }, h("b", {}, tr("This month is incomplete.")), " ", tr("If you export it now, the manifest and the report say so."), h("ul", {}, report.incomplete.map((text) => h("li", {}, text)))) : null,
+    report.incomplete.length ? h("div", { class: "notice" }, h("b", {}, tr("This month is incomplete.")), " ", tr("If you export it now, the manifest and the report say so."), h("ul", {}, report.incomplete.map((text) => h("li", {}, serverText(text))))) : null,
     h("p", {}, trn(report.items.length, "{0} invoice selected", "{0} invoices selected", report.items.length), report.totals.map((t) => h("span", { class: "pill", style: "margin-left:6px" }, `${t.tag}: ${t.amount} ${t.currency}`))),
     report.items.length ? h("div", { class: "rows", style: "padding:0;overflow:auto" }, h("table", {},
       h("thead", {}, h("tr", {}, h("th", {}, tr("Booked")), h("th", {}, tr("Invoice")), h("th", { style: "text-align:right" }, tr("Paid this month")), h("th", { style: "text-align:right" }, tr("Invoice total")), h("th", {}, tr("File")))),
