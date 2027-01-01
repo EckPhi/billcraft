@@ -7,7 +7,7 @@ function load(languages = ['en-US'], saved = null) {
   const document = { documentElement: {} };
   const context = vm.createContext({ document, navigator: { languages }, localStorage: { getItem: () => saved } });
   for (const file of ['web/language.js', 'web/languages/de.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
-  return { ...vm.runInContext('({ tr, trn, trParts, midSentence, listText, locale, language, LANGUAGES, TRANSLATIONS })', context), document };
+  return { ...vm.runInContext('({ tr, trn, trParts, midSentence, listText, locale, language, LANGUAGES, chosenLanguage, TRANSLATIONS })', context), document };
 }
 
 /** All texts that web/app.js shows through the translation functions, as the keys of a translation. */
@@ -69,6 +69,6 @@ function texts(source) {
   return found;
 }
 
-const { tr, trn, trParts, midSentence, listText, locale, language, LANGUAGES } = load();
-module.exports = { tr, trn, trParts, midSentence, listText, locale, language, LANGUAGES };
+const { tr, trn, trParts, midSentence, listText, locale, language, LANGUAGES, chosenLanguage } = load();
+module.exports = { tr, trn, trParts, midSentence, listText, locale, language, LANGUAGES, chosenLanguage };
 Object.defineProperties(module.exports, { load: { value: load }, texts: { value: texts } });

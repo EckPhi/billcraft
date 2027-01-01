@@ -1791,6 +1791,7 @@ TRANSLATIONS.de = {
   "Skip documents before this date": "Dokumente vor diesem Datum überspringen",
   "Documents older than this date will not be downloaded": "Dokumente vor diesem Datum werden nicht heruntergeladen",
   "Appearance": "Darstellung",
+  "You changed invoices, but did not save them. Save or discard the changes first.": "Sie haben Rechnungen geändert, aber nicht gespeichert. Speichern oder verwerfen Sie die Änderungen zuerst.",
   "Messages from the server and texts of plugins are still in English.": "Meldungen des Servers und Texte von Plugins sind noch auf Englisch.",
   "Theme": "Design",
   "Choose your preferred color theme": "Wählen Sie ein Farbdesign",

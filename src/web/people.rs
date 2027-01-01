@@ -129,7 +129,7 @@ pub(super) async fn choose_language(
         let store = &web.app.store;
         store
             .choose_language(&person.id, &choice.language)
-            .map_err(bad)?;
+            .map_err(refused)?;
     }
     ok()
 }

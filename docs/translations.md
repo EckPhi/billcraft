@@ -2,7 +2,7 @@
 
 The web interface is written in English. The English text in `web/app.js` is the key of its translation in `web/languages/<code>.js`. A text without a translation appears in English.
 
-People choose their language under **Your account**, **Settings** or on the sign-in page. BillCraft saves it with their sign-in, so that it applies on their other devices too. Without a sign-in, the browser remembers it. Until someone chooses a language, BillCraft is English.
+People choose their language under **Your account**, **Settings** or on the sign-in page. BillCraft saves it with their sign-in, so that it applies on their other devices too. Without a sign-in, the browser remembers it. Until someone chooses a language, BillCraft is English, or in the language that was last used in the browser.
 
 German covers the web interface. Messages from the server and texts of plugins are still English.
 

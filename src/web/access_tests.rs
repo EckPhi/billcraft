@@ -520,3 +520,14 @@ fn names_and_passwords_are_checked() {
     assert!(save(json!({"name": "Ben", "role": "reader"})).is_err());
     assert_eq!(server.app.store.people().unwrap().len(), 1);
 }
+
+#[test]
+fn people_of_an_earlier_version_have_no_language_yet() {
+    let server = Server::new(None);
+    let id = server.add("Person", "reader", &["first"]);
+    let store = &server.app.store;
+    let older = "ALTER TABLE people DROP COLUMN language;";
+    store.db.lock().unwrap().execute_batch(older).unwrap();
+    crate::database::open(&store.dir, crate::secrets::Keys::None).unwrap();
+    assert_eq!(store.person(&id).unwrap().unwrap().language, "");
+}

@@ -162,32 +162,50 @@ test('the login page follows what changed since the page was opened', async () =
   assert.equal(app.inputs.length, 3);
 });
 
-test('the language of a person applies on another device, and a new choice is saved for them', async () => {
-  const app = harness(), stored = [], sent = [];
+test('the language of a person and of the browser come together', async () => {
+  const app = harness(), kept = new Map(), marks = new Map(), sent = [];
+  const storage = (map) => ({ getItem: (key) => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: (key) => map.delete(key) });
   let reloads = 0;
   Object.assign(app.context, {
-    localStorage: { getItem: () => null, setItem: (...entry) => stored.push(entry), removeItem() {} },
+    localStorage: storage(kept), sessionStorage: storage(marks), applyHash() {}, render() {},
     fetch: async () => ({ json: async () => ({ required: true, signedIn: true }) }),
-    applyHash() {}, render() {},
+    api: async (...request) => { sent.push(JSON.parse(JSON.stringify(request))); },
   });
   app.context.location.reload = () => { reloads++; };
-  const open = (language) => {
-    app.context.reload = async () => vm.runInContext(`S.state = { person: { language: ${JSON.stringify(language)} } }`, app.context);
-    return app.context.start();
+  const errors = [];
+  app.context.toast = (message) => errors.push(message);
+  const open = async (saved, browser) => {
+    Object.assign(app.context, { language: browser || 'en', chosenLanguage: browser });
+    app.context.reload = async () => vm.runInContext(`S.state = { person: { language: ${JSON.stringify(saved)} } }`, app.context);
+    [reloads, sent.length] = [0, 0];
+    kept.clear();
+    await app.context.start();
+    return [reloads, kept.get('billcraft-language'), sent[0]?.[2].language];
   };
-  await open('');
-  await open('xx');
-  await open('en');
-  assert.deepEqual([reloads, stored.length], [0, 0]);
-  await open('de');
-  assert.deepEqual([reloads, stored], [1, [['billcraft-language', 'de']]]);
+  assert.deepEqual(await open('', undefined), [0, undefined, undefined]);
+  assert.deepEqual(await open('xx', undefined), [0, undefined, undefined]);
+  assert.deepEqual(await open('en', 'en'), [0, undefined, undefined]);
+  assert.deepEqual(await open('de', 'en'), [1, 'de', undefined], 'chosen on another device');
+  assert.deepEqual(await open('', 'de'), [0, undefined, 'de'], 'saved for the other devices');
+  marks.set('billcraft-language-chosen', 'yes');
+  assert.deepEqual(await open('en', 'de'), [0, undefined, 'de'], 'chosen on the sign-in page');
+  assert.equal(marks.size, 0);
 
-  let changed;
-  app.context.sel = (value, _options, attrs) => { changed = attrs.onchange; return { value }; };
-  app.context.api = async (...request) => { sent.push(JSON.parse(JSON.stringify(request))); };
-  const choice = app.context.languageChoice();
-  choice.value = 'de';
-  await changed();
-  assert.deepEqual(sent, [['PUT', '/api/account/language', { language: 'de' }]]);
-  assert.equal(reloads, 2);
+  const choose = async () => {
+    [reloads, sent.length] = [0, 0];
+    let changed;
+    app.context.sel = (value, _options, attrs) => { changed = attrs.onchange; return { value }; };
+    const choice = app.context.languageChoice();
+    choice.value = 'en';
+    await changed();
+    return [reloads, sent.length, marks.size];
+  };
+  assert.deepEqual(await choose(), [1, 1, 0]);
+  // The session ended, and the earlier state is still there.
+  vm.runInContext('loginVisible = "login"', app.context);
+  assert.deepEqual(await choose(), [1, 0, 1]);
+
+  vm.runInContext('S.docs = [{}]; unsavedInvoice = () => true', app.context);
+  assert.equal((await choose())[0], 0, 'unsaved changes stay');
+  assert.deepEqual(errors.length, 1, errors.join());
 });

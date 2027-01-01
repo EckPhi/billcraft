@@ -6722,21 +6722,41 @@ function noAccessPage() {
   return h("main", { class: "main" }, pageHead(tr("Settings")), h("div", { class: "page-body" }, h("div", { class: "card empty" }, h("h3", {}, tr("Only for administrators")), h("div", {}, tr("Ask an administrator if something here needs a change.")))));
 }
 
-/** What the person can change about their own access. */
 /** Chooses the language in this browser. The person's sign-in remembers it for their other devices. */
 function languageChoice(attrs) {
   const choice = sel(language, Object.entries(LANGUAGES), { "aria-label": tr("Language"), ...attrs, onchange: async () => {
     choice.disabled = true;
     try {
-      if (S.state?.person) await api("PUT", "/api/account/language", { language: choice.value });
+      // The page opens again, which drops them.
+      if (S.docs?.some(unsavedInvoice)) throw new Error(tr("You changed invoices, but did not save them. Save or discard the changes first."));
+      // Nobody is signed in on the sign-in page. `keepLanguage` saves it after that.
+      if (loginVisible) sessionStorage.setItem("billcraft-language-chosen", "yes");
+      else if (S.state?.person) await api("PUT", "/api/account/language", { language: choice.value });
       localStorage.setItem("billcraft-language", choice.value);
       location.reload();
     } catch (error) { fail(error); choice.value = language; choice.disabled = false; }
   } });
   return choice;
 }
+/** Brings the languages of the browser and the signed-in person together. True if the page opens again in another one. */
+async function keepLanguage() {
+  const person = S.state.person;
+  if (!person) return false;
+  const chosenNow = sessionStorage.getItem("billcraft-language-chosen");
+  sessionStorage.removeItem("billcraft-language-chosen");
+  if (!chosenNow && person.language && person.language !== language && LANGUAGES[person.language]) {
+    localStorage.setItem("billcraft-language", person.language);
+    location.reload();
+    return true;
+  }
+  if (chosenLanguage && person.language !== language && (chosenNow || !person.language)) {
+    await api("PUT", "/api/account/language", { language }).then(() => { person.language = language; }, () => {});
+  }
+  return false;
+}
 const languageRow = () => rowItem(tr("Language"), tr("Messages from the server and texts of plugins are still in English."), languageChoice());
 
+/** What the person can change about their own access. */
 function accountPage() {
   const person = S.state.person;
   const body = h("div", { class: "page-body" });
@@ -9702,12 +9722,7 @@ async function start() {
     if (auth.needsAdministrator) return showNewAdministrator();
     if (auth.needsSecondStep) return showSecondStep();
     await reload();
-    // The person chose another language on another device.
-    const chosen = S.state.person?.language;
-    if (chosen !== language && LANGUAGES[chosen]) {
-      localStorage.setItem("billcraft-language", chosen);
-      return location.reload();
-    }
+    if (await keepLanguage()) return;
     loginVisible = false;
     if (!await openFromErp()) {
       applyHash();
