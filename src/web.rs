@@ -29,6 +29,7 @@ mod devices;
 mod financial;
 #[cfg(test)]
 mod mcp_tests;
+mod missing_totals;
 mod notifications;
 mod payment;
 #[cfg(test)]
@@ -331,6 +332,10 @@ fn router_with_rescue(
             get(same_invoice::compare).post(same_invoice::answer),
         )
         .route("/api/documents/check-types", post(docs_check_types))
+        .route(
+            "/api/documents/missing-totals",
+            get(missing_totals::list).post(missing_totals::save),
+        )
         .route("/api/documents/{id}/is-invoice", post(doc_is_invoice))
         .route("/api/documents/tags", post(docs_tags_bulk))
         .route("/api/documents/{id}/tags", post(doc_tag_add))

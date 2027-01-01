@@ -1701,24 +1701,7 @@ impl PluginRun {
         if !skip_before.is_empty() && date < skip_before {
             return Ok(None);
         }
-        let (amount, mut currency) = match d.get("total") {
-            Some(Value::Number(n)) => (n.as_f64(), None),
-            Some(v) => parse_amount(&value_to_text(v))
-                .map(|(a, c)| (Some(a), c))
-                .unwrap_or((None, None)),
-            None => (None, None),
-        };
-        if let Some(c) = d
-            .get("currency")
-            .map(value_to_text)
-            .filter(|c| !c.trim().is_empty())
-        {
-            currency = parse_amount(&format!("{c} 1"))
-                .and_then(|x| x.1)
-                .or(Some(c.trim().to_uppercase()));
-        }
-        // Currency falls back to "USD" when none is known.
-        let currency = currency.or_else(|| Some(DEFAULT_CURRENCY.to_string()));
+        let (amount, currency) = total_of(&d);
         let doc_type = d.get("type").map(value_to_text).unwrap_or_default();
         let (doc_type, type_check) = type_of(&doc_type, amount);
         let metadata = d
@@ -1967,6 +1950,30 @@ pub fn type_of(doc_type: &str, total: Option<f64>) -> (String, Option<TypeCheck>
     };
     let check = negative.filter(|_| doc_type == "invoice");
     (doc_type.into(), check.map(crate::type_check::contradiction))
+}
+
+/// What the website says about the total of a document, and its currency.
+fn total_of(document: &Map<String, Value>) -> (Option<f64>, Option<String>) {
+    let (amount, mut currency) = match document.get("total") {
+        Some(Value::Number(n)) => (n.as_f64(), None),
+        Some(v) => parse_amount(&value_to_text(v))
+            .map(|(a, c)| (Some(a), c))
+            .unwrap_or((None, None)),
+        None => (None, None),
+    };
+    if let Some(c) = document
+        .get("currency")
+        .map(value_to_text)
+        .filter(|c| !c.trim().is_empty())
+    {
+        currency = parse_amount(&format!("{c} 1"))
+            .and_then(|x| x.1)
+            .or(Some(c.trim().to_uppercase()));
+    }
+    // An amount falls back to "USD" when its currency is not known. Without an amount, the currency
+    // would only be a guess, and the PDF can show another one.
+    let currency = currency.or_else(|| amount.map(|_| DEFAULT_CURRENCY.to_string()));
+    (amount, currency)
 }
 
 struct DocInfo {

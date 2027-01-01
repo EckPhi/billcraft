@@ -577,3 +577,155 @@ Rechnungsdatum                21.9.2026
     let list = "Rechnungsdatum    20.10.2026\nFällig am         03.11.2026\n";
     check(list, &[("date", "2026-10-20"), ("due", "2026-11-03")]);
 }
+
+#[test]
+fn a_shop_invoice_with_a_total_price_below_its_items() {
+    let text = "\
+                                                                                                 Rechnung
+
+                                                                       Rechnungsdatum
+          Testgasse 1                                                  Lieferdatum             12 November 2026
+          1010 Wien                                                    Rechnungsnummer         ZZ60001TEST1I
+                                                                       Zahlbetrag              42,00 €
+
+Rechnungsdetails
+Beschreibung                                          Menge     Stückpreis        USt. %         Zwischensumme
+                                                                (ohne USt.)                       (inkl. USt.)
+
+Testlampe aus Holz                                      2        17,50 €           20%                 42,00 €
+ASIN: X000TEST01
+Versandkosten                                                     0,00 €                                0,00 €
+
+                                                              Gesamtpreis                              42,00 €
+
+                                                                   USt. %       Zwischensumme           USt.
+                                                                                  (ohne USt.)
+
+                                                                     20%              35,00 €         7,00 €
+
+                                                              USt. Gesamt             35,00 €         7,00 €
+";
+    let expected = [
+        ("invoice_id", "ZZ60001TEST1I"),
+        ("amount", "42"),
+        ("total", "42"),
+        ("balance", "42"),
+        ("currency", "EUR"),
+    ];
+    check(text, &expected);
+    // Without tax.
+    let free = text.replace("20%", " 0%").replace("17,50", "21,00");
+    let free = free.replace("35,00", "42,00").replace("7,00", "0,00");
+    check(&free, &expected);
+}
+
+#[test]
+fn a_shop_refund_with_only_the_amount_to_pay() {
+    let text = "\
+                                                                                      Rechnungskorrektur
+
+                                                     Gutschriftsnummer                ZZ60002TEST2C
+                                                     Originalrechnungsnummer          ZZ60001TEST1I
+                                                     Zahlbetrag                       -42,00 €
+\u{c}
+Rechnungsdetails
+Beschreibung                                          Menge     Stückpreis        USt. %         Zwischensumme
+                                                                (ohne USt.)                       (inkl. USt.)
+
+Testlampe aus Holz                                      1       -35,00 €           20.0%              -42,00 €
+";
+    let amount = |text: &str| {
+        let read = read(text);
+        let value = |name| read.iter().find(|(field, _)| field == name);
+        let value = |name| value(name).map(|(_, value)| value.clone());
+        assert_eq!(value("amount"), value("total"), "{text}");
+        value("amount")
+    };
+    assert_eq!(amount(text).as_deref(), Some("-42"));
+    // Two items.
+    let two =
+        format!("{text}Testschirm    2       -5,00 €           20.0%              -12,00 €\n");
+    assert_eq!(amount(&two), None);
+    let two = two.replace(
+        "Zahlbetrag                       -42,00 €",
+        "Zahlbetrag  -54,00 €",
+    );
+    assert_eq!(amount(&two).as_deref(), Some("-54"));
+    // A part was paid before, or nothing tells what the amount is.
+    assert_eq!(
+        amount("Rechnung\nTestlampe  1  35,00 €  20%  42,00 €\nZahlbetrag  22,00 €"),
+        None
+    );
+    assert_eq!(
+        amount("Rechnung\nAbschlag Mai  22,00 €\nZahlbetrag  22,00 €"),
+        None
+    );
+}
+
+#[test]
+fn a_shop_invoice_with_a_net_and_a_gross_total_price() {
+    check(
+        "\
+Rechnung
+
+Pos Artikel                                      Gesamt MwSt        E-Preis       Gesamt
+                                                 (Netto) (USt)                   (Brutto)
+1   Testregal                                     50,00 20%          50,00        60,00
+
+                                 Gesamtpreis Netto                       € 50,00
+                              MwSt. (USt) 20,00%                         € 10,00
+                                Gesamtpreis Brutto                       € 60,00
+                               Bereits bezahlter Betrag                  € 60,00
+                                     Offener Betrag                       € 0,00
+",
+        &[
+            ("amount", "60"),
+            ("total", "60"),
+            ("subtotal", "50"),
+            ("balance", "0"),
+            ("currency", "EUR"),
+        ],
+    );
+}
+
+#[test]
+fn the_total_price_of_an_item_is_not_the_total_of_the_invoice() {
+    let items = "Rechnung\nTestlampe\nGesamtpreis: 12,00 €\nTestregal\nGesamtpreis: 30,00 €\n";
+    check(items, &[("currency", "EUR")]);
+    let paid = format!("{items}Zahlbetrag: 42,00 €\n");
+    check(&paid, &[("balance", "42"), ("currency", "EUR")]);
+    let total = [("amount", "42"), ("total", "42"), ("currency", "EUR")];
+    check(&format!("{items}Rechnungsbetrag: 42,00 €\n"), &total);
+    check(&format!("{items}\u{c}Rechnungsbetrag: 42,00 €\n"), &total);
+}
+
+#[test]
+fn an_english_shop_invoice() {
+    check(
+        "\
+                                                  Invoice
+
+                         Invoice date              12 November 2026
+Test Customer            Invoice #                 TEST-INV-1
+                         Total payable             €11.90
+
+Order information
+Description                        Qty Unit price      VAT rate Unit price  Item subtotal
+                                       (excl. VAT)              (incl. VAT) (incl. VAT)
+Test cable                         1   €10.00          19%      €11.90       €11.90
+
+                         Invoice total                                       €11.90
+                                    VAT rate     Item subtotal         VAT subtotal
+                                         19%            €10.00                €1.90
+                         Total                          €10.00                €1.90
+",
+        &[
+            ("invoice_id", "TEST-INV-1"),
+            ("date", "2026-11-12"),
+            ("amount", "11.9"),
+            ("total", "11.9"),
+            ("balance", "11.9"),
+            ("currency", "EUR"),
+        ],
+    );
+}

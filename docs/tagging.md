@@ -246,7 +246,7 @@ the reply contains bank data.
 #### Open issues
 
 **Open Issues** in the main menu lists everything that needs a person: unpaid, partly paid and
-overpaid invoices, missing tags and PDFs, regular invoices that did not arrive, failed exports, months that wait for a review, ERP keys that expire soon, ERP records
+overpaid invoices, missing tags, PDFs and totals, regular invoices that did not arrive, failed exports, months that wait for a review, ERP keys that expire soon, ERP records
 that need a decision, bank data that is not recent, and integrations that could not collect. It is
 calculated from the current data each time, so a solved issue disappears by itself.
 

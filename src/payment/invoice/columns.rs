@@ -3,6 +3,7 @@
 use super::layout;
 use crate::invoice_details::{
     balance_label, bare_total_label, label_key, printed_decimal, subtotal_label, total_label,
+    weak_total_label,
 };
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -559,7 +560,11 @@ fn contradictions(lines: &[&str], found: &[Vec<Pair>]) -> BTreeSet<usize> {
             .filter_map(|(line, pair)| Some((line, cents(&pair.amount()?)?)))
             .collect()
     };
-    let (nets, totals) = (sums(subtotal_label), sums(total_label));
+    let nets = sums(subtotal_label);
+    let mut totals = sums(|label| total_label(label) && !weak_total_label(label));
+    if totals.is_empty() {
+        totals = sums(weak_total_label);
+    }
     if nets.is_empty() && totals.is_empty() {
         return BTreeSet::new();
     }
@@ -711,6 +716,46 @@ fn adds_up<'a>(
     }
     // Each tax rate can be rounded.
     sums.iter().any(|sum| (sum.abs() - total).abs() < 0.05)
+}
+
+/// What the lines with a tax rate add up to, with tax.
+#[derive(Default)]
+pub(super) struct GrossSums {
+    items: f64,
+    taxes: f64,
+}
+
+impl GrossSums {
+    pub fn add(&mut self, line: &str) {
+        let Some(rate) = rate(line) else {
+            return;
+        };
+        let plain = RATE.replace_all(line, " % ");
+        let amounts: Vec<_> = AMOUNT
+            .find_iter(&plain)
+            .filter_map(|raw| cents(raw.as_str()))
+            .collect();
+        let [first, .., last] = amounts[..] else {
+            return;
+        };
+        let whole = 1. + rate / 100.;
+        if amounts.len() == 2 && (first * rate / 100. - last).abs() < 0.02 {
+            // A row of the tax table.
+            self.taxes += first + last;
+            return;
+        }
+        // The price of one piece before tax, and the sum of the row with tax.
+        let count = (last / (first * whole)).round();
+        let rounding = 0.01 + 0.006 * count;
+        if (1. ..=50.).contains(&count) && (first * whole * count - last).abs() < rounding {
+            self.items += last;
+        }
+    }
+
+    pub fn contain(&self, amount: &str) -> bool {
+        let same = |sum: f64| cents(amount).is_some_and(|value| (sum - value).abs() < 0.005);
+        cents(amount) != Some(0.) && (same(self.items) || same(self.taxes))
+    }
 }
 
 /// The line, rate and amount of the tax, if the page prints it only once.

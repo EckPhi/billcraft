@@ -43,6 +43,7 @@ mod mail_check;
 mod mcp;
 mod missed_mail;
 mod missing_invoices;
+mod missing_totals;
 mod model;
 mod notifications;
 mod payment;

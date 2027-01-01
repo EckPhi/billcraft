@@ -3233,3 +3233,18 @@ async fn observed_url_tracks_followed_tabs_and_background_opener_navigation() ->
     assert_eq!(f.run.browser.url().await, moved);
     Ok(())
 }
+
+#[test]
+fn a_currency_is_only_assumed_for_a_known_total() {
+    for (document, amount, currency) in [
+        (json!({"total": 12.5}), Some(12.5), Some("USD")),
+        (json!({"total": "12,50 €"}), Some(12.5), Some("EUR")),
+        (json!({"total": ""}), None, None),
+        (json!({"total": null}), None, None),
+        (json!({}), None, None),
+        (json!({"currency": "eur"}), None, Some("EUR")),
+    ] {
+        let found = total_of(document.as_object().unwrap());
+        assert_eq!(found, (amount, currency.map(str::to_owned)), "{document}");
+    }
+}

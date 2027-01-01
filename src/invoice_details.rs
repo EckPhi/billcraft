@@ -301,7 +301,7 @@ label_pattern!(
     TOTAL,
     concat!(
         r"(?:invoice total|grand total|total|total amount|total invoice amount|invoice amount|gesamt",
-        r"|gesamtbetrag|gesamtsumme|rechnungsbetrag|rechnungssumme|rechnungsgesamtbetrag|endbetrag|endsumme)",
+        r"|gesamtbetrag|gesamtsumme|gesamtpreis|rechnungsbetrag|rechnungssumme|rechnungsgesamtbetrag|endbetrag|endsumme)",
         r"(?: (?:brutto|gross|(?:inkl|inklusive|incl|inc|including) TAX))?",
         r"|(?:summe|betrag) (?:brutto|(?:inkl|inklusive) TAX)|bruttobetrag|bruttosumme|gross total|gross amount"
     )
@@ -310,9 +310,9 @@ label_pattern!(
     SUBTOTAL,
     concat!(
         r"subtotal|sub total|zwischensumme|nettobetrag|nettosumme|nettogesamtbetrag|net total|total net",
-        r"|(?:netto gesamt|(?:gesamt|gesamtbetrag|gesamtsumme|summe|zwischensumme|rechnungsbetrag) netto)",
+        r"|(?:netto gesamt|(?:gesamt|gesamtbetrag|gesamtsumme|gesamtpreis|summe|zwischensumme|rechnungsbetrag) netto)",
         r"|(?:total|subtotal|sub total) (?:before|excluding|excl|exc|ex|without) TAX",
-        r"|(?:gesamt|gesamtbetrag|gesamtsumme|summe|betrag|zwischensumme) (?:exkl|exklusive|ohne|vor) TAX"
+        r"|(?:gesamt|gesamtbetrag|gesamtsumme|gesamtpreis|summe|betrag|zwischensumme) (?:exkl|exklusive|ohne|vor) TAX"
     )
 );
 
@@ -324,7 +324,23 @@ pub(crate) fn total_label(label: &str) -> bool {
 pub(crate) fn bare_total_label(label: &str) -> bool {
     matches!(
         label_key(label).as_str(),
-        "total" | "total amount" | "gesamt" | "gesamtbetrag" | "gesamtsumme"
+        "total" | "total amount" | "gesamt" | "gesamtbetrag" | "gesamtsumme" | "gesamtpreis"
+    )
+}
+
+/// A total that can also be the price of a single item, so any other total is clearer.
+pub(crate) fn weak_total_label(label: &str) -> bool {
+    total_label(label) && {
+        let key = label_key(label);
+        key.starts_with("gesamtpreis") && !key.contains("brutto") && !key.contains("inkl")
+    }
+}
+
+/// What is left to pay. It is the total only if nothing was paid before.
+pub(crate) fn payable_label(label: &str) -> bool {
+    matches!(
+        label_key(label).as_str(),
+        "zahlbetrag" | "zu zahlender betrag" | "amount payable" | "total payable"
     )
 }
 
@@ -342,6 +358,7 @@ pub(crate) fn balance_label(label: &str) -> bool {
             | "total amount due"
             | "amount due"
             | "amount payable"
+            | "total payable"
             | "offener betrag"
             | "restbetrag"
             | "zu zahlen"

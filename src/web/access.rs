@@ -198,6 +198,7 @@ const EDITOR: &[(&str, &[&str])] = &[
     (
         "GET",
         &[
+            "/api/documents/missing-totals",
             "/api/erp-mappings",
             "/api/booking-exports",
             "/api/vendors/{}/merge/{}",
@@ -213,6 +214,7 @@ const EDITOR: &[(&str, &[&str])] = &[
             "/api/documents/status",
             "/api/documents/export",
             "/api/documents/check-types",
+            "/api/documents/missing-totals",
             "/api/documents/tags",
             "/api/documents/{}/type",
             "/api/documents/{}/same-invoice",

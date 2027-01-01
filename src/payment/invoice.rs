@@ -423,7 +423,8 @@ fn printed_fields(
         let total = crate::invoice_details::total_label(label);
         if total {
             let amount = pair.amount().and_then(|raw| normalize("amount", &raw));
-            found.extend(amount.map(|amount| ("amount", 1, amount)));
+            let weak = crate::invoice_details::weak_total_label(label);
+            found.extend(amount.map(|amount| ("amount", if weak { 2 } else { 1 }, amount)));
         }
         if total
             || crate::invoice_details::subtotal_label(label)
@@ -618,6 +619,9 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
         };
         // A label for the supplier is clearer.
         suggestions.add("vendor", 2, name, &evidence);
+    }
+    if let Some((value, evidence)) = details::payable(pages) {
+        suggestions.add("amount", 3, value, &evidence);
     }
     let mut suggestions: Suggestions = (suggestions.0.into_iter())
         .filter_map(|(field, (_, found))| Some((field, found?)))

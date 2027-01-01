@@ -1,4 +1,4 @@
-use crate::invoice_details::{bare_total_label, printed_decimal, total_label};
+use crate::invoice_details::{bare_total_label, printed_decimal, total_label, weak_total_label};
 use crate::model::{new_id, DocStatus, Document};
 use crate::pdf_text::Tools;
 use crate::template::{parse_amount, parse_date};
@@ -109,7 +109,12 @@ impl Metadata {
                 self.date = parse_date(value)
                     .filter(|date| chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok());
             }
-            label if total_label(label) && self.exact_amount.is_none() && !amount.contains('%') => {
+            label
+                if total_label(label)
+                    && !weak_total_label(label)
+                    && self.exact_amount.is_none()
+                    && !amount.contains('%') =>
+            {
                 let Some(exact) = printed_decimal(amount) else {
                     return;
                 };
@@ -144,7 +149,7 @@ const TOOL_TIME: Duration = Duration::from_secs(15);
 
 fn text(bytes: Vec<u8>) -> Option<String> {
     let text = String::from_utf8_lossy(&bytes);
-    (!text.trim().is_empty()).then(|| text.into_owned())
+    (!text.trim().is_empty()).then(|| crate::pdf_text::printable(text.into_owned()))
 }
 
 /// Best-effort text recognition for the first page. The original PDF is always retained.

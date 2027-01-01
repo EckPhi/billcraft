@@ -566,6 +566,9 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .payment-table th { font-weight: 600; }
 .payment-table .btn { margin: 5px 5px 0 0; }
 .payment-table .small { font-weight: 400; }
+.payment-table.totals-table :is(th, td):first-child { min-width: 0; width: 48px; }
+/* On a phone, the table scrolls and not the whole dialog. */
+.modal-back:has(.totals-table) { grid-template-columns: minmax(0, 1fr); }
 .payment-conflict { background: color-mix(in srgb, #d39418 12%, transparent); }
 .payment-quote { max-width: 28ch; margin-top: 5px; }
 .payment-qr-payload h4 { margin: 0 0 6px; }
