@@ -153,6 +153,30 @@ billcraft erp vendors add CODE                    # adds a vendor of the ERP to 
   accounts, unless the key has the scope `erp` as well.
 - The vendor commands work with the main ERP, and only after an administrator has turned on the vendor sync.
 
+### Managing integrations
+
+The key needs the scope `integrations:read` to look and `integrations:change` to change something, and the same switch of
+the server as for [tags](#managing-tags-and-tagging-rules).
+
+```sh
+billcraft integrations list                       # with the result of the last run
+billcraft integrations plugins                    # installed plugins and their settings
+billcraft integrations add "My Supplier" --username me@example.com --config region=Linz
+billcraft integrations add email --name Mail --server imap.example.com --username me@example.com
+billcraft integrations set Mail --mailboxes INBOX,Bills --since 2026-01-01
+billcraft integrations show Mail
+billcraft integrations disable Mail               # does not run with all others any more
+billcraft integrations remove Mail --yes
+```
+
+- **Passwords stay with people.** A person enters them in the web interface, and commands only show that there is one.
+- **While a password is saved,** a program cannot change the mail server or a setting with free text, because it can decide
+  where the password is sent. Choices, numbers and switches stay possible.
+- Check the settings before you enter a password in an integration that a program added or changed.
+- `add test` adds [Test invoices](setup.md#test-invoices), with settings such as `--config count=3`.
+- Loading choices from a website, testing a sign-in and the live browser stay in the web interface. To run an
+  integration, use `billcraft collect --only ID`, which needs the scope `collect`.
+
 ### Managing organizations
 
 The key needs the scope `organizations:read` to look and `organizations:change` to change something, and the same switch
@@ -260,6 +284,8 @@ organization, or in all that you see, including new ones. You can change its per
 | Tagging rules: Change | `rules:change` | Create, change, order and delete tagging rules, and apply them to existing invoices |
 | ERP mappings and sync: Read | `mappings:read` | Read the mappings, open decisions and the vendor sync, without bank details of vendors |
 | ERP mappings and sync: Change | `mappings:change` | Map vendors and tags, send existing invoices, and decide about differences with ERP vendors, except for bank details |
+| Integrations: Read | `integrations:read` | Read the settings of integrations without passwords, with the result of the last run, and the installed plugins with their settings |
+| Integrations: Change | `integrations:change` | Add, change and remove [integrations](#managing-integrations), but not their passwords |
 | Organizations: Read | `organizations:read` | Read the settings of organizations, such as the time zone |
 | Organizations: Change | `organizations:change` | Change these settings, and add organizations if the key works in all of them |
 | Backups: Create | `backups:create` | Start a [backup](#creating-a-backup) on the server and see whether it worked. It cannot be read or restored |
@@ -332,6 +358,9 @@ the server and organization the request actually went to, plus:
 | `erp vendors`, `start`, `use` | `vendors: [{vendor, name, record, condition, code, details: [{field, billcraft, erp, step}], …}]`, `unlinked`: how many have no link, `changed`: how many could not be started |
 | `erp vendors unlinked`, `add` | `billcraft`, `erp` (with `code`), `more`; `added` and `record` |
 | `erp refresh`, `server show` | `linked`: how many invoices; `settings` |
+| `integrations list`, `show` | `integrations`; `integration`, and `settings` of its plugin: `[{setting, type, title, required, options, …}]` |
+| `integrations add`, `set`, `enable`, `disable`, `remove` | `integration` as saved; `removed`: the ID |
+| `integrations plugins` | `plugins: [{id, name, homepage, settings}]` |
 | `organizations list`, `add`, `set` | `organizations`; `organization` as saved |
 | `backups create` | `finished` (`false` if it still runs after 90 seconds) and `backup`: `null` or `{name, at, size}` |
 | `backups show` | `backups`: `running`, `last`, `next`, `failed` (`null` or `{at, attempts}`) and `settings` |

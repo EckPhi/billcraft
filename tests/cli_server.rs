@@ -540,3 +540,63 @@ async fn organizations_and_backups_are_managed_without_the_web_page() {
     drop(folder);
     cli.fails(&["backups", "create"], 8, "server");
 }
+
+#[tokio::test]
+async fn integrations_are_managed_without_the_web_page() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let scopes = ["read", "integrations:change"];
+    let (org, token) = provision(&server, &scopes).await;
+    let cli = Cli::new(&token);
+    cli.add_profile("test", &server.url, &org);
+    cli.json(&["profile", "default", "test"], 0);
+    let (cookie, _) = admin(&server).await;
+    let send = async |method: reqwest::Method, path: &str, body: Value| {
+        let request = reqwest::Client::new()
+            .request(method, format!("{}{path}", server.url))
+            .header("cookie", &cookie)
+            .header("X-Org", &org)
+            .header("X-BillCraft-Admin", "1")
+            .json(&body);
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let body = response.text().await.unwrap();
+        assert!(status.is_success(), "{path}: {body}");
+    };
+    let settings = json!({"programs_manage_settings": true});
+    send(reqwest::Method::PUT, "/api/settings", settings).await;
+
+    let email = ["integrations", "add", "email", "--name", "Mail"];
+    cli.fails(&email, 2, "usage");
+    let server_options = ["--server", "imap.example.com", "--username", "me"];
+    let added = cli.json(&[&email[..], &server_options].concat(), 0);
+    let id = added["integration"]["id"].as_str().unwrap();
+    assert_eq!(added["integration"]["email"]["imap_port"], 993);
+    let mailboxes = ["--mailboxes", "INBOX,Bills", "--since", "2026-01-01"];
+    let set = ["integrations", "set", "mail"];
+    let saved = cli.json(&[&set[..], &mailboxes].concat(), 0);
+    let mail = &saved["integration"]["email"];
+    assert_eq!(mail["mailboxes"], json!(["INBOX", "Bills"]));
+    assert_eq!(mail["imap_server"], "imap.example.com");
+    let password = json!({"email": {"imap_server": "imap.example.com", "imap_port": 993, "username": "me", "password": "hunter2"}});
+    let path = format!("/api/integrations/{id}");
+    send(reqwest::Method::PATCH, &path, password).await;
+    let other = cli.json(&[&set[..], &["--server", "evil.example"]].concat(), 4);
+    let message = other["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Only a person"), "{message}");
+    cli.json(&["integrations", "disable", id], 0);
+    let shown = cli.json(&["integrations", "show", "Mail"], 0);
+    assert_eq!(shown["integration"]["in_run_all"], false);
+    assert!(!shown.to_string().contains("hunter2"));
+
+    let test = ["integrations", "add", "test", "--config"];
+    cli.fails(&[&test[..], &["coutn=3"]].concat(), 2, "rejected");
+    let options = ["count=3", "--config", "content=series"];
+    let added = cli.json(&[&test[..], &options].concat(), 0);
+    assert_eq!(added["integration"]["config"]["count"], 3);
+    cli.json(&["integrations", "plugins"], 0);
+    cli.fails(&["integrations", "add", "nothing"], 5, "not_found");
+    cli.fails(&["integrations", "remove", "Mail"], 2, "usage");
+    cli.json(&["integrations", "remove", "Mail", "--yes"], 0);
+    let left = cli.json(&["integrations", "list"], 0);
+    assert_eq!(left["integrations"].as_array().unwrap().len(), 1);
+}

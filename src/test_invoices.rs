@@ -80,6 +80,21 @@ impl Files {
     }
 }
 
+/// The names of `Settings`, for programs, which have no form.
+pub const SETTINGS: &[&str] = &[
+    "language",
+    "files",
+    "arrival",
+    "content",
+    "count",
+    "credit_notes",
+    "months",
+    "missing",
+    "twice",
+    "expensive",
+    "allow_export",
+];
+
 /// The configuration of the integration.
 #[derive(Debug, Deserialize)]
 #[serde(default)]

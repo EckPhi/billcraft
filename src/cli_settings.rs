@@ -1,6 +1,7 @@
 //! Remote commands that manage settings. The key needs a scope with a colon, such as `rules:change`,
 //! and the server has to let programs manage settings.
 mod erp;
+mod integrations;
 mod server;
 
 use crate::{
@@ -25,9 +26,15 @@ pub const VALUES: &[&str] = &[
     "--overdue-after",
     "--price-notice",
     "--price-notice-holds",
+    "--username",
+    "--server",
+    "--port",
+    "--tls",
+    "--mailboxes",
+    "--recipients",
 ];
 /// Options that can be given several times. `Args` joins their values with line breaks.
-pub const REPEATED: &[&str] = &["--subject", "--pdf-text"];
+pub const REPEATED: &[&str] = &["--subject", "--pdf-text", "--config"];
 pub const FLAGS: &[&str] = &["--yes", "--disabled", "--without-undated"];
 
 const HELP: &str = "Settings (the credential needs scopes such as tags:change or rules:change, and the server has to allow it:
@@ -54,6 +61,9 @@ Settings, Server, Programs may read and change settings; add --json for programs
 ERP (scopes mappings:read and mappings:change):
 {ERP}
 
+Integrations (scopes integrations:read and integrations:change):
+{INTEGRATIONS}
+
 Organizations, server and backups (scopes organizations:read, organizations:change, server:read and backups:create):
 {SERVER}
 
@@ -62,11 +72,13 @@ A value that starts with a dash is written as --option=-VALUE, and a name after 
 pub fn help() -> String {
     HELP.replace("{ERP}", erp::HELP)
         .replace("{SERVER}", server::HELP)
+        .replace("{INTEGRATIONS}", integrations::HELP)
 }
 
 #[derive(Debug)]
 pub enum Settings {
     Erp(erp::Erp),
+    Integrations(integrations::Command),
     Server(server::Command),
     AddTag { name: String, group: Option<String> },
     RenameTag { tag: String, name: String },
@@ -237,6 +249,10 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Settings>> {
             Some((scope, token)) => Settings::Apply(scope, token),
             None => bail!("Use the code from rules preview"),
         },
+        ["integrations", rest @ ..] => match integrations::parse(args, rest)? {
+            Some(command) => Settings::Integrations(command),
+            None => return Ok(None),
+        },
         ["erp", rest @ ..] if !rest.is_empty() => match erp::parse(args, rest)? {
             Some(command) => Settings::Erp(command),
             None => return Ok(None),
@@ -251,6 +267,7 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Settings>> {
 pub async fn run(client: &ApiClient, settings: Settings) -> Result<Output> {
     match settings {
         Settings::Erp(command) => erp::run(client, command).await,
+        Settings::Integrations(command) => integrations::run(client, command).await,
         Settings::Server(command) => server::run(client, command).await,
         Settings::AddTag { name, group } => {
             let group_id = match group {

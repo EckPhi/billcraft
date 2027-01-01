@@ -6708,6 +6708,7 @@ const KEY_PERMISSIONS = [
   { label: tr("Tags"), hint: tr("Change: create, rename and delete. Keys that read invoices see tags anyway"), settings: true, levels: [[tr("Change"), ["tags:change"], "tags:change"]] },
   { label: tr("Tagging rules"), settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:change"], "rules:change"]] },
   { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), settings: true, levels: [[tr("Read"), ["mappings:read"], "mappings:read"], [tr("Change"), ["mappings:change"], "mappings:change"]] },
+  { label: tr("Integrations"), hint: tr("Without their passwords"), settings: true, levels: [[tr("Read"), ["integrations:read"], "integrations:read"], [tr("Change"), ["integrations:change"], "integrations:change"]] },
   { label: tr("Organizations"), hint: tr("Change: also add one"), settings: true, levels: [[tr("Read"), ["organizations:read"], "organizations:read"], [tr("Change"), ["organizations:change"], "organizations:change"]] },
   { label: tr("Server settings"), hint: tr("Without passwords"), settings: true, levels: [[tr("Read"), ["server:read"], "admin"]] },
   { label: tr("Backups"), hint: tr("In the backup folder of the server"), settings: true, levels: [[tr("Create"), ["backups:create"], "admin"]] },
