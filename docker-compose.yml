@@ -7,9 +7,11 @@ services:
     ports:
       - "8080:8080"
     environment:
-      # Password for the web interface. Change it! An empty value lets everyone in,
+      # Creates the first administrator. Change it! An empty value lets everyone in,
       # unless people have their own access (Settings, People).
       BC_PASSWORD: "${BC_PASSWORD-change-me}"
+      # Only if no administrator can sign in any more, see docs/setup.md.
+      # BC_PASSWORD_RESCUE: "1"
       BC_UPLOAD_TOKEN: "${BC_UPLOAD_TOKEN:-}"
       BC_OCR_LANGUAGES: "${BC_OCR_LANGUAGES:-eng}"
       TZ: "UTC"

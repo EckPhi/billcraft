@@ -78,6 +78,8 @@ pub struct Web {
     sign_in_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
     add_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
     password: Option<String>,
+    /// The server password creates another administrator although an administrator has a second step.
+    password_rescue: bool,
     upload_token: Option<String>,
     /// When each credential sent its notifications of the last minute.
     notified: Mutex<HashMap<String, VecDeque<Instant>>>,
@@ -236,18 +238,30 @@ pub fn password_from_env() -> Option<String> {
 }
 
 pub fn router(app: Arc<App>) -> Router {
-    router_with_credentials(
+    router_with_rescue(
         app,
         password_from_env(),
+        std::env::var("BC_PASSWORD_RESCUE")
+            .is_ok_and(|value| ["1", "true"].contains(&value.trim())),
         std::env::var("BC_UPLOAD_TOKEN")
             .ok()
             .filter(|token| !token.trim().is_empty()),
     )
 }
 
+#[cfg(test)]
 fn router_with_credentials(
     app: Arc<App>,
     password: Option<String>,
+    upload_token: Option<String>,
+) -> Router {
+    router_with_rescue(app, password, false, upload_token)
+}
+
+fn router_with_rescue(
+    app: Arc<App>,
+    password: Option<String>,
+    password_rescue: bool,
     upload_token: Option<String>,
 ) -> Router {
     let web = Arc::new(Web {
@@ -258,6 +272,7 @@ fn router_with_credentials(
         sign_in_ceremonies: Default::default(),
         add_ceremonies: Default::default(),
         password,
+        password_rescue,
         upload_token,
         notified: Default::default(),
     });
@@ -272,6 +287,7 @@ fn router_with_credentials(
             "/api/people/{id}",
             patch(people::edit).delete(people::remove),
         )
+        .route("/api/administrator", post(people::create_administrator))
         .route("/api/people/{id}/devices", delete(devices::reset))
         .route("/api/account/password", put(people::change_password))
         .route("/api/account/devices", get(devices::list))
@@ -307,7 +323,7 @@ fn router_with_credentials(
             post(docs_export_validation),
         )
         .route("/api/documents/zip", get(docs_zip).post(docs_zip_post))
-        .route("/api/documents/{id}", patch(doc_patch))
+        .route("/api/documents/{id}", get(doc_get).patch(doc_patch))
         .route("/api/documents/{id}/vendor", patch(vendors::assign))
         .route("/api/documents/{id}/type", post(doc_type))
         .route(
@@ -434,6 +450,8 @@ fn router_with_credentials(
             "/api/erp-mappings",
             get(financial::mappings).put(financial::save_mapping),
         )
+        .route("/api/erp-connections", get(financial::connections))
+        .route("/api/erp-states", get(financial::states))
         .route("/api/erp-mappings/exclusion", put(financial::exclude_tag))
         .route("/api/erp-mappings/search", post(financial::search_records))
         .route("/api/erp-mappings/check", post(financial::check_mappings))
@@ -688,11 +706,36 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         (&Method::POST, ["", "api", "run"]) => &["collect"],
         (&Method::POST, ["", "api", "run", "stop"]) => &["collect"],
         (&Method::POST, ["", "api", "integrations", _, "run"]) => &["collect"],
+        // Like the read scope, but for one document.
+        (&Method::GET, ["", "api", "documents", _]) => &["read"],
+        // Daily work on invoices. Settings, accounts of vendors and deleting for good stay with
+        // people; some handlers refuse more, see `people_only`.
+        (&Method::PATCH, ["", "api", "documents" | "vendors", _])
+        | (&Method::POST, ["", "api", "documents", "status" | "tags"])
+        | (&Method::POST, ["", "api", "documents", _, "type"])
+        | (&Method::GET | &Method::POST, ["", "api", "documents", _, "same-invoice"])
+        | (&Method::GET | &Method::POST, ["", "api", "vendors"])
+        | (&Method::GET, ["", "api", "attention"])
+        | (&Method::POST, ["", "api", "attention", "decisions"]) => &["edit"],
+        (
+            &Method::GET,
+            ["", "api", "erp-connections" | "erp-states" | "erp-mappings" | "erp-sync"],
+        )
+        | (&Method::POST, ["", "api", "erp-preview" | "erp-transfers"])
+        | (&Method::GET | &Method::POST, ["", "api", "erp-transfers", _]) => &["erp"],
         _ => &[],
     }
 }
 
-/// Whether a person or the server password may change everything. Automation never may.
+/// The answer to automation that asks for something only a person may do.
+fn people_only(what: &str) -> (StatusCode, Json<Value>) {
+    err(
+        StatusCode::FORBIDDEN,
+        format!("Only a person can change {what}, in the web interface"),
+    )
+}
+
+/// Whether the sender may change everything. Automation never may.
 fn is_admin(caller: &Option<Extension<Caller>>) -> bool {
     caller
         .as_ref()
@@ -881,9 +924,11 @@ async fn auth_status(State(web): S, headers: HeaderMap) -> ApiResult {
     Ok(Json(json!({
         "required": web.password.is_some() || people,
         "signedIn": caller.is_some(),
+        "needsAdministrator": matches!(caller, Some(Caller::Setup)),
+        "needsSecondStep": matches!(caller, Some(Caller::Unsecured(_))),
         "role": caller.map(|caller| caller.role()),
         "people": people,
-        "serverPassword": web.password.is_some(),
+        "serverPassword": access::server_password_works(&web).map_err(|_| access::storage_unavailable())?,
         "passkeys": web.app.store.has_passkeys().map_err(|_| access::storage_unavailable())?,
     })))
 }
@@ -904,34 +949,52 @@ const WRONG_PASSWORD_DELAY: std::time::Duration = std::time::Duration::from_mill
 const ACCESS_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
-    let person = if b.name.trim().is_empty() {
+    let (person, second_step) = if b.name.trim().is_empty() {
         match (&web.password, access::protected(&web)) {
-            (Some(p), _) if constant_eq(p.as_bytes(), b.password.as_bytes()) => None,
+            (Some(p), _) if constant_eq(p.as_bytes(), b.password.as_bytes()) => {
+                match access::server_password_works(&web) {
+                    Ok(true) => (None, false),
+                    Ok(false) => {
+                        let message = "The server password no longer works here, because there is an administrator. Use your own name. If nobody can sign in any more, set BC_PASSWORD_RESCUE=1 on the server";
+                        return err(StatusCode::UNAUTHORIZED, message).into_response();
+                    }
+                    Err(error) => {
+                        eprintln!("Could not read who has access: {error:#}");
+                        return access::storage_unavailable().into_response();
+                    }
+                }
+            }
             (None, Ok(false)) => return Json(json!({"ok": true})).into_response(),
             _ => return wrong_password("Wrong password").await,
         }
     } else {
         match person_with_password(&web, b).await {
-            Ok(person) => Some((person.id, person.stamp)),
+            Ok((person, second_step)) => (Some((person.id, person.stamp)), second_step),
             Err(refused) => return refused,
         }
     };
-    signed_in(&web, person)
+    signed_in(&web, person, second_step)
 }
 
-/// Starts a session for a person, or for the server password.
-fn signed_in(web: &Web, person: Option<(String, String)>) -> Response {
+/// Starts a session for a person, or for someone who entered the server password.
+fn signed_in(web: &Web, person: Option<(String, String)>, second_step: bool) -> Response {
     let token = format!("{}{}", new_id(), new_id());
     let since = Instant::now();
     let mut sessions = web.sessions.lock().unwrap();
     sessions.retain(|_, old| old.since.elapsed().as_secs() < access::SESSION_SECONDS);
-    sessions.insert(token.clone(), access::Session { person, since });
+    let session = access::Session {
+        person,
+        second_step,
+        since,
+    };
+    sessions.insert(token.clone(), session);
     let age = access::SESSION_SECONDS;
     let cookie = format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}");
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
 }
 
-async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Response> {
+/// The person, and whether they also entered a code.
+async fn person_with_password(web: &Web, b: LoginBody) -> Result<(Person, bool), Response> {
     let failed = |error: anyhow::Error| {
         eprintln!("Could not check a sign-in: {error:#}");
         access::storage_unavailable().into_response()
@@ -954,7 +1017,13 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Respons
         SignIn::WrongPassword => return Err(wrong_password("Wrong name or password").await),
         SignIn::Accepted(person) => {
             slowdown.passwords.succeeded(&name);
-            return Ok(person);
+            // They have a passkey, but no codes.
+            let store = &web.app.store;
+            if store.is_secured_administrator(&person.id).map_err(failed)? {
+                let message = "Administrators need more than a password. Sign in with your passkey, on the address where you added it. If that is not possible, another administrator chooses Lost device under Settings, People, or you set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server";
+                return Err(err(StatusCode::UNAUTHORIZED, message).into_response());
+            }
+            return Ok((person, false));
         }
         SignIn::NeedsCode(person) => person,
     };
@@ -969,7 +1038,7 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Respons
     match web.app.store.use_code(&person, &code).map_err(failed)? {
         Code::Right => {
             slowdown.codes.succeeded(&person.id);
-            Ok(person)
+            Ok((person, true))
         }
         Code::Wrong => Err(wrong_password("Wrong code. Each code works only once").await),
         Code::Unreadable => {
@@ -983,6 +1052,36 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Respons
 async fn wrong_password(message: &str) -> Response {
     tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
     err(StatusCode::UNAUTHORIZED, message).into_response()
+}
+
+/// Creates an administrator with codes through the server password, and returns their cookie.
+#[cfg(test)]
+async fn administrator(router: &Router, password: &str) -> String {
+    use tower::ServiceExt;
+    let send = async |cookie: &str, path: &str, body: Value| {
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookie)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response
+    };
+    let login = send("", "/api/login", json!({"password": password})).await;
+    let cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let own = "long enough";
+    let person = json!({"name": "Administrator", "password": own});
+    send(cookie, "/api/administrator", person).await;
+    let codes = send(cookie, "/api/account/codes/start", json!({})).await;
+    let codes = axum::body::to_bytes(codes.into_body(), 1 << 20).await;
+    let codes: Value = serde_json::from_slice(&codes.unwrap()).unwrap();
+    let secret = codes["secret"].as_str().unwrap();
+    let code = crate::totp::now_code(secret).unwrap();
+    let codes = json!({"password": own, "secret": secret, "code": code});
+    send(cookie, "/api/account/codes", codes).await;
+    cookie.to_owned()
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1048,8 +1147,10 @@ async fn state(
     };
     s["role"] = json!(caller.role());
     s["person"] = match &caller {
-        Caller::Server => Value::Null,
-        Caller::Person(person) => json!({"id": person.id, "name": person.name}),
+        Caller::Server | Caller::Setup => Value::Null,
+        Caller::Person(person) | Caller::Unsecured(person) => {
+            json!({"id": person.id, "name": person.name})
+        }
     };
     s["running"] = json!(app.is_running());
     s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
@@ -1610,7 +1711,71 @@ fn safe_document(doc: &Document) -> Value {
         "amount": doc.amount, "currency": doc.currency, "note": doc.note,
         "service_period": period, "item_service_periods": items, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
+        "not_invoice": doc.email.as_ref().and_then(|email| email.check.as_ref()).is_some_and(|check| check.verdict == crate::mail_check::Verdict::NotInvoice),
+        "type_question": crate::type_check::open(doc) == Some(crate::type_check::Open::Question),
+        "same_invoice": crate::same_invoice::others(doc).unwrap_or_default(),
         "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
+}
+
+/// Whether a document shows another IBAN than the one saved for its vendor.
+fn compare_iban(web: &Web, doc: &Document) -> crate::iban_check::Comparison {
+    let saved = web.app.store.read(|s| {
+        let mut vendors = s.vendors.iter();
+        let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
+        vendor.map_or_else(String::new, |vendor| vendor.profile.iban.clone())
+    });
+    if saved.is_empty() {
+        return crate::iban_check::Comparison::Fine;
+    }
+    let found = crate::iban_check::of_document(&web.app.store, doc);
+    crate::iban_check::compare(&saved, found.as_deref())
+}
+
+/// One document as automation sees it, with its questions. Whoever may accept it also gets the
+/// warnings that a person sees in the Inbox.
+async fn doc_get(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    let doc = payment::document(&web, &headers, &id)?;
+    let org = org_for_write(&web, &headers)?;
+    let mut value = safe_document(&doc);
+    let price = web.app.store.read(|s| {
+        crate::tags::Catalog::of(s).annotate(&mut value);
+        crate::price_notice::notices(s, &org, |other| other.id == doc.id).remove(&doc.id)
+    });
+    value["source"] = json!(doc.provider);
+    if credential.is_none_or(|credential| credential.has("edit")) {
+        value["price_notice"] = json!(price);
+        value["other_iban"] =
+            json!(compare_iban(&web, &doc) == crate::iban_check::Comparison::Differs);
+    }
+    Ok(Json(value))
+}
+
+/// A changed IBAN is a common fraud, so a program cannot accept such an invoice.
+fn check_automatic_accept(web: &Web, docs: &[Document]) -> Result<(), (StatusCode, Json<Value>)> {
+    use crate::iban_check::Comparison;
+    for doc in docs {
+        match compare_iban(web, doc) {
+            Comparison::Fine => {}
+            Comparison::Differs => {
+                return Err(err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("{} shows another IBAN than the one saved for its vendor. Only a person can do this, in the web interface", doc.id),
+                ))
+            }
+            Comparison::Unknown => {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    format!("The text of {} is not read yet, so its IBAN is not checked. Try again later", doc.id),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1676,8 +1841,20 @@ struct StatusBody {
 }
 
 /// Accept or ignore Inbox documents.
-async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody>) -> ApiResult {
+async fn docs_status(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+    Json(b): Json<StatusBody>,
+) -> ApiResult {
     org_of_documents(&web, &headers, &b.ids)?;
+    if credential.is_some() && b.status == DocStatus::Accepted {
+        let docs: Vec<Document> = web.app.store.read(|s| {
+            let docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
+            docs.cloned().collect()
+        });
+        check_automatic_accept(&web, &docs)?;
+    }
     web.app
         .store
         .update_documents(|s| {
@@ -1686,8 +1863,10 @@ async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody
                 if b.status == DocStatus::Accepted && crate::same_invoice::open(d) {
                     continue;
                 }
+                let by_person = credential.is_none()
+                    || (d.status == DocStatus::Accepted && d.accepted_by_person);
                 d.status = b.status.clone();
-                d.accepted_by_person = b.status == DocStatus::Accepted;
+                d.accepted_by_person = by_person && b.status == DocStatus::Accepted;
                 crate::mail_check::stop_auto_accept(d);
                 crate::same_invoice::stop_accept(d);
             }
@@ -2144,13 +2323,38 @@ async fn doc_pdf(
     }
 }
 
+/// What automation may correct. The rest records what a person saw in the review.
+const CORRECTIONS: &[&str] = &[
+    "date",
+    "vendor",
+    "vendor_id",
+    "invoice_id",
+    "amount",
+    "currency",
+    "note",
+    "invoice_details",
+];
+
 async fn doc_patch(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
+    credential: Option<Extension<Credential>>,
     Json(v): Json<Value>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    if credential.is_some() {
+        let fields = v.as_object().into_iter().flatten().map(|(key, _)| key);
+        if let Some(other) = fields
+            .into_iter()
+            .find(|key| !CORRECTIONS.contains(&key.as_str()))
+        {
+            return Err(bad(format!("This API cannot change {other}")));
+        }
+        if v["invoice_details"].get("accounts").is_some() {
+            return Err(people_only("bank details"));
+        }
+    }
     use crate::invoice_details::{Details, Field};
     use crate::payment::invoice::{field_values, record_field_sources, FieldSource};
     let mut field_sources: BTreeMap<String, Option<FieldSource>> = v
@@ -2236,6 +2440,31 @@ async fn doc_patch(
                 })
         })
         .transpose()?;
+    // An ID also names a vendor whose name is not unique.
+    let vendor = match v.get("vendor_id").and_then(Value::as_str) {
+        Some(wanted) => Some(
+            web.app
+                .store
+                .read(|s| {
+                    let mut vendors = s.vendors.iter();
+                    let known = vendors.find(|known| known.id == wanted && known.org_id == org.id);
+                    known.cloned()
+                })
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, "Vendor not found"))?,
+        ),
+        None => vendor,
+    };
+    // Otherwise a program could accept the invoice first and name the vendor later.
+    if let Some(vendor) = &vendor {
+        if credential.is_some()
+            && current.status == DocStatus::Accepted
+            && current.vendor_id.as_ref() != Some(&vendor.id)
+        {
+            let mut changed = current.clone();
+            changed.vendor_id = Some(vendor.id.clone());
+            check_automatic_accept(&web, &[changed])?;
+        }
+    }
     let mut answered = None;
     web
         .app
@@ -2315,6 +2544,10 @@ async fn doc_patch(
             crate::mail_check::keep_for_person(&mut s.documents[index]);
             if vendor_changed {
                 crate::mail_check::stop_auto_accept(&mut s.documents[index]);
+                if credential.is_some() {
+                    // Accepting it again checks the IBAN of this vendor.
+                    crate::same_invoice::stop_accept(&mut s.documents[index]);
+                }
                 crate::mail_check::remembered::check_again(&mut s.documents[index]);
                 let doc = s.documents[index].clone();
                 crate::rules::refresh(s, index, &|| pdf_text_for_rules(&web.app.store, &doc));
@@ -4832,19 +5065,8 @@ mod backup_tests {
             .oneshot(Request::builder().uri(backup_url).body(Body::empty())?)
             .await?;
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
-        let login = router
-            .clone()
-            .oneshot(
-                Request::post("/api/login")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"password":"test-password"}"#))?,
-            )
-            .await?;
-        let cookie = login.headers()[header::SET_COOKIE]
-            .to_str()?
-            .split(';')
-            .next()
-            .unwrap();
+        let cookie = administrator(&router, "test-password").await;
+        let cookie = cookie.as_str();
         let response = router
             .clone()
             .oneshot(

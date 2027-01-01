@@ -1,5 +1,80 @@
 # Automation and scanned uploads
 
+## Daily work on invoices
+
+These commands let a script or an AI assistant with a terminal do the daily work without the web
+interface. They need a credential with the scopes `read` and `edit`, and `read` and `erp` for the
+`erp` commands. Add `--json` for programs. `billcraft invoices --help` lists all options.
+
+```sh
+billcraft invoices list --status pending          # the Inbox; also accepted, ignored, all
+billcraft invoices list --search acme
+billcraft invoices show ID                        # values, source, tags, suggestions, questions, ERP
+billcraft invoices text ID                        # the text of the PDF
+billcraft invoices pdf ID --output invoice.pdf
+billcraft invoices set ID --vendor Acme --number A-1 --date 2026-12-01 \
+  --total 120.00 --net 100.00 --taxes 20:100.00:20.00 --currency EUR --tag "Cost center/House"
+billcraft invoices accept ID ID
+
+billcraft questions list                          # Open Issues in the web interface
+billcraft questions answer type_question:ID --type refund
+billcraft questions answer same_invoice:ID --same keep-this --other OTHER_ID
+billcraft questions answer ISSUE_ID --decision ignore --reason "Paid in cash"
+
+billcraft vendors list
+billcraft vendors set Acme --website acme.example
+billcraft tags list
+
+billcraft erp list
+billcraft erp mappings                            # vendors and tags without an ERP record
+billcraft erp preview ID ID                       # shows a code for each invoice that can be sent
+billcraft erp send CODE CODE
+billcraft erp status                              # all accepted invoices; or name some IDs
+billcraft erp failed
+billcraft erp retry ID
+```
+
+- To work through the Inbox, start with `invoices list --status pending`. `waits_for` says for each
+  document what is missing or asked, or `review` if it only has to be checked. Warnings that need the
+  PDF or older invoices are in `invoices show`.
+- `invoices set` fails if the vendor or a tag does not exist. `--new-vendor` creates the vendor.
+  A correction that fails halfway can leave the earlier part saved; run `invoices show`.
+- `invoices accept` accepts nothing if one of the invoices has no vendor, number, date, total or
+  currency. `invoices show` lists what BillCraft found in the PDF as `suggestions`. `--incomplete`
+  accepts them anyway.
+- Read the warnings of `invoices show` before you accept: `price_notice` for a total much higher than usual,
+  `other_iban` and `not_invoice`. An invoice that shows another IBAN than the one saved for its vendor can only be
+  accepted by a person in the web interface, and `invoices set --vendor` refuses it for an accepted invoice. An invoice with a price notice that a program accepted is listed under
+  **Open Issues**.
+- `questions answer … --same keep-this` or `keep-other` moves the other document to the trash. Only a person can
+  restore it.
+- **Accepting does the same as in the web interface: exports and ERP transfers that are set to run
+  automatically start without another question.**
+- `erp send` only takes codes from `erp preview`. A code is valid for 30 minutes and stops working
+  if the invoice or the ERP settings change. Sending runs in the background, so check `erp status`.
+- With several ERPs, the commands use the main one, or all of them for `mappings`, `status` and
+  `failed`. Name one with `--erp`, such as `--erp Odoo`.
+- `questions list` contains unpaid invoices and other payment data only if the credential also has
+  the `finance` scope.
+
+### States in the ERP
+
+`erp status` says for each ERP where an invoice stands, as far as BillCraft knows it. It does not ask
+the ERP again; `checked_at` is the time of the last look.
+
+- `state` is `not_sent`, `sending`, `stopped`, `draft`, `posted`, `cancelled` or `deleted`.
+- `settlement` of a posted invoice is `open`, `partly_settled`, `settled` or `overpaid`, according to the
+  ERP. Credit notes and write-offs also settle an invoice, so this is no proof of a payment. It is
+  `null` if the ERP does not say it.
+- `bank` is what the bookings prove: `status` is `paid`, `partial`, `unpaid`, `unknown` and so on, as in the
+  [read API](#read-api-for-invoices-and-payments). It needs the `finance` scope as well, and a bank
+  account connected to the main ERP. Otherwise `bank` is `null`, and `bank_data` says why:
+  `not_permitted` or `not_connected`. It is also `null` for an invoice without a record in the main ERP.
+
+Programs cannot change settings, mappings, tags and rules, bank details of vendors, or how a
+vendor's invoices are accepted. They cannot delete anything for good. Answers that say a person checked
+the ERP stay in the web interface as well.
+
 ## Automation CLI profiles and credentials
 
 Remote CLI commands work in both desktop and headless builds without starting a local server,
@@ -15,6 +90,8 @@ billcraft --profile production invoices list --json
 billcraft --profile production invoices upload invoice.pdf --metadata metadata.json --json
 billcraft --profile production collect --mode ready --json
 ```
+
+More commands cover the [daily work on invoices](#daily-work-on-invoices).
 
 `invoices upload` uses scanned-PDF intake. `--metadata` takes a JSON file with any of `vendor`,
 `invoice_id`, `date` (`YYYY-MM-DD`), `amount`, and `currency` (e.g. `EUR`). Export is opt-in:
@@ -34,7 +111,7 @@ The configuration file is `~/Library/Application Support/BillCraft/cli-profiles.
 `$XDG_CONFIG_HOME/billcraft/cli-profiles.json` (default `~/.config/billcraft/cli-profiles.json`) on Linux,
 and `%APPDATA%/BillCraft/cli-profiles.json` on Windows. Set `BC_CLI_CONFIG` to select another file.
 
-To provision a credential, set `BC_PASSWORD`, sign in to the web interface, and open
+To provision a credential, set `BC_PASSWORD`, sign in to the web interface as an administrator, and open
 **Settings → Server → Automation credentials**. Select one organization and any combination of:
 
 | Scope | Permits |
@@ -43,13 +120,16 @@ To provision a credential, set `BC_PASSWORD`, sign in to the web interface, and 
 | `finance` | The [read API for invoices and payments](#read-api-for-invoices-and-payments) of that organization: amounts, tags, service periods and payment status, without files or bank details |
 | `upload` | PDF import/scan upload, including the existing authenticated `auto_export=true` scan behavior |
 | `collect` | Start collection for that organization, stop its current collection, or follow its sanitized collection status/history (`billcraft status`) |
+| `edit` | Correct, tag, accept and ignore invoices, answer open questions, and read and change vendors without their bank details. Needs `read` |
+| `erp` | Read the ERP mappings and transfer states, preview invoices, send them, and retry or cancel a waiting transfer. Needs `read` |
 | `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
 
 Lists for the `read` scope mark invoices of the [Test invoices](setup.md#test-invoices) integration with
 `"test": true`. The `finance` API leaves them out unless the integration allows exports.
 
-Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Credentials cannot manage settings,
-other credentials, plugins, integration secrets, live browsers, backups, or document mutations.
+Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Only `edit` and `erp`
+cannot be given without `read`. Credentials cannot manage settings,
+other credentials, plugins, integration secrets, live browsers, or backups, and only `edit` changes documents.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
 the CLI default, and bearer-driven runs never wait for interactive browser sign-in. Collection is
 still serialized server-wide; another organization's active run can make submission report busy.
@@ -79,6 +159,14 @@ the server and organization the request actually went to, plus:
 | `status` | `running` (bool), `run`: `null` or `{id, org_id, mode, started_at, finished_at, new_documents, items: [{integration_id, name, status, found, new}]}` for the organization's latest collection |
 | `invoices list` | `total`, `invoices`: accepted invoices with `id`, `date`, `vendor`, `invoice_id`, `amount`, `currency`, `status`, `tags`, … |
 | `invoices upload` | `document_id`, `duplicate`, `status` (`pending`/`accepted`/…), `review` (`needs_review`, `accepted`, or the existing status of a duplicate), `export` (`not_requested`, `queued`, `held_for_tag`, `held_for_text`, `held_for_same_invoice`, `not_eligible`) |
+| `invoices show`, `invoices set` | `invoice`, `tags` (names), `missing` (values that `accept` needs), `details`, `reading` (state of the recognition), `suggestions`, `detail_suggestions`, `field_sources`, `erp`: `null` without the `erp` scope, or the entry of `erp status` |
+| `invoices text`, `invoices pdf` | `id`, and `status`, `text` or `file`, `bytes` |
+| `invoices accept`, `ignore`, `reopen` | `changed`, `documents: [{id, status}]`, `same_invoice`: documents that wait for that question |
+| `questions list` | `questions: [{id, kind, detail, document, vendor, invoice_number, state, …}]` |
+| `vendors list`, `tags list` | `vendors`; `tags` (with `label`, such as `Cost center/House`) and `groups` |
+| `erp list`, `mappings` | `connections`; `mappings: [{erp, kind, name, missing, target, …}]` |
+| `erp preview` | `erp`, `invoices: [{id, status, findings, code, transfer_issue, …}]`, `stopped`: why later invoices are missing, or `null` |
+| `erp send`, `status`, `failed` | `transfers`; `bank_data` and `invoices` (see [States in the ERP](#states-in-the-erp)); `problems: [{erp, problem, entry}]` |
 | `collect` | `run_id`, `mode`, `only` (submission only; follow it with `status`) |
 
 A duplicate upload succeeds with `duplicate: true` and the existing `document_id`. Failures print
@@ -92,11 +180,12 @@ A duplicate upload succeeds with `duplicate: true` and the existing `document_id
 | 3 | `config` | No profile selected, unknown profile, invalid configuration, or missing/unsafe credential |
 | 4 | `auth` | Credential rejected (401) or lacks the scope or organization (403) |
 | 5 | `not_found` | Unknown organization or integration (404) |
-| 6 | `conflict` | A collection is already running on the server (409); retry later |
+| 6 | `conflict` | A collection is already running on the server (409), retry later; or the invoice, question or preview changed in the meantime, read it again |
 | 7 | `network` | Server unreachable or timed out |
 | 8 | `server` | Server error, redirect, or unreadable response |
 
-Error messages never include server response bodies or credential values.
+Error messages never include credential values. The commands for the daily work repeat the short
+reason that BillCraft gives for a refusal; the others never include anything from the response.
 
 For unattended jobs, inject `BC_API_TOKEN` through your CI/secret manager, or set `BC_API_TOKEN_FILE`
 to a protected file path. Do not place literal secrets in command arguments, shell history, URLs,
@@ -111,7 +200,7 @@ files must be regular files owned by the current user, inaccessible to group/oth
 symlinks. File injection fails closed on other platforms; use environment injection there.
 
 The CLI requires HTTPS except on loopback, refuses redirects, and sends credentials only in the
-Authorization header. It never echoes remote error bodies or credential values. `--json` writes
+Authorization header. It never echoes credential values. `--json` writes
 operation data or a sanitized error object to stdout; failures have a nonzero exit status.
 `invoices list` follows the server's pagination and returns every invoice as `{"total", "invoices"}`.
 

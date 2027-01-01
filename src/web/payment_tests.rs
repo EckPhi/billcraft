@@ -1422,9 +1422,7 @@ async fn protected(
     crate::payment::plugin::testing::install(&store);
     let (app, _) = App::new(store.clone(), true);
     let router = router_with_credentials(app, Some("password".into()), None);
-    let login = req("POST", "/api/login", "", json!({"password": "password"}));
-    let login = router.clone().oneshot(login).await?;
-    let cookie = login.headers()[header::SET_COOKIE].to_str()?.to_owned();
+    let cookie = administrator(&router, "password").await;
     Ok((dir, store, router, cookie))
 }
 
@@ -1835,9 +1833,7 @@ async fn ocr_keys_need_a_password_an_encryption_key_and_a_valid_value() -> anyho
 
     let (app, _) = App::new(store.clone(), true);
     let router = router_with_credentials(app, Some("password".into()), None);
-    let login = req("POST", "/api/login", "", json!({"password": "password"}));
-    let login = router.clone().oneshot(login).await?;
-    let cookie = login.headers()[header::SET_COOKIE].to_str()?.to_owned();
+    let cookie = administrator(&router, "password").await;
     let path = "/api/payment-ocr";
     let (status, message) = signed_in(&router, &cookie, "PUT", path, &org, settings).await;
     assert_eq!(status, StatusCode::FORBIDDEN);

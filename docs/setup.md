@@ -10,7 +10,7 @@
    docker compose up -d --build
    ```
 
-4. Open `http://<your-server>:8080` and sign in with that password.
+4. Open `http://<your-server>:8080`, enter that password and create your own administrator sign-in.
 
 Put it behind HTTPS (for example Caddy or Traefik) before using it over the internet.
 Everything is kept in the Docker volume `billcraft-data` (invoices, settings, browser sign-ins).
@@ -65,12 +65,15 @@ there, and get a notice when an integration of another organization needs a sign
 
 ## People and roles
 
-Everyone who signs in with `BC_PASSWORD` is an administrator. To give people their own access, sign in and
+The server password (`BC_PASSWORD`) only creates the first administrator. Enter it, choose your own name and password,
+and set up a [second step](#passkeys-and-codes). From then on you sign in with your name, and the server password no
+longer works. An installation from before BillCraft 2.16.0 that only used the server password asks for this once, after
+the update. Nothing else changes, and collecting and automation credentials go on. To give more people access,
 open **Settings → People**. Each person gets a name, a password with at least 10 characters and one role:
 
 | Role | Can do |
 | --- | --- |
-| Administrator | Everything in all organizations, including all settings, people and backups |
+| Administrator | Everything in all organizations, including all settings, people and backups. Needs a [second step](#passkeys-and-codes) |
 | Editor | See, upload, review, edit, tag, delete, export and send invoices to the ERP, edit vendors, start collecting |
 | Read only | See invoices, vendors, payment status and open issues, and download PDFs |
 
@@ -79,10 +82,12 @@ A change counts at once, also for people who are signed in. Editors can start co
 administrators can sign in to a website or answer a question of an integration while it runs.
 People change their own password by clicking their name at the bottom of the sidebar.
 
-The server password still works beside people: leave the name empty. If you no longer want that, add an
-administrator first, then set `BC_PASSWORD` to an empty string (`BC_PASSWORD: ""` in Docker Compose) and recreate
-the container. Do not only delete the variable, because `docker-compose.yml` then uses its example password. A server
-with people always asks for a sign-in. If no administrator can sign in any more, set the server password again and restart.
+A server with people always asks for a sign-in, even if you remove the server password.
+
+If no administrator can sign in any more, set `BC_PASSWORD_RESCUE=1` next to `BC_PASSWORD` and recreate the container.
+Leave the name empty, enter the server password and create another administrator under a new name. With it, open
+**Settings → People**: choose **Lost device** for someone who lost their passkey or codes, and set a new password for
+someone who forgot it. Then remove the setting and recreate the container again.
 
 Backups contain no people. Set `BC_PASSWORD` before you start a server with a restored folder, because without people
 and without that password everyone can open it. Then add the people again. Everyone has to sign in again after a restart.
@@ -100,11 +105,23 @@ People add these on the same page as their password. Each change asks for the pa
   server has to be right. BillCraft shows ten recovery codes when codes are turned on. Each replaces one code from the
   app if the phone is lost.
 
-The password still signs in beside a passkey, so turn on codes too if a password alone should not be enough. If someone
-lost their passkey, they sign in with their password and remove it. If they lost their phone and the recovery codes, an
-administrator chooses **Lost device** under **Settings → People**. Then the password alone signs in again.
+**Administrators** need one of the two. Without one, they can only set it up after they entered their password,
+and nothing else. This also applies to administrators from before BillCraft 2.16.0 and to people who become one.
+An administrator with a passkey and no codes cannot sign in with the password, so it is best to set up both.
+Codes work on every address, also without HTTPS. If BillCraft [encrypts credentials](#encrypt-saved-credentials), its
+key must be readable before someone can turn on codes.
 
-The server password has no second step. Set it to an empty string if nobody should sign in with it (see above).
+**Before you update to 2.16.0:** if an administrator has a passkey and no codes, turn on codes first, unless the passkey
+works on the address that they use. The password alone no longer signs them in. If you use the server password and another
+administrator already has a passkey or codes, create your own administrator sign-in first.
+
+For editors and read-only people, both are optional. Their password still signs in beside a passkey, so they turn on
+codes too if a password alone should not be enough. If they lost their passkey, they sign in with their password and remove it.
+
+If someone lost their phone and the recovery codes, or an administrator lost their only passkey, another administrator
+chooses **Lost device** under **Settings → People**. Then the password alone signs in again, and an administrator sets
+up a new second step. Without another administrator, use `BC_PASSWORD_RESCUE` (see above).
+
 After five wrong passwords or codes for one name, BillCraft waits before it checks the next one. Someone who keeps
 guessing can hold up sign-ins with that person's password, but not with their passkey. The secrets of the authenticator
 apps are [encrypted](#encrypt-saved-credentials) like other credentials. Without the encryption key, only passkeys and
@@ -421,7 +438,8 @@ use the web interface, unless [people](#people-and-roles) have their own access.
 
 | Variable | Meaning |
 |---|---|
-| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password for the web interface. An explicitly empty `BC_PASSWORD` turns this password off, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
+| `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password that protects the web interface and creates the [first administrator](#people-and-roles). An explicitly empty `BC_PASSWORD` turns this password off, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
+| `BC_PASSWORD_RESCUE` | `1` or `true` lets the server password create another administrator. Only for when [no administrator can sign in](#people-and-roles) any more. |
 | `BC_SECRET_KEY_FILE` | File with the key that [encrypts saved credentials](#encrypt-saved-credentials). It must not be in the data folder. Restart the server after changing this. |
 | `BC_PORT`, `BC_HOST` | Where the web interface listens (8080, 0.0.0.0 in Docker) |
 | `BC_DATA_DIR` | Data folder (`/data` in Docker) |

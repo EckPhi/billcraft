@@ -68,7 +68,7 @@ async function api(method, path, body) {
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
   const r = await fetch(instancePath(path), opts);
-  if (r.status === 401) { showLogin(); throw new Error("Please sign in"); }
+  if (r.status === 401) { showLogin(); refreshLogin(); throw new Error("Please sign in"); }
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -78,6 +78,9 @@ async function api(method, path, body) {
     reload().then(() => { applyHash(); render(); }).catch(fail);
     throw new Error("This organization no longer exists. Switched to another organization; please try again.");
   }
+  // Someone with the server password may only become an administrator, and then sets up a second step.
+  if (r.status === 403 && data?.needsAdministrator) showNewAdministrator();
+  if (r.status === 403 && data?.needsSecondStep) showSecondStep();
   if (!r.ok) throw Object.assign(new Error((data && data.error) || `Request failed (${r.status})`), { data, status: r.status });
   return data;
 }
@@ -1325,6 +1328,8 @@ function invoiceSourcePatch(source) {
 /** The same number can be written with other zeros. */
 const decimalKey = (value) => /^-?\d+(\.\d+)?$/.test(value)
   ? value.replace(/^(-?)0+(?=\d)/, "$1").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : value;
+/** How an invoice gets paid, as the server names it. */
+const PAYMENT_METHODS = { transfer: "Transfer", direct_debit: "Direct debit", paid: "Already paid" };
 const AMOUNTS = ["amount", "subtotal", "outstanding_balance"];
 /** Zeros at the start mean nothing in an amount, but they are part of a number such as 00123. */
 function sameValue(name, a, b) {
@@ -1342,11 +1347,12 @@ function knownSource(name, source, candidate, value) {
 function suggestionHint(d, name, candidate, current, label, org, use) {
   if (!candidate || sameValue(name, candidate.value, current)) return "";
   const evidence = candidate.e_invoice ? null : candidate.evidence;
+  const value = name === "payment_method" ? PAYMENT_METHODS[candidate.value] : candidate.value;
   return h("div", { class: "suggestion" },
     evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for ${label}, page ${evidence.page}`,
       "data-reads": true, onclick: () => paymentSource(d, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "The e-invoice",
-    candidate.ocr ? " shows (OCR) " : " shows ", h("b", {}, candidate.value), ". ",
-    h("button", { type: "button", class: "source-link", "aria-label": `Use ${candidateOrigin(candidate)} value ${candidate.value} for ${label}`, onclick: use }, "Use it"));
+    candidate.ocr ? " shows (OCR) " : " shows ", h("b", {}, value), ". ",
+    h("button", { type: "button", class: "source-link", "aria-label": `Use ${candidateOrigin(candidate)} value ${value} for ${label}`, onclick: use }, "Use it"));
 }
 
 // Which parts are open, also after the page is drawn again.
@@ -1951,7 +1957,9 @@ function docPane(d, extra, review, sourceLabel) {
       const suggestion = suggestions[name];
       return [key, suggestion?.value === values[key] && !suggestion?.e_invoice ? suggestion?.evidence : null];
     }));
-    vendorUpdate.show(values, [...labeled, ...others], sourceOrg, evidence);
+    // If the vendor collects or collected the amount, a printed account is usually the customer's own.
+    const accounts = ["direct_debit", "paid"].includes(detailEditor.paymentMethod()) ? [] : [...labeled, ...others];
+    vendorUpdate.show(values, accounts, sourceOrg, evidence);
   };
   askForType();
   const receiveInvoiceSuggestions = (data, org) => {
@@ -1997,7 +2005,9 @@ function docPane(d, extra, review, sourceLabel) {
         } }, `Use ${suggestion.value}`));
         continue;
       }
-      if (d.status === "pending" && !input.value && !edited.has(name) && !reviewed.has(name)
+      // Until the first save, a file from an email or an upload has the day it arrived.
+      const arrival = name === "date" && ["email", "local"].includes(d.provider) && !d.invoice_id && !savedSources.date && !retained?.values.date;
+      if (d.status === "pending" && (!input.value || arrival) && !edited.has(name) && !reviewed.has(name)
         && (name !== "amount" || !Object.hasOwn(savedDetails, "total"))) {
         input.value = suggestion.value;
         selectedSources[name] = invoiceCandidateSource(suggestion);
@@ -2148,7 +2158,7 @@ function docPane(d, extra, review, sourceLabel) {
     const asked = d.type_check?.state === "asked";
     reading.element.children[1].append(added, pdfTextLine(d) ?? "", asked ? "" : typeCheck ?? "", readingNodes);
     const paymentNotices = h("div", {});
-    payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts, picks });
+    payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, method: { element: detailEditor.parts.payment, value: detailEditor.paymentMethod }, dueDate: detailEditor.dueDate, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts, picks });
     const tags = reviewFold(d, "Tags", tagEditor(d));
     const missing = (d.missing_groups || []).map((group) => group.name);
     const tagged = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
@@ -2171,6 +2181,7 @@ function docPane(d, extra, review, sourceLabel) {
       folds.recipient.summary(texts.recipient, check(open([], "recipient")));
       folds.other.summary([texts.other, f.note.value.trim()].filter(Boolean).join(", "), check(open([], "other")));
       folds.recipient.element.hidden = recipient.hidden;
+      payment?.drawSummary?.();
       picks.changed();
     };
     // The notice about the vendor says more about another IBAN than the note in the list.
@@ -2254,11 +2265,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     recipient_name: "recipient.name", attention: "recipient.attention", billing_address: "recipient.address",
     subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
     service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
-    credited_invoice: "invoice_details.credited_invoice",
+    credited_invoice: "invoice_details.credited_invoice", payment_method: "invoice_details.payment_method",
   };
   // BillCraft reads these itself, so an invoice template neither has nor hides them.
   const PERIOD = { service_start: true, service_end: true };
-  const ownPaths = [...Object.keys(PERIOD), "credited_invoice"].map((name) => scalarPaths[name]);
+  const ownPaths = [...Object.keys(PERIOD), "credited_invoice", "payment_method"].map((name) => scalarPaths[name]);
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -2275,6 +2286,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const makeInput = (label, kind, value, oninput) => {
     const attrs = { "aria-label": label, oninput };
     if (kind === "multiline") return h("textarea", { ...attrs, value }, value);
+    if (kind === "method") return sel(value, [["", "Not clear yet"], ...Object.entries(PAYMENT_METHODS)], attrs);
     return inp(value, { ...attrs, type: kind === "date" ? "date" : "text",
       inputmode: kind === "decimal" ? "decimal" : undefined });
   };
@@ -2303,7 +2315,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     scalarInputs[name] = input;
     scalarSources[name] = { label, suggestions, paint };
     paint();
-    picks?.add(name, {
+    // A choice is no value that a page shows.
+    if (kind !== "method") picks?.add(name, {
       label, kind: { date: "date", decimal: "amount" }[kind] || "text", input,
       evidence: () => placeOfSource(knownSource(name, Object.hasOwn(selected, path) ? selected[path] : savedSources[path], latest?.candidate(name), input.value)),
       mark(evidence) {
@@ -2327,10 +2340,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     scalarControls[scalarPaths[name]] = field(label, h("div", { "data-field": name }, input, indicator, suggestions));
     return scalarControls[scalarPaths[name]];
   };
+  // The number of an original invoice means nothing for an ordinary invoice, and nobody pays a credit note.
+  const pointless = (name) => name === (isCreditNote ? "payment_method" : "credited_invoice");
   const differs = (name) => {
     const candidate = latest?.candidate(name);
-    // The number of an original invoice means nothing for an ordinary invoice.
-    if (!review || !candidate || (name === "credited_invoice" && !isCreditNote)) return null;
+    if (!review || !candidate || pointless(name)) return null;
     return sameValue(name, candidate.value, scalarInputs[name].value) ? null : candidate;
   };
   const paintHint = (name) => {
@@ -2586,7 +2600,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     ["invoice_details", "Invoice details", [
       scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
       scalar("service_start", "Service from", "date"), scalar("service_end", "Service through", "date"),
-      scalar("credited_invoice", "Credited invoice number"),
+      scalar("credited_invoice", "Credited invoice number"), scalar("payment_method", "How it is paid", "method"),
       scalar("po_number", "Purchase order number"), scalar("project", "Project")]],
     ["recipient", "Bill to", [
       scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
@@ -2607,8 +2621,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   // The review has one place for each kind of field. A template chooses the fields and their order there.
   const MAIN = ["invoice_details.invoice_number", "invoice_details.issue_date", "invoice_details.due_date", "invoice_details.credited_invoice",
     "invoice_details.service_start", "invoice_details.service_end", "totals.total", "totals.currency"];
-  const placeOf = (path) => MAIN.includes(path) ? "main" : { issuer: "vendor", recipient: "recipient", totals: "items" }[path.split(".")[0]] || "other";
-  const reviewGrids = Object.fromEntries(["main", "items", "vendor", "recipient", "other"].map((place) => [place, h("div", { class: "grid2" })]));
+  const placeOf = (path) => MAIN.includes(path) ? "main" : path === scalarPaths.payment_method ? "payment" : { issuer: "vendor", recipient: "recipient", totals: "items" }[path.split(".")[0]] || "other";
+  const reviewGrids = Object.fromEntries(["main", "payment", "items", "vendor", "recipient", "other"].map((place) => [place, h("div", { class: "grid2" })]));
   const parts = { ...reviewGrids, items: h("div", {}, items.section, tax.section, reviewGrids.items) };
   const reviewLayout = () => {
     const controls = { ...basicControls, ...scalarControls };
@@ -2642,8 +2656,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const input = scalarInputs[name];
     const period = Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key));
     if (d.status !== "pending" || changedFields.has(name) || period || input.value !== (prefilled[name] ?? "")) return;
-    // The number of an original invoice means nothing for an ordinary invoice.
-    const candidate = name === "credited_invoice" && !isCreditNote ? null : latest.candidate(name);
+    const candidate = pointless(name) ? null : latest.candidate(name);
     // A later analysis can change or withdraw a suggestion that nobody confirmed.
     input.value = prefilled[name] = candidate?.value ?? "";
     if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
@@ -2651,11 +2664,13 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   };
   if (review) reviewLayout();
   const plural = (count, one, many) => count ? `${count} ${count === 1 ? one : many}` : null;
-  const showCredited = () => {
-    scalarControls[scalarPaths.credited_invoice].hidden = !isCreditNote && !scalarInputs.credited_invoice.value;
+  const showByType = () => {
+    for (const name of ["credited_invoice", "payment_method"]) scalarControls[scalarPaths[name]].hidden = pointless(name) && !scalarInputs[name].value;
   };
   return {
     form, accounts: accountsSlot, parts,
+    dueDate: () => scalarInputs.due_date.value,
+    paymentMethod: () => scalarInputs.payment_method.value,
     /** How many values of a part of the review differ from what the document says. */
     differing: (part) => Object.keys(scalarInputs).filter((name) => placeOf(scalarPaths[name]) === part && differs(name)).length
       + (part === "items" ? items.offered() + tax.offered() : 0),
@@ -2671,11 +2686,12 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     },
     creditNote(value) {
       isCreditNote = value;
-      if (latest && !Object.hasOwn(latest.saved, "credited_invoice")) {
-        prefill("credited_invoice");
-        scalarSources.credited_invoice.paint();
+      for (const name of ["credited_invoice", "payment_method"]) {
+        if (!latest || Object.hasOwn(latest.saved, name)) continue;
+        prefill(name);
+        scalarSources[name].paint();
       }
-      showCredited();
+      showByType();
     },
     receive(data, org) {
       sourceOrg = org;
@@ -2711,7 +2727,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       if (review && data.invoice_detail_suggestions?.several_periods) {
         scalarSources.service_start.suggestions.replaceChildren(h("span", { class: "suggestion" }, "The invoice prints several service periods. Check which one applies, or enter them in the line items."));
       }
-      showCredited();
+      showByType();
       // Meanwhile, the suggestions can come from the PDF text alone.
       const analyzing = data.invoice_text_pending || ["queued", "processing"].includes(data.status);
       for (const group of groups) group.receive(saved[group.name], candidates[group.name], analyzing);
@@ -2847,7 +2863,7 @@ const paymentDrafts = new Map();
 function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, inboxReview = d.status === "pending") {
   if (!section) {
     section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
-    section.append(h("h3", {}, inboxReview ? "Pay to" : "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
+    section.append(h("h3", {}, inboxReview ? "Payment" : "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
   }
   const sourceOrg = currentOrg;
   const key = `${sourceOrg}:${d.id}`;
@@ -2896,13 +2912,17 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     if (statuses[data.status]) to(["queued", "processing", "failed", "plugin_missing", "setup_needed"].includes(data.status) ? notices : readings).push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) to(notices).push(h("p", { class: "notice" }, data.error));
     if (data.e_invoice) to(data.e_invoice.error || data.e_invoice.matches === false ? notices : readings).push(eInvoiceNote(data.e_invoice));
+    // In the Inbox, they ask for the choice how the invoice is paid, so they go away with it.
+    const collected = [];
     for (const evidence of data.invoice_detail_suggestions?.collection_notices || []) {
-      to(notices).push(h("div", { class: "notice" },
-        h("p", {}, "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
+      collected.push(h("div", { class: "notice" },
+        h("p", {}, inboxReview?.method ? "The invoice mentions direct debit or an earlier payment. Choose under Payment how it is paid."
+          : "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
         h("div", { class: "invoice-source" }, h("span", {}, evidence.quote),
           h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
             `Page ${evidence.page}`))));
     }
+    to(notices).push(...collected);
     if (data.source_stale) to(notices).push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
     const actions = h("div", { class: "row" });
     const refresh = h("button", { "data-reads": true, class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
@@ -3096,7 +3116,8 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
           },
         });
       }
-      summary = payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, code: code.element, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
+      summary = payTo({ d, data, draft, notices, collected, readings, evidenceNodes, userRows, inputs, saveStatus, code: code.element, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
+      section.drawSummary = summary.draw;
       nodes.splice(0, nodes.length, ...summary.nodes);
     } else {
       nodes.push(...values, code.element, h("details", { class: "payment-evidence", open: Boolean(evidenceOpen) }, h("summary", {}, "Payment evidence"), ...evidenceNodes));
@@ -3169,10 +3190,37 @@ function paymentOffer(data, reviewed) {
   return { values: different.size || separate ? {} : open, reason, deviations };
 }
 
+/** A company name without its case, punctuation and legal form. */
+const companyKey = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
+  .replace(/( (gmbh|mbh|ag|kg|og|ohg|ug|se|e u|eu|co|ltd|limited|inc|llc|plc|haftungsbeschränkt|ges m b h|gesmbh|g m b h))+$/u, "");
+
 /** The payment details of an invoice in the Inbox: one account to confirm, with everything else behind Edit. */
-function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, code, adopt, savePayment, slots }) {
-  const view = h("div", { class: "pay-summary" });
+function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, userRows, inputs, saveStatus, code, adopt, savePayment, slots }) {
+  const head = h("div", { class: "pay-head" });
+  const body = h("div", {});
+  const view = h("div", { class: "pay-summary" }, head, slots.method?.element ?? "", body);
+  const editLabel = h("summary", {});
+  // The vendor is at the top of the form, so only somebody else who gets the money is worth a line.
+  const vendor = S.vendors?.find((known) => known.id === d.vendor_id);
+  const vendorNames = d.vendor_id ? [d.vendor, vendor?.name, ...(vendor?.other_names || [])].filter(Boolean).map(companyKey) : [];
   const draw = () => {
+    const method = slots.method?.value();
+    const settled = method === "direct_debit" || method === "paid";
+    for (const notice of collected) notice.hidden = Boolean(method);
+    editLabel.replaceChildren(settled ? "Bank details" : "Edit");
+    if (settled) {
+      code.hidden = true;
+      // A printed account can be the customer's own then, so it is not offered here.
+      const due = slots.dueDate?.();
+      const says = data.invoice_detail_suggestions?.details?.fields?.payment_method;
+      head.replaceChildren(h("h3", {}, "Payment"));
+      body.replaceChildren(h("p", { class: "muted small" }, method === "paid" ? "Nothing is left to pay."
+        : `The vendor collects the amount${due ? `, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`),
+        // The sentence that says so, because a wrong choice would leave the invoice open.
+        ...(says?.value === method && !says.e_invoice ? [h("p", { class: "small" }, `The invoice says: “${says.evidence.quote}”`)] : []));
+      slots.picks?.changed();
+      return;
+    }
     const unsaved = Object.keys(draft.changes).length > 0;
     const { values, reason, deviations } = paymentOffer(data, draft.fields);
     const offered = Object.keys(values);
@@ -3180,7 +3228,12 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
     for (const [name, input] of Object.entries(inputs)) input.setAttribute("placeholder", values[name]?.candidate.value ?? "");
     const spaced = (iban) => iban && iban.replace(/\s/g, "").replace(/(.{4})(?=.)/g, "$1 ");
     const amount = value("amount");
-    const rows = [["Payee", value("payee"), "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
+    // E-invoice data can name somebody else, who is only in the printed accounts.
+    const inData = (data.invoice_detail_suggestions?.details?.accounts || []).find((account) =>
+      account.payee?.value && account.iban?.value && account.iban.value.replace(/\s/g, "") === value("iban")?.replace(/\s/g, ""));
+    const payee = value("payee") || (!Object.hasOwn(draft.fields, "payee") && vendorNames.length ? inData?.payee.value : null);
+    const ownPayee = payee && vendorNames.includes(companyKey(payee));
+    const rows = [["Payee", ownPayee ? null : payee, "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
       ["Reference", value("reference"), "reference"], [value("reference") ? "Text" : "Reference", value("remittance"), "remittance"],
       ["Amount", amount && `${amount} ${value("currency") || ""}`.trim(), "amount"]].filter(([, shown]) => shown);
     // Nothing that a person typed is replaced, and nothing is confirmed that is not shown.
@@ -3192,15 +3245,18 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
     } }, "Confirm account") : null;
     const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, !reason && offered.length && value("iban") && !Object.hasOwn(draft.fields, "iban") ? "Save, then confirm the account" : "Not saved yet")
       : draft.fields.iban ? h("span", { class: "small pay-confirmed" }, "Confirmed") : null);
+    // The button already says what is missing for a code, and the code follows the saved choice.
+    const savedMethod = data.invoice_details?.fields?.payment_method;
+    code.hidden = Boolean(confirm || (savedMethod && savedMethod !== method));
     const place = Object.values(values).find((offer) => offer.candidate.evidence)?.candidate.evidence;
-    view.replaceChildren(...[
-      h("div", { class: "pay-head" }, h("h3", {}, "Pay to"), state),
+    head.replaceChildren(h("h3", {}, "Payment"), ...(state ? [state] : []));
+    body.replaceChildren(...[
       reason ? h("p", { class: "notice small" }, reason) : null,
       deviations.length ? h("p", { class: "notice small" }, `The document shows something else for ${deviations.map((name) => PAYMENT_FIELDS[name]).join(", ")}. Compare the values under Edit.`) : null,
-      rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown)])) : null,
+      rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown,
+        name === "payee" && vendorNames.length ? h("div", { class: "pay-other" }, "Not the vendor. Check why before you pay.") : null)])) : null,
       !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? "The account is left empty." : "No bank account found.") : null,
-      value("iban") && !amount ? h("p", { class: "muted small" }, "No separate amount to transfer is printed.") : null,
-      place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
+      h("div", { class: "pay-foot" }, value("iban") && !amount ? h("span", { class: "muted small" }, "No separate amount to transfer is printed.") : null, place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null),
     ].filter(Boolean));
     slots.picks?.changed();
   };
@@ -3214,7 +3270,7 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
   slots.summary?.(data.e_invoice && !data.e_invoice.error ? "E-invoice data" : data.analysis || !data.invoice_text_pending ? "PDF text" : "Waiting for the PDF text",
     warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : null);
   return { draw, offered, nodes: [view, code, ...(slots.notices ? [] : noticeNodes),
-    reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, h("summary", {}, "Edit"),
+    reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, editLabel,
       h("div", { class: "grid2" }, userRows), saveStatus,
       evidenceNodes.length ? [h("h4", {}, "What the document says"), ...evidenceNodes] : null,
       ...(slots.reading ? [] : readingNodes), slots.accounts)] };
@@ -6074,7 +6130,7 @@ function backupSettings() {
       const response = await fetch(instancePath("/api/backup/restore"), {
         method: "POST", headers: { "Content-Type": "application/zip" }, body: archive,
       });
-      if (response.status === 401) { showLogin(); return; }
+      if (response.status === 401) { showLogin(); refreshLogin(); return; }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not restore the backup.");
       file.value = "";
@@ -6518,7 +6574,7 @@ function apiCredentialsSettings() {
   }
   const name = inp("", { placeholder: "Credential name", "aria-label": "Credential name", maxlength: 100 });
   const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": "Credential organization" });
-  const scopes = ["read", "finance", "upload", "collect", "notify"].map((scope) => [scope, checkbox(scope === "read" ? "read (read only)" : scope, false)]);
+  const scopes = ["read", "finance", "upload", "collect", "notify", "edit", "erp"].map((scope) => [scope, checkbox({ read: "read (read only)", edit: "edit (includes read)", erp: "erp (includes read)" }[scope] || scope, false)]);
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
     const credentials = await api("GET", "/api/credentials");
@@ -6535,6 +6591,7 @@ function apiCredentialsSettings() {
     create.disabled = true;
     try {
       const selected = scopes.filter(([, option]) => option.input.checked).map(([scope]) => scope);
+      if (!selected.includes("read") && (selected.includes("edit") || selected.includes("erp"))) selected.unshift("read");
       if (!name.value.trim() || !selected.length) throw new Error("Enter a name and choose at least one scope");
       const response = await fetch("/api/credentials", { method: "POST", headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: JSON.stringify({ label: name.value.trim(), org_id: org.value, scopes: selected }) });
       if (!response.ok) throw new Error("Could not create credential; sign in and check the organization and scopes");
@@ -6546,7 +6603,7 @@ function apiCredentialsSettings() {
       toast("Credential downloaded once. Protect the file with chmod 600 before using it.");
     } catch (error) { fail(error); } finally { create.disabled = false; }
   } }, "Create and download");
-  section.append(h("p", { class: "muted" }, "Each credential belongs to one organization. Scopes are independent. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN."),
+  section.append(h("p", { class: "muted" }, "Each credential belongs to one organization. With edit, a program can correct and accept invoices, and with erp send them to the ERP. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN."),
     h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("Organization", null, org), rowItem("Scopes", null, h("div", { class: "row" }, scopes.map(([, option]) => option)))),
     h("div", { class: "row", style: "margin:14px 0" }, create), list);
   refresh().catch((error) => { list.textContent = error.message; });
@@ -6563,7 +6620,7 @@ function accountPage() {
   const body = h("div", { class: "page-body" });
   const main = h("main", { class: "main" }, pageHead("Your account", null), body);
   if (!person) {
-    body.append(h("p", { class: "muted" }, "You use BillCraft with the server password or without a sign-in. Administrators can give each person their own access under ", h("a", { href: "#/settings/people" }, "Settings → People"), "."));
+    body.append(h("p", { class: "muted" }, "You use BillCraft without a sign-in. Administrators can give each person their own access under ", h("a", { href: "#/settings/people" }, "Settings → People"), "."));
     return main;
   }
   const secret = (label, autocomplete) => inp("", { type: "password", "aria-label": label, autocomplete, maxlength: 1000 });
@@ -6585,7 +6642,7 @@ function accountPage() {
 }
 
 const ROLE_HINTS = {
-  admin: "Can do everything in all organizations, including all settings.",
+  admin: "Can do everything in all organizations, including all settings. Needs a passkey or codes from an app.",
   editor: "Can add, review, edit, delete and export invoices, edit vendors and start collecting. No settings.",
   reader: "Can see and download invoices. Cannot change anything.",
 };
@@ -6601,17 +6658,18 @@ async function adminRequest(method, path, body) {
 function peopleSettings() {
   const section = h("div", { class: "page-body" });
   if (!S.state.passwordProtected) {
-    section.append(h("p", { class: "muted" }, "Everyone who can open this BillCraft can do everything. To give people their own access, set BC_PASSWORD on the server, restart it and sign in with that password."));
+    section.append(h("p", { class: "muted" }, "Everyone who can open this BillCraft can do everything. To give people their own access, set BC_PASSWORD on the server, restart it and enter that password. You then create your own sign-in first."));
     return section;
   }
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
-    const { people, server_password: serverPassword } = await api("GET", "/api/people");
+    const { people, server_password: serverPassword, server_password_works: serverPasswordWorks } = await api("GET", "/api/people");
     const orgNames = (person) => person.all_organizations ? "All organizations"
       : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || "No organization";
-    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? person.passkeys === 1 ? "1 passkey" : `${person.passkeys} passkeys` : null, person.codes ? "Codes" : null].filter(Boolean).join(" · "),
-      h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": `${person.name} lost their device`, onclick: () => confirmBox("Lost device", `This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.`, "Remove passkeys and codes", async () => {
+    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? person.passkeys === 1 ? "1 passkey" : `${person.passkeys} passkeys` : null, person.codes ? "Codes" : null, person.role === "admin" && !person.passkeys && !person.codes ? "Sets up a second step at the next sign-in" : null].filter(Boolean).join(" · "),
+      h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": `${person.name} lost their device`, onclick: () => confirmBox("Lost device", `This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.${person.role === "admin" ? " They then set up a new second step." : ""}`, "Remove passkeys and codes", async () => {
         await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}/devices`);
+        if (person.id === S.state.person?.id) return location.reload();
         await refresh();
       }) }, "Lost device") : null, h("button", { class: "btn sm", "aria-label": `Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, "Edit"),
         h("button", { class: "btn sm danger", "aria-label": `Remove ${person.name}`, onclick: () => confirmBox("Remove person", `${person.name} is signed out at once and cannot sign in again.`, "Remove", async () => {
@@ -6619,10 +6677,10 @@ function peopleSettings() {
           if (person.id === S.state.person?.id) return location.reload();
           await refresh();
         }) }, "Remove")))));
-    if (!people.length) list.append(h("p", { class: "muted" }, "Nobody has their own access yet. Everyone signs in with the server password."));
-    note.textContent = !people.length ? "" : serverPassword
-      ? "The server password still signs in as an administrator. To turn that off once an administrator is in this list, set BC_PASSWORD to an empty value and restart BillCraft. If nobody can sign in any more, set a password there again."
-      : "The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and restart BillCraft.";
+    note.textContent = !serverPassword
+      ? "The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server and restart BillCraft."
+      : !serverPasswordWorks ? "The server password no longer works, because there is an administrator. If no administrator can sign in any more, set BC_PASSWORD_RESCUE=1 on the server and restart BillCraft."
+        : "Whoever knows the server password can add an administrator, because BC_PASSWORD_RESCUE is set. Remove that setting and restart BillCraft.";
   };
   const note = h("p", { class: "muted small" });
   section.append(h("p", { class: "muted" }, "Each person signs in with their own name and password. Backups do not contain people."),
@@ -6717,18 +6775,20 @@ function signInWays() {
   const passkeys = h("div", { class: "rows" }), codes = h("div", { class: "rows" });
   const load = async () => {
     const found = await api("GET", "/api/account/devices");
-    const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch(fail); return reply; };
+    const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch((error) => { if (!error.data?.needsSecondStep) fail(error); }); return reply; };
+    // What is left after one of them is gone. Administrators never get by with the password alone.
+    const admin = can("admin"), setUpAgain = "Administrators need a passkey or codes, so you then set one up again.";
     passkeys.replaceChildren(...found.passkeys.map((key) => rowItem(key.name, `${new URL(key.origin).host} · Added ${fmtTime(key.created_at)} · ${key.used_at ? `Last used ${fmtTime(key.used_at)}` : "Never used"}`,
-      h("button", { class: "btn sm danger", "aria-label": `Remove ${key.name}`, onclick: () => confirmWithPassword("Remove passkey", `“${key.name}” no longer signs you in. Your other devices have to sign in again.`, "Remove",
+      h("button", { class: "btn sm danger", "aria-label": `Remove ${key.name}`, onclick: () => confirmWithPassword("Remove passkey", `“${key.name}” no longer signs you in. Your other devices have to sign in again.${admin && !found.codes && found.passkeys.length === 1 ? ` ${setUpAgain}` : ""}`, "Remove",
         (password) => post(`/api/account/passkeys/${encodeURIComponent(key.id)}/remove`, password)) }, "Remove"))),
     rowItem("Add a passkey", passkeysWork() ? "Sign in with your fingerprint, face or PIN instead of a password." : "This needs an address with HTTPS and a browser with passkeys.",
       h("button", { class: "btn sm", disabled: !passkeysWork(), onclick: () => passkeyDialog(load) }, "Add passkey")));
     codes.replaceChildren(...found.codes ? [
-      rowItem("Codes from an authenticator app", "BillCraft asks for a code after your password. Passkeys need none.", h("button", { class: "btn sm danger", onclick: () => confirmWithPassword("Turn off codes", "Your password alone signs you in again.", "Turn off",
+      rowItem("Codes from an authenticator app", "BillCraft asks for a code after your password. Passkeys need none.", h("button", { class: "btn sm danger", onclick: () => confirmWithPassword("Turn off codes", !admin ? "Your password alone signs you in again." : found.passkeys.length ? "Then only your passkeys sign you in." : setUpAgain, "Turn off",
         (password) => post("/api/account/codes/remove", password)) }, "Turn off")),
       rowItem("Recovery codes", `${found.recovery_codes} left. Each works once if you lose your phone.`, h("button", { class: "btn sm", onclick: () => confirmWithPassword("New recovery codes", "The earlier ones stop working.", "Create",
         async (password) => showRecoveryCodes((await post("/api/account/recovery-codes", password)).recovery_codes)) }, "New codes")),
-    ] : [rowItem("Codes from an authenticator app", "Off. Your password alone signs you in.", h("button", { class: "btn sm", onclick: () => codesDialog(load).catch(fail) }, "Set up"))]);
+    ] : [rowItem("Codes from an authenticator app", !admin ? "Off. Your password alone signs you in." : "Off. Only your passkeys sign you in. Turn codes on too, so that you can still sign in if you lose them.", h("button", { class: "btn sm", onclick: () => codesDialog(load).catch(fail) }, "Set up"))]);
   };
   queueMicrotask(() => load().catch(fail));
   return [h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), "Passkeys"), passkeys),
@@ -6819,7 +6879,7 @@ function serverSettings() {
     h("div", { class: "rows" },
       rowItem("Browser for website integrations", S.state.browserFound ? "Found" : "Not found: install Chromium or set CHROME_PATH (the Docker image includes it)", h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? "Ready" : "Missing")),
       rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
-      rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
+      rowItem("Sign-in", S.state.passwordProtected ? "People sign in with their own name" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
       credentialStorageRow(S.state.credentialStorage),
       versionRow(S.state.version, S.state.newerRelease),
       rowItem("Check for new versions", "Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself.", updatesOn)), apiCredentialsSettings());
@@ -9078,11 +9138,12 @@ function integrationPage(id) {
 }
 
 // ---------- login & start ----------
+// The page that stands in for the app until the sign-in is complete, or false.
 let loginVisible = false;
 function showLogin() {
   clearTimeout(pollTimer);
-  if (loginVisible) return;
-  loginVisible = true;
+  if (loginVisible === "login") return;
+  loginVisible = "login";
   const name = account.people ? h("input", { type: "text", placeholder: "Name", "aria-label": "Name", autocomplete: "username", style: "width:100%;margin:12px 0 0" }) : null;
   const pw = h("input", { type: "password", placeholder: "Password", "aria-label": "Password", autocomplete: "current-password", style: "width:100%;margin:12px 0" });
   // Someone else can sign in here than before.
@@ -9102,7 +9163,7 @@ function showLogin() {
       hint.textContent = "Enter the code from your authenticator app, or one of your recovery codes.";
       pw.after(code);
       code.focus();
-    } catch (e) { fail(e); } finally { sending = false; }
+    } catch (e) { fail(e); refreshLogin(); } finally { sending = false; }
   };
   const passkey = account.passkeys && passkeysWork() ? h("button", { class: "btn", style: "width:100%;justify-content:center;margin-top:8px", onclick: async () => {
     passkey.disabled = true;
@@ -9111,9 +9172,65 @@ function showLogin() {
   const enter = (e) => { if (e.key === "Enter") go(); };
   name?.addEventListener("keydown", enter);
   pw.addEventListener("keydown", enter);
-  const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Leave the name empty to use the password of this server." : "Enter your name and password.");
+  const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server." : "Enter your name and password.");
   $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"), passkey)));
   (name || pw).focus();
+}
+
+/** What the login page offers can have changed since this page was opened. */
+async function refreshLogin() {
+  const auth = await fetch(instancePath("/api/auth")).then((reply) => reply.json()).catch(() => null);
+  const now = auth && { people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword };
+  if (!now || loginVisible !== "login" || Object.keys(now).every((key) => now[key] === !!account[key])) return;
+  const field = (label) => $(`.login input[aria-label="${label}"]`);
+  if (field("Code")) return;
+  const typed = ["Name", "Password"].map((label) => [label, field(label)?.value]);
+  account = { ...account, ...now };
+  loginVisible = false;
+  showLogin();
+  for (const [label, value] of typed) if (value && field(label)) field(label).value = value;
+}
+
+/** Someone entered the server password, which only creates an administrator. */
+function showNewAdministrator() {
+  clearTimeout(pollTimer);
+  if (loginVisible === "administrator") return;
+  loginVisible = "administrator";
+  const input = (label, attrs) => h("input", { type: "password", placeholder: label, "aria-label": label, maxlength: 1000, autocomplete: "new-password", style: "width:100%;margin-top:8px", ...attrs });
+  const name = input("Your name", { type: "text", maxlength: 100, autocomplete: "username" }), password = input("New password"), again = input("Repeat the password");
+  const go = async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      if (!name.value.trim()) throw new Error("Enter a name");
+      if (password.value !== again.value) throw new Error("The passwords are different");
+      await api("POST", "/api/administrator", { name: name.value, password: password.value });
+      await start();
+    } catch (error) { fail(error); } finally { button.disabled = false; }
+  };
+  const button = h("button", { class: "btn primary", style: "width:100%;justify-content:center;margin:12px 0 8px", onclick: go }, "Continue");
+  for (const field of [name, password, again]) field.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Create your sign-in"),
+    h("p", { class: "muted small" }, account.people ? "The password of this server only adds an administrator. If you already have your own sign-in, sign out and enter your name."
+      : "The password of this server is only for the setup. From now on, you sign in as an administrator with your own name and a second step."),
+    name, password, again, h("p", { class: "muted small" }, "The password needs at least 10 characters."), button,
+    h("button", { class: "btn ghost", onclick: signOut }, "Sign out"))));
+  name.focus();
+}
+
+/** An administrator signed in, but has to set up a passkey or codes before anything else. */
+function showSecondStep() {
+  clearTimeout(pollTimer);
+  if (loginVisible === "setup") return;
+  loginVisible = "setup";
+  const saved = async () => { S.state = null; await start(); };
+  const wide = "width:100%;justify-content:center;margin-top:8px", works = passkeysWork();
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Set up a second step"),
+    h("p", { class: "muted small" }, "Administrators can change everything, so a password alone is not enough for them. Choose one now. You can add the other one later under your account."),
+    h("button", { class: `btn${works ? " primary" : ""}`, style: wide, disabled: !works, onclick: () => passkeyDialog(saved) }, icon("key"), "Add a passkey"),
+    h("button", { class: `btn${works ? "" : " primary"}`, style: wide, onclick: () => codesDialog(saved).catch(fail) }, "Use codes from an app"),
+    h("p", { class: "muted small" }, works ? "A passkey uses your fingerprint, face or PIN on this address." : "Passkeys need an address with HTTPS and a browser with passkeys."),
+    h("button", { class: "btn ghost", onclick: signOut }, "Sign out"))));
 }
 
 /** Someone signed in, but sees no organization yet. */
@@ -9184,6 +9301,8 @@ async function start() {
     const auth = await fetch(instancePath("/api/auth")).then((r) => r.json());
     account = { ...account, people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword, role: auth.role || "admin" };
     if (auth.required && !auth.signedIn) return showLogin();
+    if (auth.needsAdministrator) return showNewAdministrator();
+    if (auth.needsSecondStep) return showSecondStep();
     await reload();
     loginVisible = false;
     if (!await openFromErp()) {
@@ -9192,6 +9311,7 @@ async function start() {
     }
     poll();
   } catch (e) {
+    if (e.data?.needsAdministrator || e.data?.needsSecondStep) return;
     if (e.status === 403) { loginVisible = false; showNoOrganization(e.message); }
     else if (e.message !== "Please sign in") $("#root").replaceChildren(h("div", { class: "boot" }, "Could not load: " + e.message));
   }

@@ -13,23 +13,14 @@ async fn container_logs_report_registry_success_and_git_startup_failure() -> any
         .stderr(Stdio::from(logs.reopen()?));
     let server = Server::start_with_command("serve", "127.0.0.1", 0, cmd);
     let client = reqwest::Client::new();
-    let login = client
-        .post(format!("{}/api/login", server.url))
-        .json(&json!({"password": PASSWORD}))
-        .send()
-        .await?;
-    let cookie = login.headers()[reqwest::header::SET_COOKIE]
-        .to_str()?
-        .split(';')
-        .next()
-        .unwrap();
+    let cookie = server.sign_in(&client).await;
 
     let response = client
         .get(format!(
             "{}/api/plugins/catalog?source=official",
             server.url
         ))
-        .header(reqwest::header::COOKIE, cookie)
+        .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await?;
     assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
@@ -38,7 +29,7 @@ async fn container_logs_report_registry_success_and_git_startup_failure() -> any
     std::fs::write(folder.path().join("invalid.json"), "{}")?;
     let source: Value = client
         .post(format!("{}/api/plugin-sources", server.url))
-        .header(reqwest::header::COOKIE, cookie)
+        .header(reqwest::header::COOKIE, &cookie)
         .json(&json!({"name": "Test registry", "source_type": "local", "location": folder.path()}))
         .send()
         .await?
@@ -51,7 +42,7 @@ async fn container_logs_report_registry_success_and_git_startup_failure() -> any
             server.url,
             source["id"].as_str().unwrap()
         ))
-        .header(reqwest::header::COOKIE, cookie)
+        .header(reqwest::header::COOKIE, &cookie)
         .send()
         .await?;
     assert!(response.status().is_success());
@@ -111,22 +102,13 @@ async fn container_logs_include_git_exit_status_and_individual_file_failures() -
             .stderr(Stdio::from(logs.reopen()?));
         let server = Server::start_with_command("serve", "127.0.0.1", 0, cmd);
         let client = reqwest::Client::new();
-        let login = client
-            .post(format!("{}/api/login", server.url))
-            .json(&json!({"password": PASSWORD}))
-            .send()
-            .await?;
-        let cookie = login.headers()[reqwest::header::SET_COOKIE]
-            .to_str()?
-            .split(';')
-            .next()
-            .unwrap();
+        let cookie = server.sign_in(&client).await;
         let response = client
             .get(format!(
                 "{}/api/plugins/catalog?source=official",
                 server.url
             ))
-            .header(reqwest::header::COOKIE, cookie)
+            .header(reqwest::header::COOKIE, &cookie)
             .send()
             .await?;
         assert_eq!(response.status().is_success(), operation == "show");

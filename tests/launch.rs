@@ -87,19 +87,7 @@ async fn headless_and_serve_start_authenticated_web_interface_without_a_window()
             .unwrap()
             .status()
             .is_success());
-        let login = client
-            .post(format!("{}/api/login", server.url))
-            .json(&serde_json::json!({"password": "launch-test-password"}))
-            .send()
-            .await
-            .unwrap();
-        assert!(login.status().is_success());
-        let cookie = login.headers()[reqwest::header::SET_COOKIE]
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap();
+        let cookie = server.sign_in(&client).await;
         assert!(client
             .get(format!("{}/api/state", server.url))
             .header(reqwest::header::COOKIE, cookie)

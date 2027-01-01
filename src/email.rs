@@ -616,7 +616,8 @@ pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
 }
 
 /// The log line for an attachment that is already saved.
-fn skipped(name: &str, prior: &Document) -> String {
+/// The line in the run log for a file that is already there.
+pub(crate) fn skipped(name: &str, prior: &Document) -> String {
     let name = if name.is_empty() {
         "an attachment"
     } else {

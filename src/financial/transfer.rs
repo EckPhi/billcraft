@@ -338,6 +338,13 @@ pub struct ActionInput {
     action: Action,
 }
 
+impl ActionInput {
+    /// The other actions say that a person checked the ERP.
+    pub fn safe(&self) -> bool {
+        matches!(self.action, Action::Retry | Action::Cancel)
+    }
+}
+
 pub(super) fn now() -> i64 {
     Utc::now().timestamp()
 }

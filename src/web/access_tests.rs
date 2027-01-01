@@ -5,7 +5,7 @@ use tower::ServiceExt;
 pub(super) struct Server {
     router: Router,
     pub app: Arc<App>,
-    _directory: tempfile::TempDir,
+    _directory: Option<tempfile::TempDir>,
 }
 
 pub(super) struct Answer {
@@ -44,7 +44,17 @@ impl Server {
         Server {
             router,
             app,
-            _directory: directory,
+            _directory: Some(directory),
+        }
+    }
+
+    /// The same data after a restart with BC_PASSWORD_RESCUE.
+    pub fn with_rescue(&self) -> Self {
+        let app = self.app.clone();
+        Server {
+            router: router_with_rescue(app.clone(), Some("server".into()), true, None),
+            app,
+            _directory: None,
         }
     }
 
@@ -109,6 +119,13 @@ impl Server {
         self.send("", "POST", "/api/login", None, body).await
     }
 
+    /// Signs in and turns codes on, as administrators have to.
+    pub async fn sign_in_secured(&self, name: &str) -> String {
+        let cookie = self.sign_in(name).await;
+        self.use_codes(&cookie).await;
+        cookie
+    }
+
     pub async fn sign_in(&self, name: &str) -> String {
         let password = if name.is_empty() {
             "server"
@@ -131,7 +148,7 @@ async fn people_sign_in_with_their_name_beside_the_server_password() {
     let auth = server.get("", "/api/auth").await.body;
     assert_eq!(
         auth,
-        json!({"required": true, "signedIn": false, "role": null, "people": false, "serverPassword": true, "passkeys": false})
+        json!({"required": true, "signedIn": false, "role": null, "people": false, "serverPassword": true, "passkeys": false, "needsAdministrator": false, "needsSecondStep": false})
     );
     // Clients that know no names, such as an older page, still sign in.
     let old = json!({"password": "server"});
@@ -155,10 +172,11 @@ async fn people_sign_in_with_their_name_beside_the_server_password() {
     let state = server.get(&cookie, "/api/state").await.body;
     assert_eq!(state["person"]["name"], "Ánna Editor");
     assert_eq!(state["role"], "editor");
-    let admin = server.sign_in("").await;
-    let state = server.get(&admin, "/api/state").await.body;
-    assert_eq!(state["person"], Value::Null);
-    assert_eq!(state["role"], "admin");
+    // The server password alone shows nothing.
+    let setup = server.sign_in("").await;
+    let state = server.get(&setup, "/api/state").await;
+    assert_eq!(state.status, StatusCode::FORBIDDEN);
+    assert_eq!(state.body["needsAdministrator"], true);
 }
 
 #[tokio::test]
@@ -201,7 +219,7 @@ async fn a_role_limits_what_a_person_can_do() {
     server.add("Admin", "admin", &[]);
     let reader = server.sign_in("Reader").await;
     let editor = server.sign_in("Editor").await;
-    let admin = server.sign_in("Admin").await;
+    let admin = server.sign_in_secured("Admin").await;
     let accept = json!({"ids": ["doc-first"], "status": "accepted"});
     let theme = json!({"theme": "dark"});
     for (cookie, edits, manages) in [
@@ -311,7 +329,14 @@ async fn administrators_see_which_organization_waits_for_a_sign_in() {
 async fn a_new_password_ends_the_other_sessions() {
     let server = Server::new(Some("server"));
     let id = server.add("Admin", "admin", &[]);
-    let [own, other] = [server.sign_in("Admin").await, server.sign_in("Admin").await];
+    let own = server.sign_in("Admin").await;
+    let (_, _, codes) = server.use_codes(&own).await;
+    let sign_in = async |password, code: &str| {
+        let body = json!({"name": "Admin", "password": password, "code": code});
+        let answer = server.send("", "POST", "/api/login", None, body).await;
+        answer.cookie.unwrap()
+    };
+    let other = sign_in("long enough", &codes[0]).await;
     let path = format!("/api/people/{id}");
     let input = json!({"name": "Admin", "role": "admin", "password": "another password"});
     let changed = server.send(&own, "PATCH", &path, None, input).await;
@@ -321,8 +346,7 @@ async fn a_new_password_ends_the_other_sessions() {
     assert_eq!(status(&own).await.status, StatusCode::OK);
     assert_eq!(status(&other).await.status, StatusCode::UNAUTHORIZED);
     // A change without a new password keeps everyone signed in.
-    let other = server.try_sign_in("Admin", "another password").await;
-    let other = other.cookie.unwrap();
+    let other = sign_in("another password", &codes[1]).await;
     let input = json!({"name": "Administrator", "role": "admin"});
     let changed = server.send(&own, "PATCH", &path, None, input).await;
     assert_eq!(changed.status, StatusCode::OK);
@@ -349,9 +373,12 @@ async fn plugins_say_little_to_people_without_the_settings() {
 async fn the_browser_window_closes_when_an_administrator_loses_access() {
     let server = Server::new(Some("server"));
     let id = server.add("Admin", "admin", &[]);
+    let cookie = server.sign_in("Admin").await;
+    server.use_codes(&cookie).await;
     let stamp = server.app.store.person(&id).unwrap().unwrap().stamp;
     let session = access::Session {
         person: Some((id.clone(), stamp)),
+        second_step: true,
         since: Instant::now(),
     };
     let web = Web {
@@ -362,6 +389,7 @@ async fn the_browser_window_closes_when_an_administrator_loses_access() {
         sign_in_ceremonies: Default::default(),
         add_ceremonies: Default::default(),
         password: Some("server".into()),
+        password_rescue: false,
         upload_token: None,
         notified: Default::default(),
     };
@@ -383,7 +411,8 @@ async fn the_browser_window_closes_when_an_administrator_loses_access() {
 async fn changes_to_a_person_count_at_once() {
     let server = Server::new(Some("server"));
     let id = server.add("Person", "editor", &["first"]);
-    let admin = server.sign_in("").await;
+    server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
     let cookie = server.sign_in("Person").await;
     let path = format!("/api/people/{id}");
     let change = |body: Value| server.send(&admin, "PATCH", &path, None, body);
@@ -445,7 +474,7 @@ async fn a_server_with_people_never_opens_up() {
     );
     let empty = server.try_sign_in("", "").await;
     assert_eq!(empty.status, StatusCode::UNAUTHORIZED);
-    let admin = server.sign_in("Admin").await;
+    let admin = server.sign_in_secured("Admin").await;
     // The last administrator has to stay.
     let path = format!("/api/people/{id}");
     let removed = server.send(&admin, "DELETE", &path, None, Value::Null);

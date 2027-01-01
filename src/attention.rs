@@ -6,7 +6,7 @@ use crate::export::booking::schedule;
 use crate::financial::bank::{self, Doubt, Payments, Status};
 use crate::financial::contract::Money;
 use crate::financial::sync;
-use crate::invoice_details::Field;
+use crate::invoice_details::{Field, PaymentMethod};
 use crate::mail_check::Verdict;
 use crate::missing_invoices::{self, Entry, Late, Rhythm};
 use crate::model::*;
@@ -179,6 +179,18 @@ struct Counts {
     unknown: usize,
     /// Without a record in the ERP, so nothing is known about a payment.
     not_in_erp: usize,
+}
+
+impl Overview {
+    /// Leaves out everything that comes from bank data.
+    pub fn without_payments(mut self) -> Self {
+        self.issues
+            .retain(|issue| issue.kind != Kind::BankData && !about_payment(&issue.id));
+        self.totals.clear();
+        self.payments = None;
+        self.bank_data_old = false;
+        self
+    }
 }
 
 #[derive(Serialize)]
@@ -359,7 +371,14 @@ impl Builder<'_> {
                     counts.open += 1;
                     let Lateness { late, proven } = lateness(self.org, due, found.covered, today);
                     let partial = found.status == Status::Partial;
-                    let note = if partial { "Partly paid" } else { "Unpaid" };
+                    let note = match doc.invoice_details.payment_method() {
+                        _ if partial => "Partly paid",
+                        Some(PaymentMethod::DirectDebit) => "Not collected by the vendor yet",
+                        Some(PaymentMethod::Paid) => {
+                            "Marked as already paid, but the ERP has no payment"
+                        }
+                        Some(PaymentMethod::Transfer) | None => "Unpaid",
+                    };
                     certain = !found.pending && proven && !(partial && found.covered.is_none());
                     match due {
                         // The rest may be on its way, so nobody should pay it again.
@@ -893,6 +912,12 @@ pub struct Input {
     action: Action,
     #[serde(default)]
     reason: String,
+}
+
+impl Input {
+    pub fn about_payment(&self) -> bool {
+        about_payment(&self.issue) || self.issue.split(':').next() == Some("bank_data")
+    }
 }
 
 pub(crate) enum Refused {

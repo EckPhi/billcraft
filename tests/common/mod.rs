@@ -1,7 +1,11 @@
 //! A real `billcraft` server process with a disposable data folder, shared by integration tests.
 // Each test crate uses a different subset of these helpers.
 #![allow(dead_code)]
+use serde_json::{json, Value};
 use std::process::{Command, Stdio};
+
+#[path = "../../src/totp.rs"]
+mod totp;
 
 pub const PASSWORD: &str = "launch-test-password";
 
@@ -15,6 +19,7 @@ pub fn command() -> Command {
         "BC_API_TOKEN",
         "BC_API_TOKEN_FILE",
         "BC_UPLOAD_TOKEN",
+        "BC_PASSWORD_RESCUE",
     ] {
         command.env_remove(key);
     }
@@ -27,6 +32,7 @@ pub fn command() -> Command {
 pub struct Server {
     child: std::process::Child,
     _data: tempfile::TempDir,
+    administrator: std::sync::OnceLock<String>,
     pub url: String,
 }
 
@@ -68,11 +74,38 @@ impl Server {
         let mut server = Self {
             child,
             _data: data,
+            administrator: Default::default(),
             url: String::new(),
         };
         server.url = receiver
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("server startup timed out");
         server
+    }
+
+    /// The cookie of an administrator with codes. The server password creates them the first time.
+    pub async fn sign_in(&self, client: &reqwest::Client) -> String {
+        if let Some(cookie) = self.administrator.get() {
+            return cookie.clone();
+        }
+        let send = async |cookie: &str, path: &str, body: Value| {
+            let url = format!("{}{path}", self.url);
+            let request = client.post(url).header("cookie", cookie).json(&body);
+            let response = request.send().await.unwrap();
+            assert!(response.status().is_success(), "{path}");
+            response
+        };
+        let login = send("", "/api/login", json!({"password": PASSWORD})).await;
+        let cookie = login.headers()["set-cookie"].to_str().unwrap();
+        let cookie = cookie.split(';').next().unwrap();
+        let person = json!({"name": "Administrator", "password": PASSWORD});
+        send(cookie, "/api/administrator", person).await;
+        let codes = send(cookie, "/api/account/codes/start", json!({})).await;
+        let codes: Value = codes.json().await.unwrap();
+        let secret = codes["secret"].as_str().unwrap();
+        let code = totp::now_code(secret).unwrap();
+        let codes = json!({"password": PASSWORD, "secret": secret, "code": code});
+        send(cookie, "/api/account/codes", codes).await;
+        self.administrator.get_or_init(|| cookie.into()).clone()
     }
 }

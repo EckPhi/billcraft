@@ -39,6 +39,12 @@ pub struct Credential {
     pub revoked_at: Option<String>,
 }
 
+impl Credential {
+    pub fn has(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|known| known == scope)
+    }
+}
+
 impl Store {
     pub fn create_api_credential(
         &self,
@@ -54,9 +60,14 @@ impl Store {
             !scopes.is_empty()
                 && scopes.iter().all(|s| matches!(
                     s.as_str(),
-                    "read" | "finance" | "upload" | "collect" | "notify"
+                    "read" | "finance" | "upload" | "collect" | "notify" | "edit" | "erp"
                 )),
-            "Choose read, finance, upload, collect, or notify scopes"
+            "Choose read, finance, upload, collect, notify, edit, or erp scopes"
+        );
+        let has = |name: &str| scopes.iter().any(|scope| scope == name);
+        ensure!(
+            has("read") || !(has("edit") || has("erp")),
+            "The edit and erp scopes also need read"
         );
         // Hold state while persisting, matching Store's state -> database lock order.
         self.read(|state| {

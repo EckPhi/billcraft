@@ -7,7 +7,10 @@ Use **Upload scan** in the Inbox to add a PDF, PNG or JPEG for review. Image upl
 stored as a one-page PDF preview with the original orientation applied.
 
 A file from an email or an upload starts without an invoice ID. BillCraft shows the file name instead, but
-never sends it to the ERP as the invoice number.
+never sends it to the ERP as the invoice number. The Inbox fills in the number and the date that it reads in the PDF.
+Until you accept or save them, the document has the day it arrived as its date. Versions before 2.11 saved the file
+name as the invoice ID. BillCraft corrects that for files that still wait in the Inbox, if the printed number is a part
+of that name and nobody filled in other values.
 
 ## PDFs from emails that are not invoices
 
@@ -84,7 +87,7 @@ answer too.
 ## The same invoice from two sources
 
 A supplier can email an invoice that a plugin also downloads from the website, often as a slightly different PDF.
-Identical files are recognized by their content. For other files, BillCraft compares the invoice numbers of emails,
+Identical files are recognized by their content: the second one is not saved, and the run log names the first. For other files, BillCraft compares the invoice numbers of emails,
 uploads, scans and collected documents in the organization, without spaces and punctuation. For collected documents, it
 also reads the number in the PDF, because some websites use another ID. It asks **Is this the same
 invoice?** in these cases:
@@ -175,7 +178,18 @@ Inbox shows the original file. Only the first 20 pages can be used.
 - Questions that need an answer, such as "Is this a credit note?", are at the top. So is the notice about vendor
   details that differ from the invoice.
 - A value from the document is only offered below a field if the field has something else.
-- **Pay to** has one set of bank details. **Confirm account** saves what the document says as reviewed
+- **How it is paid** says whether you transfer the amount, the vendor collects it by direct debit ("Lastschrift"), or it is
+  already paid. BillCraft fills it in from a clear sentence, a label such as "Zahlungsart" or the e-invoice data. An
+  invoice that prints an account and says nothing else is a transfer. Offers and conditions, such as "You can also pay by
+  direct debit", and sentences that contradict each other leave it at **Not clear yet**, and the sentence is shown at the
+  top. The same goes for deposits, an amount or a due date that is still open next to "paid", payment by card and e-invoice data that says something else
+  than the page. Your choice counts once you save or accept the invoice.
+- For **Direct debit** and **Already paid**, the bank details are folded away, because the printed account can be your own.
+  There is no QR code to pay, and the ERP gets only bank details that you confirmed. The choice itself is not sent to the
+  ERP and never counts as a payment. It only changes what **Open Issues** says about an unpaid invoice.
+- The payee is shown only if it is not the vendor, for example a factoring company. Check then why somebody else gets the
+  money. A legal form such as "GmbH" makes no difference.
+- **Payment** has one set of bank details. **Confirm account** saves what the document says as reviewed
   payment details. If the document has different values, BillCraft says so and offers no confirmation.
   **Edit** opens your own values, the comparison of printed and QR values, and the printed payment accounts.
 - Line items and tax, vendor details, bill-to details and other fields are in closed sections with a short
@@ -242,8 +256,9 @@ independently of the transfer amount.
 
 The payment panel also shows bank details and transfer references printed in the body or footer
 of an ordinary invoice. Review the source page before adopting them. An ordinary invoice can
-show an IBAN and BIC without a separate slip. Direct-debit or prior-payment text triggers a
-review message and suppresses a suggested transfer amount.
+show an IBAN and BIC without a separate slip. Direct-debit or prior-payment text
+suppresses a suggested transfer amount. It also triggers a review message, in the Inbox only until it is chosen how the
+invoice is paid.
 
 The panel distinguishes an ordinary invoice, an invoice with an attached printed payment slip,
 and a standalone payment slip. Unreadable or incomplete page coverage is shown as uncertain.
@@ -280,12 +295,13 @@ starts a payment.
 
 If there is no code, the page says why:
 
-- **Missing or unsuitable details.** The code needs a confirmed IBAN, a payee, an amount to pay and euros. The invoice total
+- **Missing or unsuitable details.** The code needs a confirmed IBAN, an amount to pay and euros. Without a saved
+  payee, it has the name of the vendor and says so. The invoice total
   never replaces a missing amount to pay. An account outside the European Economic Area also needs the BIC, and one
   outside SEPA gets no code.
 - **Another IBAN.** The IBAN differs from the one saved for the vendor, or the vendor has other bank details in the ERP and
   nobody has decided which ones are right.
-- **Nothing to pay.** The invoice is paid, cancelled or without an open amount in the ERP. Credit notes and ignored documents
+- **Nothing to pay.** The invoice is saved as **Direct debit** or **Already paid**, or it is paid, cancelled or without an open amount in the ERP. Credit notes and ignored documents
   have no code either, and neither has an invoice while a question is open: whether it is a credit note, or the same
   invoice as another document.
 - **Contradictions.** The amounts, payments and bookings in the ERP do not fit together, or a part is paid and the ERP does

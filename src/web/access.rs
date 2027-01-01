@@ -7,8 +7,11 @@ use axum::http::{HeaderValue, Method};
 pub(super) const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 pub(super) struct Session {
-    /// The ID and stamp of the person. None if someone signed in with the server password.
+    /// The ID and stamp of the person. None if someone entered the server password, and has no
+    /// sign-in of their own yet.
     pub person: Option<(String, String)>,
+    /// Whether the person used a passkey or a code, or set one up since.
+    pub second_step: bool,
     pub since: Instant,
 }
 
@@ -99,9 +102,13 @@ impl Attempts {
 /// The sender of a request that is not automation.
 #[derive(Clone, Debug)]
 pub(super) enum Caller {
-    /// The server password, or a server without any sign-in. May do everything.
+    /// A server without any sign-in. May do everything.
     Server,
+    /// Someone who entered the server password. May only create an administrator, and becomes it.
+    Setup,
     Person(Person),
+    /// An administrator without a passkey and codes. May only set one of them up.
+    Unsecured(Person),
 }
 
 impl Caller {
@@ -109,6 +116,7 @@ impl Caller {
         match self {
             Caller::Server => Role::Admin,
             Caller::Person(person) => person.role,
+            Caller::Setup | Caller::Unsecured(_) => Role::Reader,
         }
     }
 
@@ -116,9 +124,19 @@ impl Caller {
         match self {
             Caller::Server => true,
             Caller::Person(person) => person.sees(org),
+            Caller::Setup | Caller::Unsecured(_) => false,
         }
     }
 }
+
+/// What an administrator may do before they have a passkey or codes.
+const SECOND_STEP: &[(&str, &str)] = &[
+    ("GET", "/api/account/devices"),
+    ("POST", "/api/account/passkeys/start"),
+    ("POST", "/api/account/passkeys"),
+    ("POST", "/api/account/codes/start"),
+    ("POST", "/api/account/codes"),
+];
 
 /// Requests for readers and editors. Every other one needs an administrator, so that a new route
 /// is closed until someone adds it here. `{}` stands for one part of the path.
@@ -130,6 +148,7 @@ const READER: &[(&str, &[&str])] = &[
             "/api/settings",
             "/api/orgs",
             "/api/documents",
+            "/api/documents/{}",
             "/api/invoices",
             "/api/documents/zip",
             "/api/documents/{}/pdf",
@@ -151,6 +170,7 @@ const READER: &[(&str, &[&str])] = &[
             "/api/attention",
             "/api/run",
             "/api/runs",
+            "/api/erp-states",
             "/api/erp-transfers/{}",
             "/api/erp-links/{}",
             "/api/erp-payments/{}",
@@ -180,6 +200,7 @@ const EDITOR: &[(&str, &[&str])] = &[
     (
         "GET",
         &[
+            "/api/erp-connections",
             "/api/erp-mappings",
             "/api/booking-exports",
             "/api/vendors/{}/merge/{}",
@@ -286,6 +307,13 @@ pub(super) fn protected(web: &Web) -> anyhow::Result<bool> {
     Ok(web.password.is_some() || web.app.store.has_people()?)
 }
 
+/// Whether the server password still creates administrators. It has no second step, so it stops
+/// once an administrator has one. The person who runs the server can allow it with a setting.
+pub(super) fn server_password_works(web: &Web) -> anyhow::Result<bool> {
+    Ok(web.password.is_some()
+        && (web.password_rescue || !web.app.store.has_secured_administrator()?))
+}
+
 pub(super) fn storage_unavailable() -> (StatusCode, Json<Value>) {
     err(
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -305,7 +333,7 @@ pub(super) fn caller(
     if !protected(web).map_err(failed)? {
         return Ok(Some(Caller::Server));
     }
-    let person = {
+    let (person, second_step) = {
         let mut sessions = web.sessions.lock().unwrap();
         let Some(token) = session_cookie(headers) else {
             return Ok(None);
@@ -317,15 +345,29 @@ pub(super) fn caller(
             sessions.remove(&token);
             return Ok(None);
         }
-        session.person.clone()
+        (session.person.clone(), session.second_step)
     };
     match person {
-        None => Ok(Some(Caller::Server)),
+        None => {
+            let works = server_password_works(web).map_err(failed)?;
+            Ok(works.then_some(Caller::Setup))
+        }
         // Read again for every request, so that a change of the rights counts at once.
         Some((id, stamp)) => {
             let person = web.app.store.person(&id).map_err(failed)?;
-            let person = person.filter(|person| person.stamp == stamp);
-            Ok(person.map(Caller::Person))
+            let Some(person) = person.filter(|person| person.stamp == stamp) else {
+                return Ok(None);
+            };
+            if person.role != Role::Admin {
+                return Ok(Some(Caller::Person(person)));
+            }
+            let secured = web.app.store.is_secured_administrator(&id);
+            Ok(match (secured.map_err(failed)?, second_step) {
+                (true, true) => Some(Caller::Person(person)),
+                // Only the password so far, for example before they became an administrator.
+                (true, false) => None,
+                (false, _) => Some(Caller::Unsecured(person)),
+            })
         }
     }
 }
@@ -337,6 +379,23 @@ pub(super) fn admit(
     caller: &Caller,
     req: &mut Request,
 ) -> Result<(), (StatusCode, Json<Value>)> {
+    if let Caller::Setup = caller {
+        if *req.method() == Method::POST && req.uri().path() == "/api/administrator" {
+            return Ok(());
+        }
+        let message = "The server password only creates an administrator. Do that first";
+        let refused = json!({"error": message, "needsAdministrator": true});
+        return Err((StatusCode::FORBIDDEN, Json(refused)));
+    }
+    if let Caller::Unsecured(_) = caller {
+        let request = (req.method().as_str(), req.uri().path());
+        if SECOND_STEP.contains(&request) {
+            return Ok(());
+        }
+        let message = "Administrators need a passkey or codes from an app. Set one up first";
+        let refused = json!({"error": message, "needsSecondStep": true});
+        return Err((StatusCode::FORBIDDEN, Json(refused)));
+    }
     if caller.role() < needed(req.method(), req.uri().path()) {
         return Err(err(
             StatusCode::FORBIDDEN,

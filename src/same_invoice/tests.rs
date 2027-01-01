@@ -504,3 +504,95 @@ async fn a_collected_credit_note_waits_for_the_number_in_its_pdf() {
     assert_eq!(world.doc("same").status, DocStatus::Pending);
     world.exported("other").await;
 }
+
+/// A file in the Inbox as versions before 2.11 saved it.
+fn from_old_version(world: &World, id: &str, number: &str) {
+    world.upload(id);
+    world.edit(id, |doc| {
+        (doc.invoice_id, doc.status) = (number.into(), DocStatus::Pending);
+        (doc.same_invoice, doc.type_check) = (None, None);
+        doc.metadata.clear();
+    });
+}
+
+#[tokio::test]
+async fn a_file_name_that_an_older_version_saved_as_the_number_is_replaced() {
+    let world = World::new();
+    from_old_version(&world, "mail", "Rechnung_RE-2026-17_AN-80_1067");
+    world.read("mail", INVOICE);
+    let doc = world.doc("mail");
+    assert_eq!(doc.invoice_id, "");
+    assert_eq!(doc.file_name(), "Rechnung_RE-2026-17_AN-80_1067.pdf");
+    assert!(!open(&doc));
+    // A copy from the website with other bytes is recognized.
+    world.add("portal", json!({"invoice_id": "630:380"}));
+    world.read("portal", INVOICE);
+    assert_eq!(world.with("portal"), ["mail"]);
+}
+
+#[tokio::test]
+async fn a_number_that_can_be_from_a_person_stays() {
+    let world = World::new();
+    let printed = format!("{INVOICE}Kennung: AB RE-2026-17\n");
+    for (id, number, content) in [
+        ("same", "RE 2026/17", INVOICE),
+        ("other", "Scan_0815", INVOICE),
+        ("printed", "AB-RE-2026-17", printed.as_str()),
+    ] {
+        from_old_version(&world, id, number);
+        world.read(id, content);
+        assert_eq!(world.doc(id).invoice_id, number);
+    }
+    let name = "Rechnung_RE-2026-17_1067";
+    for (id, change) in [
+        (
+            "amount",
+            (|doc| doc.amount = Some(119.0)) as fn(&mut Document),
+        ),
+        ("accepted", |doc| doc.status = DocStatus::Accepted),
+        ("scan", |doc| doc.provider = "scan".into()),
+        ("reviewed", |doc| {
+            let reviewed = json!(["invoice_id"]);
+            doc.metadata.insert("invoice_ocr_reviewed".into(), reviewed);
+        }),
+    ] {
+        from_old_version(&world, id, name);
+        world.edit(id, change);
+        world.read(id, INVOICE);
+        assert_eq!(world.doc(id).invoice_id, name, "{id}");
+    }
+}
+
+#[test]
+fn a_file_name_can_look_like_the_heading() {
+    let text = "Rechnung 12345\nKennung AB-12345\n";
+    assert!(is_file_name("Rechnung_12345", "12345", text));
+    assert!(!is_file_name("AB-12345", "12345", text));
+    assert!(!is_file_name("12345", "12345", text));
+}
+
+#[tokio::test]
+async fn files_from_an_older_version_with_the_same_name_are_not_compared() {
+    let world = World::new();
+    for id in ["november", "december"] {
+        from_old_version(&world, id, "Rechnung");
+    }
+    let reset = |state: &mut State| {
+        for doc in &mut state.documents {
+            (doc.same_invoice, doc.status) = (None, DocStatus::Pending);
+        }
+        state.documents[1].status = DocStatus::Accepted;
+    };
+    world.store.update_documents(reset).unwrap();
+    for (id, number, date) in [
+        ("november", "RE-2026-11", "01.11.2026"),
+        ("december", "RE-2026-12", "01.12.2026"),
+    ] {
+        let content = INVOICE.replace("RE-2026-17", number);
+        world.read(id, &content.replace("01.12.2026", date));
+        assert_eq!(world.doc(id).invoice_id, "Rechnung");
+    }
+    assert!(world.doc("november").same_invoice.unwrap().read.is_some());
+    assert!(!open(&world.doc("november")) && !open(&world.doc("december")));
+    assert_eq!(world.doc("december").status, DocStatus::Accepted);
+}
