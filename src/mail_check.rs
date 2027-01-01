@@ -299,7 +299,7 @@ fn heading(cell: &str) -> Option<Heading> {
         !label
             && !ADDRESSED.is_match(cell)
             && !NUMBER_ONLY.is_match(cell)
-            && !WAGES.is_match(cell)
+            && WAGES.find(cell).is_none_or(|wages| wages.start() > 0)
             && (BILLED.is_match(cell)
                 || !compound.ends_with("ab")
                     && !["be", "ver", "an", "um", "hoch"].contains(&compound.as_str()))
@@ -426,11 +426,15 @@ impl Facts {
                                 && cell.chars().count() < 17
                                 && kind == Other::Terms;
                             // Services in a letterhead.
+                            let accounting = matches!(kind, Other::Payroll | Other::Report);
                             let service = cells.len() > 2
-                                && matches!(kind, Other::Payroll | Other::Report)
-                                && !cell.contains(|c: char| c.is_ascii_digit());
+                                && accounting
+                                && !line.contains(|c: char| c.is_ascii_digit());
                             if !link && !service {
-                                facts.others.push((place, kind, (*cell).to_owned()));
+                                // "Lohnabrechnung   November 2026" is a title with its month.
+                                let end = if accounting { cells.len() } else { column + 1 };
+                                let title = cells[column..end].join(" ");
+                                facts.others.push((place, kind, title));
                             }
                         }
                         _ => {}
@@ -647,10 +651,14 @@ fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, St
             let billed = facts.number.is_some()
                 && facts.total.is_some()
                 && (*bare || facts.labelled || facts.vat_id);
-            let service =
-                move |kind: &Other| billed && matches!(kind, Other::Payroll | Other::Report);
-            others.filter(move |(other, kind, title)| {
-                other < place && !ORDER_LINE.is_match(title) && !service(kind)
+            let service = move |(other, kind, title): &&(Place, Other, String)| {
+                billed
+                    && matches!(kind, Other::Payroll | Other::Report)
+                    && other.0 == place.0
+                    && !title.contains(|c: char| c.is_ascii_digit())
+            };
+            others.filter(move |found| {
+                found.0 < *place && !ORDER_LINE.is_match(&found.2) && !service(found)
             })
         };
         let above = above()

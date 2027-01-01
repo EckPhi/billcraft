@@ -390,6 +390,28 @@ fn words_that_end_like_an_invoice_are_none() {
     );
 }
 
+/// The title of a report or a payslip is more than the service in a letterhead.
+#[test]
+fn a_dated_title_above_an_invoice_is_no_letterhead() {
+    let verdict = |text: &str, file: &str| judge(&read(text), file, "").0;
+    let table = "Rechnungsnummer   Betrag\n4711   119,00\nRechnung   119,00 S\nSumme   119,00\n";
+    for text in [
+        format!("Muster GmbH\nKontoblatt 4400 November 2026\n{table}"),
+        format!("Muster GmbH\nATU12345678\nBuchungsjournal 11/2026\n{table}"),
+        format!("Muster GmbH   Buchungsjournal   November 2026\n{table}"),
+        "Lohnabrechnung\nMax Muster\n=== page ===\nRechnung\nRechnungsnummer: 12\nGesamtbetrag   240,00 EUR\n".into(),
+    ] {
+        assert_eq!(verdict(&text, "scan.pdf"), Verdict::Uncertain, "{text}");
+    }
+    // An invoice can say that it is for payroll.
+    for text in [
+        "Honorarnote Nr. 2026-118 für Lohnverrechnung November 2026\nGesamtbetrag   240,00 EUR\n",
+        "Lohnabrechnung\nATU12345678\nRechnung 2026-118 für Personalverrechnung November 2026\nGesamtbetrag   240,00 EUR\n",
+    ] {
+        assert_eq!(verdict(text, "Lohnabrechnung_11_2026.pdf"), Verdict::Invoice, "{text}");
+    }
+}
+
 mod intake {
     use super::*;
     use crate::model::{Integration, Vendor};
