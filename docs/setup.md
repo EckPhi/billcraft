@@ -80,7 +80,8 @@ open **Settings → People**. Each person gets a name, a password with at least 
 For editors and read-only people, choose the organizations that they see, or all of them, including new ones.
 A change counts at once, also for people who are signed in. Editors can start collecting, but only
 administrators, and editors with the right to change integrations, can sign in to a website or answer a question of an
-integration while it runs. These editors see the browser of their own integrations, not the whole screen of the server.
+integration while it runs. These editors see the browser of their own integrations, not the whole screen of the server,
+so an administrator has to sign in where a website opens a pop-up or a new tab for it.
 An administrator can also give an editor **rights to settings**, one by one:
 
 | Setting | Read | Change |
@@ -91,7 +92,11 @@ An administrator can also give an editor **rights to settings**, one by one:
 | Organizations | The settings of their organizations | Change these settings, and add organizations. Whoever adds one sees it. |
 | Integrations | Their settings without passwords, and the logs of their runs | Add, change and remove them, including their sign-in data, and sign in to a website in the live browser |
 
-They apply only in the organizations of the person. People, server settings, backups, plugins, exports,
+Whoever can change an integration can also use its saved sign-in: after signing in, the live browser shows the supplier
+account. They also choose the mail server that BillCraft connects to, and with some plugins the website that it opens and signs
+in to, which can be in the server's own network. So give this right only to people you trust with both.
+
+Rights to settings apply only in the organizations of the person. People, server settings, backups, plugins, exports,
 notifications, bank data, ERP connections and deleting an organization stay with administrators.
 People change their own password by clicking their name at the bottom of the sidebar.
 

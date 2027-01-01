@@ -3967,7 +3967,7 @@ async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value
                 v["conflict"] = json!(conflict);
             }
             v["kind"] = json!(package::catalog_kind(&p.definition, false));
-            if collector {
+            if collector && integrations {
                 v["option_keys"] = json!(crate::plugin::option_keys(
                     &p.definition["getConfigOptions"]
                 ));

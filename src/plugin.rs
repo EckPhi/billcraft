@@ -1003,6 +1003,7 @@ impl PluginRun {
         match action {
             "navigate" => {
                 let url = s("url");
+                check_address(&url)?;
                 b.navigate(&url).await?;
                 // Waits for the network to go quiet unless waitForNetworkIdle is false.
                 if step["waitForNetworkIdle"] != Value::Bool(false) {
@@ -2436,6 +2437,17 @@ fn config_text(v: &Value) -> Option<String> {
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
     }
+}
+
+/// An address can come from a setting of the integration, and its page is shown in the live
+/// browser, so it must not open files of the server.
+fn check_address(url: &str) -> Result<()> {
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        if !["http", "https", "about", "data", "blob"].contains(&parsed.scheme()) {
+            bail!("Only web addresses can be opened");
+        }
+    }
+    Ok(())
 }
 
 /// The config keys that exposeOption / promptOptionSelection steps name, at any depth.

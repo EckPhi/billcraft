@@ -9691,7 +9691,7 @@ function integrationPage(id) {
       h("div", { style: "padding:18px 20px" }, lockedUnless(changes, tabBody)),
       h("div", { class: "row", style: "padding:14px 20px;border-top:1px solid var(--border)" },
         h("span", { class: "dot " + (runningThis ? "green pulse" : lr.status === "failed" ? "red" : ["needs_sign_in", "needs_choice"].includes(lr.status) ? "amber" : "") }), h("span", {}, statusText), h("span", { class: "spacer" }),
-        runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast(tr("Stopping…")); } }, tr("Stop Run"))
+        runningThis ? (can("admin") || S.run?.run?.org_id) && h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast(tr("Stopping…")); } }, tr("Stop Run"))
           : h("div", { class: "row" },
             test || !changes ? null : h("button", { class: "btn", disabled: S.state.running || !!missing, title: tr("Open the site and sign in, without collecting"), onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), tr("Test sign-in")),
             h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), tr("Start"))))),

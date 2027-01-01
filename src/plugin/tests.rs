@@ -3277,3 +3277,17 @@ fn a_currency_is_only_assumed_for_a_known_total() {
         assert_eq!(found, (amount, currency.map(str::to_owned)), "{document}");
     }
 }
+
+#[test]
+fn a_step_opens_web_addresses_only() {
+    for url in [
+        "https://example.com",
+        "http://localhost:8080/a",
+        "about:blank",
+    ] {
+        assert!(super::check_address(url).is_ok(), "{url}");
+    }
+    for url in ["file:///etc/passwd", "FILE:///etc", "chrome://settings"] {
+        assert!(super::check_address(url).is_err(), "{url}");
+    }
+}
