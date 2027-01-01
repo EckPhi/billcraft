@@ -236,19 +236,19 @@ pub fn bank_waits(store: &Store, org: &str, vendor: &str, iban: &str) -> Result<
             return Ok(false);
         }
         let linked = linked(state, db, org, &record)?;
-        let mut details = linked
-            .iter()
-            .filter(|linked| linked.vendor == vendor)
-            .flat_map(|linked| &linked.details);
-        let has = |banks: &str| plan::split_all(banks).any(|(known, _)| known == iban);
-        Ok(details.any(|detail| {
-            detail.step != Step::ToErp
-                && match detail.field {
-                    Field::Bank => true,
-                    Field::OtherBanks => has(&detail.billcraft) && !has(&detail.erp),
-                    _ => false,
-                }
-        }))
+        let Some(linked) = linked.iter().find(|linked| linked.vendor == vendor) else {
+            return Ok(false);
+        };
+        let mut details = linked.details.iter();
+        if details.any(|detail| detail.field == Field::Bank && detail.step != Step::ToErp) {
+            return Ok(true);
+        }
+        // The list of details can leave the other accounts out.
+        let row = storage::get(db, &scope(org, &record), vendor, &linked.record)?;
+        let own = sync::vendor_of(state, org, vendor);
+        Ok(row
+            .zip(own)
+            .is_some_and(|(row, own)| row.account_gone(own, iban)))
     })
 }
 

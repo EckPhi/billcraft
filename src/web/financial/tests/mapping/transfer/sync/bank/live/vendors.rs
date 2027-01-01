@@ -481,6 +481,16 @@ async fn other_accounts_wait_for_a_person_on_the_receiving_side() {
         crate::financial::vendors::bank_waits(&fixture.store, &fixture.org, &id, iban).ok()
     };
     assert_eq!((waits(OTHER_IBAN), waits(IBAN)), (Some(true), Some(false)));
+
+    // That is still so while the ERP has not confirmed a new main account.
+    let fourth = "FR1420041010050500013M02606";
+    world.saves(&id, json!({"iban": fourth})).await;
+    let row = world.synced(&id, "waiting").await;
+    assert_eq!(detail(&row, "bank")["step"], "to_erp");
+    assert_eq!(
+        (waits(OTHER_IBAN), waits(fourth)),
+        (Some(true), Some(false))
+    );
 }
 
 #[tokio::test]

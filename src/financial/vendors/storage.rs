@@ -1,5 +1,5 @@
 //! What BillCraft knows about each linked vendor in the ERP, and what the sync changed.
-use super::plan::{Base, Common, Field, Step};
+use super::plan::{self, Base, Common, Field, Step};
 use crate::financial::contract::{Scope, VendorSnapshot};
 use crate::financial::overview::short;
 use crate::financial::service::Error;
@@ -102,17 +102,37 @@ impl Row {
         &'a self,
         vendor: &'a crate::model::Vendor,
     ) -> impl Iterator<Item = (Field, Step, String, &'a String)> {
-        let values = self.remote.iter().flat_map(|remote| &remote.values);
-        let steps = values.map(|(field, erp)| {
-            let own = field.of(vendor);
-            let step = super::plan::step(*field, self.base.get(field), &own, erp);
-            (*field, step, own, erp)
-        });
         let mut main_differs = false;
-        steps.filter(move |(field, step, ..)| {
-            main_differs |= *field == Field::Bank && *step != super::plan::Step::Same;
+        self.all_steps(vendor).filter(move |(field, step, ..)| {
+            main_differs |= *field == Field::Bank && *step != Step::Same;
             *field != Field::OtherBanks || !main_differs
         })
+    }
+
+    fn all_steps<'a>(
+        &'a self,
+        vendor: &'a crate::model::Vendor,
+    ) -> impl Iterator<Item = (Field, Step, String, &'a String)> {
+        let values = self.remote.iter().flat_map(|remote| &remote.values);
+        values.map(|(field, erp)| {
+            let own = field.of(vendor);
+            let step = plan::step(*field, self.base.get(field), &own, erp);
+            (*field, step, own, erp)
+        })
+    }
+
+    /// Whether the ERP had another account of the vendor with this IBAN and no longer has it.
+    pub fn account_gone(&self, vendor: &crate::model::Vendor, iban: &str) -> bool {
+        let has = |banks: &str| plan::split_all(banks).any(|(known, _)| known == iban);
+        let values = self.remote.as_ref().map(|remote| &remote.values);
+        let main = values.and_then(|values| values.get(&Field::Bank));
+        !main.is_some_and(|main| has(main))
+            && self.all_steps(vendor).any(|(field, step, own, erp)| {
+                field == Field::OtherBanks
+                    && !matches!(step, Step::Same | Step::ToErp)
+                    && has(&own)
+                    && !has(erp)
+            })
     }
 
     /// Whether the ERP would refuse the same values again: nothing about them changed there, and the
