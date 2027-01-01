@@ -4264,7 +4264,7 @@ function collectPage() {
   body.append(...[otherSignIns(all ? run?.items || [] : [])].filter(Boolean));
   if (data.running && !running) {
     const other = S.orgs.find((org) => org.id === data.run?.org_id);
-    body.append(h("p", { class: "notice", role: "status" }, `BillCraft is collecting for ${other ? other.name : "another organization"}. You can start here when it is done.`));
+    body.append(h("p", { class: "notice", role: "status" }, `BillCraft is collecting for ${other ? other.name : "another organization"}.${can("editor") ? " You can start here when it is done." : ""}`));
   }
   if (!data.running && can("editor")) {
     if (all) body.append(h("p", { class: "muted small" }, `These buttons collect for ${S.state.organization} only.`));
