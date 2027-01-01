@@ -490,7 +490,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         .as_ref()
         .map(|analysis| analysis.detailed_invoice.clone());
     let (mut e_invoice, mut ibans, mut collection) = (None, Vec::new(), false);
-    let mut method = None;
+    let mut method = crate::payment::invoice::PaymentData::default();
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
         collection = crate::payment::invoice::mentions_collection(&text.text);
         ibans = crate::iban_check::found(text)

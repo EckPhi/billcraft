@@ -245,4 +245,14 @@ async fn without_a_saved_payee_the_code_has_the_vendor() {
     let body = fixture.code().await;
     assert_eq!(body["transfer"]["payee"], "Seller GmbH");
     assert!(body["notes"].to_string().contains("name of the vendor"));
+    // Somebody else gets the money, or a person left the payee empty.
+    let named = json!({"accounts": [{"iban": IBAN, "payee": "Nordfactor Bank AG"}]});
+    fixture.edit(|doc| doc.invoice_details = serde_json::from_value(named).unwrap());
+    assert!(fixture.refused().await.contains("payee is missing"));
+    fixture.edit(|doc| {
+        doc.invoice_details = Default::default();
+        let review = doc.payment_review.as_mut().unwrap();
+        review.fields.insert("payee".into(), None);
+    });
+    assert!(fixture.refused().await.contains("payee is missing"));
 }

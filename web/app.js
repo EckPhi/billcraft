@@ -1933,8 +1933,8 @@ function docPane(d, extra, review, sourceLabel) {
       const suggestion = suggestions[name];
       return [key, suggestion?.value === values[key] && !suggestion?.e_invoice ? suggestion?.evidence : null];
     }));
-    // With a direct debit, a printed account is usually the customer's own.
-    const accounts = detailEditor.paymentMethod() === "direct_debit" ? [] : [...labeled, ...others];
+    // If the vendor collects or collected the amount, a printed account is usually the customer's own.
+    const accounts = ["direct_debit", "paid"].includes(detailEditor.paymentMethod()) ? [] : [...labeled, ...others];
     vendorUpdate.show(values, accounts, sourceOrg, evidence);
   };
   askForType();
@@ -3188,7 +3188,9 @@ function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, us
       const due = slots.dueDate?.();
       head.replaceChildren(h("h3", {}, "Payment"));
       body.replaceChildren(h("p", { class: "muted small" }, method === "paid" ? "Nothing is left to pay."
-        : `The vendor collects the amount${due ? `, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`));
+        : `The vendor collects the amount${due ? `, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`),
+        // The sentence that says so, because a wrong choice would leave the invoice open.
+        ...(collected.length ? [h("p", { class: "small" }, `The invoice says: “${data.invoice_detail_suggestions.collection_notices[0].quote}”`)] : []));
       slots.picks?.changed();
       return;
     }
@@ -3199,7 +3201,10 @@ function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, us
     for (const [name, input] of Object.entries(inputs)) input.setAttribute("placeholder", values[name]?.candidate.value ?? "");
     const spaced = (iban) => iban && iban.replace(/\s/g, "").replace(/(.{4})(?=.)/g, "$1 ");
     const amount = value("amount");
-    const payee = value("payee");
+    // E-invoice data can name somebody else, who is only in the printed accounts.
+    const inData = (data.invoice_detail_suggestions?.details?.accounts || []).find((account) =>
+      account.payee?.value && account.iban?.value && account.iban.value.replace(/\s/g, "") === value("iban")?.replace(/\s/g, ""));
+    const payee = value("payee") || (!Object.hasOwn(draft.fields, "payee") && vendorNames.length ? inData?.payee.value : null);
     const ownPayee = payee && vendorNames.includes(companyKey(payee));
     const rows = [["Payee", ownPayee ? null : payee, "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
       ["Reference", value("reference"), "reference"], [value("reference") ? "Text" : "Reference", value("remittance"), "remittance"],

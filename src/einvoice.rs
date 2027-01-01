@@ -719,21 +719,26 @@ impl EInvoice {
     }
 
     /// How the invoice gets paid. An amount of zero that is left to pay counts before the codes.
-    pub fn payment_method(&self) -> Option<crate::payment::invoice::Suggestion> {
+    pub fn payment_method(&self) -> crate::payment::invoice::PaymentData {
         use crate::invoice_details::PaymentMethod;
-        let zero = |amount: &Option<String>| Some(amount.as_ref()?.parse::<f64>().ok()? == 0.0);
-        let method = if zero(&self.payable) == Some(true) && zero(&self.total) == Some(false) {
-            PaymentMethod::Paid
-        } else {
-            let mut methods = self.means.iter().map(|code| match code.as_str() {
-                "49" | "59" => Some(PaymentMethod::DirectDebit),
-                "30" | "31" | "42" | "58" => Some(PaymentMethod::Transfer),
-                _ => None,
-            });
-            let first = methods.next()??;
-            methods.all(|other| other == Some(first)).then_some(first)?
-        };
-        Some(self.suggestion(method.key()))
+        use crate::payment::invoice::PaymentData;
+        let number = |amount: &Option<String>| amount.as_ref()?.parse::<f64>().ok();
+        let settled = number(&self.payable) == Some(0.0);
+        if settled && number(&self.total).is_some_and(|total| total != 0.0) {
+            return PaymentData::Says(self.suggestion(PaymentMethod::Paid.key()));
+        }
+        let mut methods = self.means.iter().map(|code| match code.as_str() {
+            "49" | "59" => Some(PaymentMethod::DirectDebit),
+            "30" | "31" | "42" | "58" => Some(PaymentMethod::Transfer),
+            _ => None,
+        });
+        match methods.next() {
+            None => PaymentData::Nothing,
+            Some(Some(first)) if methods.all(|other| other == Some(first)) => {
+                PaymentData::Says(self.suggestion(first.key()))
+            }
+            Some(_) => PaymentData::Unclear,
+        }
     }
 
     fn suggestion(&self, value: &str) -> crate::payment::invoice::Suggestion {

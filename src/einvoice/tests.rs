@@ -1,4 +1,5 @@
 use super::*;
+use crate::invoice_details::Field;
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("tests/fixtures/einvoice/{name}.xml")).unwrap()
@@ -407,17 +408,30 @@ fn the_period_of_the_data_replaces_the_printed_one() {
 
 #[test]
 fn the_payment_means_and_the_open_amount_say_how_an_invoice_is_paid() {
+    // Together with the account in the data, as the Inbox gets it.
     let method = |change: &dyn Fn(&mut EInvoice)| {
         let mut invoice = parse(&fixture("cii-invoice")).unwrap();
         change(&mut invoice);
-        invoice.payment_method().map(|method| method.value)
+        let mut found = crate::payment::invoice::DetailedSuggestions::default();
+        invoice.complete(&mut found);
+        let data = invoice.payment_method();
+        crate::payment::invoice::suggest_method(&mut found, "Rechnung", |_| false, data);
+        let method = found.details.fields.remove(&Field::PaymentMethod)?;
+        method.map(|method| method.value)
     };
     assert_eq!(method(&|_| {}).as_deref(), Some("transfer"));
-    let debit = method(&|invoice| invoice.means = vec!["59".into()]);
-    assert_eq!(debit.as_deref(), Some("direct_debit"));
-    let both = method(&|invoice| invoice.means = vec!["58".into(), "59".into()]);
-    assert_eq!(both, None);
-    assert_eq!(method(&|invoice| invoice.means.clear()), None);
+    for (codes, expected) in [
+        (&["59"][..], Some("direct_debit")),
+        (&["58", "59"], None),
+        (&["48"], None),
+        (&["ZZZ"], None),
+        // Without a code, the account counts.
+        (&[], Some("transfer")),
+    ] {
+        let found =
+            method(&|invoice| invoice.means = codes.iter().map(|c| c.to_string()).collect());
+        assert_eq!(found.as_deref(), expected, "{codes:?}");
+    }
     let paid = method(&|invoice| invoice.payable = Some("0.00".into()));
     assert_eq!(paid.as_deref(), Some("paid"));
 }

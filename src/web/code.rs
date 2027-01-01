@@ -16,8 +16,13 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     let mut fields = review.map_or_else(BTreeMap::new, |review| review.fields.clone());
     let saved = |name: &str| fields.get(name).is_some_and(Option::is_some);
     let mut from_vendor = false;
-    // The vendor gets the money, unless the invoice names somebody else.
-    if !saved("payee") && doc.vendor_id.is_some() && !doc.vendor.is_empty() {
+    // The vendor gets the money, unless the invoice names somebody else or a person left it empty.
+    if !fields.contains_key("payee")
+        && saved("iban")
+        && doc.vendor_id.is_some()
+        && !doc.vendor.is_empty()
+        && only_the_vendor(&payment::review_data(&web, &doc)?, &doc.vendor)
+    {
         fields.insert("payee".into(), Some(doc.vendor.clone()));
         from_vendor = true;
     }
@@ -121,6 +126,31 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         "doubt": due.doubt,
         "notes": notes,
     })))
+}
+
+/// Whether the document names nobody else than the vendor who gets the money.
+fn only_the_vendor(read: &Value, vendor: &str) -> bool {
+    let key = |name: &str| {
+        let letters = name.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect::<String>()
+    };
+    let rows = |rows: &Value| rows.as_array().cloned().unwrap_or_default();
+    let mut named: Vec<Value> = Vec::new();
+    for account in rows(&read["invoice_details"]["accounts"]) {
+        named.push(account["payee"].clone());
+    }
+    for account in rows(&read["invoice_detail_suggestions"]["details"]["accounts"]) {
+        named.push(account["payee"]["value"].clone());
+    }
+    for instruction in rows(&read["analysis"]["instructions"]) {
+        for source in ["printed", "qr"] {
+            let payee = &instruction[source]["payee"];
+            named.push(payee["value"].clone());
+            named.push(payee["raw"].clone());
+        }
+    }
+    let mut named = named.iter().filter_map(Value::as_str);
+    named.all(|name| key(name).is_empty() || key(name) == key(vendor))
 }
 
 /// Whether the text or the text recognition mentions direct debit or an earlier payment.
