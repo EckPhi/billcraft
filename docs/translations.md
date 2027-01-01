@@ -2,7 +2,7 @@
 
 The web interface is written in English. The English text in `web/app.js` is the key of its translation in `web/languages/<code>.js`. A text without a translation appears in English.
 
-German is being added page by page. It is not offered to people yet. To see it in one browser, enter `localStorage.setItem("billcraft-language", "de")` in the browser console and reload the page.
+German covers the web interface. Messages from the server and names from plugins are still English, and German is not offered to people yet. To see it in one browser, enter `localStorage.setItem("billcraft-language", "de")` in the browser console and reload the page.
 
 ## Add or change a text
 
@@ -15,8 +15,8 @@ German is being added page by page. It is not offered to people yet. To see it i
 
 Then add the key to each file in `web/languages/`. `node --test tests/web/*.test.cjs` names every text that has no translation, and every translation that is no longer used.
 
-- Write whole sentences. Don't build one from parts with `+` or from a word inside `${}`, because other languages have another word order.
-- Never compare a translated text. Compare a state or an error code.
+- Write whole sentences. Don't build one from parts with `+` or from a word inside `${}`, because other languages have another word order. `listText(names)` joins names with commas and “and”, and `midSentence(label)` puts a label inside an English sentence in lower case.
+- Never compare a translated text or use it as a key. Use a state or an error code.
 - Names, notes and everything else that people or suppliers wrote stay as they are.
 
 ## Add a language

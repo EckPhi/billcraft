@@ -222,6 +222,8 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 .inbox-review-open > .inbox-body, .inbox-review-open .inbox-split { display: contents; }
 .inbox-review-open > .page-head { grid-area: 1 / 1; padding: 12px 14px; border-right: 1px solid var(--border); flex-wrap: nowrap; }
 .inbox-review-open > .page-head .btn { display: none; }
+.inbox-review-open .inbox-source-control { flex: 1; }
+.inbox-review-open .inbox-source-filter { flex: 1; width: 100%; }
 .inbox-review-open .inbox-source-control > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .inbox-review-open .inbox-views { grid-area: 2 / 1; margin: 10px 14px; flex-direction: column; }
 .inbox-review-open .inbox-list { grid-area: 3 / 1; border-right: 1px solid var(--border); }
@@ -504,7 +506,7 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
   .side { border-right: 0; border-bottom: 1px solid var(--border); }
   /* The whole page scrolls here, so the title stays at the top of it. */
   .pane.invoice-pane { overflow: visible; }
-  .page-head:has(.save-bar), .page-head:has(.collect-scope), .modal footer:has(.save-note) { flex-wrap: wrap; }
+  .page-head, .modal footer:has(.save-note) { flex-wrap: wrap; }
   .save-bar { flex-wrap: wrap; margin-left: auto; } .save-note:not(:empty) { flex-basis: 100%; max-width: none; text-align: right; }
   .rowi .secret { width: 100%; }
   .rowi { flex-wrap: wrap; } .rowi input[type=text], .rowi input[type=email], .rowi input[type=password], .rowi select { width: 100%; }

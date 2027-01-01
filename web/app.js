@@ -438,7 +438,7 @@ function editable(...content) {
 }
 /** Tells what is missing in the settings, and opens them for people who may change them. */
 function needsSettings(message, path) {
-  if (!can("admin")) return toast(`${message}. Ask an administrator`, true);
+  if (!can("admin")) return toast(tr`${message}. Ask an administrator`, true);
   toast(message, true);
   location.hash = path;
 }
@@ -3147,7 +3147,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
         saveStatus.textContent = tr("Payment details saved. Invoice and export status unchanged.");
         saved = true;
       } catch (error) {
-        saveStatus.textContent = `${error.message}. Your draft is preserved. If another save changed the review, reopen it to compare before saving again.`;
+        saveStatus.textContent = tr`${error.message}. Your draft is preserved. If another save changed the review, reopen it to compare before saving again.`;
         fail(error);
       } finally { draft.busy = false;  Object.values(inputs).forEach((input) => { input.disabled = false; }); }
       changed();
@@ -3505,7 +3505,7 @@ function tagEditor(d) {
     const ruleName = ruleById(info.rule_id)?.name;
     const overridden = info.source === "manual" || info.source === "cleared";
     const value = info.source === "manual" ? info.tag_id : info.source === "cleared" ? LEAVE_EMPTY : "";
-    const select = sel(value, [["", rule ? `${rule} (rule)` : "—"], [LEAVE_EMPTY, tr("Leave empty")], ...tags.map((t) => [t.id, t.name])], {
+    const select = sel(value, [["", rule ? tr`${rule} (rule)` : "—"], [LEAVE_EMPTY, tr("Leave empty")], ...tags.map((t) => [t.id, t.name])], {
       onchange: (e) => {
         const v = e.target.value;
         if (v === LEAVE_EMPTY) clearDocGroup(d, g.id);
@@ -3803,7 +3803,7 @@ function inboxIntegrationSources(integrations) {
     let label = i.name;
     if (labelCounts.get(label) > 1) {
       // The integration ID also appears in its settings URL and survives renames and reordering.
-      do { label += ` (integration ${i.id})`; } while (labelCounts.has(label));
+      do { label += tr` (integration ${i.id})`; } while (labelCounts.has(label));
     }
     return [i.id, { key: `integration:${i.id}`, label }];
   }));
@@ -4759,7 +4759,7 @@ const erpLines = (id) => [null, ...erpCopies()].flatMap((erp) => [erpLinkLine(id
 function erpPicker(erp, pick) {
   const copies = erpCopies();
   if (!copies.length) return null;
-  const picker = sel(erp?.id ?? "", [["", S.state.erp?.name || tr("Main ERP")], ...copies.map(({ id, name }) => [id, `${name} (copies)`])], { "aria-label": tr("ERP") });
+  const picker = sel(erp?.id ?? "", [["", S.state.erp?.name || tr("Main ERP")], ...copies.map(({ id, name }) => [id, tr`${name} (copies)`])], { "aria-label": tr("ERP") });
   picker.onchange = () => pick(copies.find(({ id }) => id === picker.value) ?? null);
   return h("div", { class: "row", style: "margin-bottom:12px" }, h("span", { class: "muted small" }, tr("ERP")), picker);
 }
@@ -5789,7 +5789,7 @@ const ERP_BOOKING_STATUS = {
   matched: [tr("Matched"), "green"], partial: [tr("Partly matched"), ""], unmatched: [tr("Not matched"), ""],
   reversed: [tr("Reversed"), ""], retracted: [tr("Removed in the ERP"), ""], no_longer_reported: [tr("No longer reported"), "amber"], mismatch: [tr("Contradictory amounts"), "red"],
 };
-const ERP_COVERAGE = { complete: "complete", partial: tr("partly complete"), unknown: tr("completeness unknown") };
+const ERP_COVERAGE = { complete: tr("complete"), partial: tr("partly complete"), unknown: tr("completeness unknown") };
 // The exact decimal text, because a number could lose digits.
 const erpMoney = (value) => `${value.amount} ${value.currency}`;
 
@@ -6547,7 +6547,7 @@ function ocrSetup(id, plugin) {
     info.local ? setupSection("programs", settings.local_problem ? h("p", { class: "notice" }, `${settings.local_problem}.`)
       : h("p", {}, tr("Poppler and Tesseract are installed.")), fields)
       : setupSection("connection",
-      active && settings.problem ? h("p", { class: "notice" }, `${settings.problem}. Until you save valid settings, BillCraft sends nothing.`)
+      active && settings.problem ? h("p", { class: "notice" }, tr`${settings.problem}. Until you save valid settings, BillCraft sends nothing.`)
         : active && settings.approval_required ? h("p", { class: "notice" }, tr("The address of this provider is not approved yet, for example because an update changed it. Check it below and approve it. Until then, BillCraft sends nothing.")) : null,
       fields, outdated ? h("p", { class: "notice" }, outdated) : null,
       key ? field(keyLabel, account ? filePicker(key) : secretField(key), keyHint) : h("p", { class: "notice" }, problem),
@@ -6933,7 +6933,7 @@ function mailServerForm(smtp) {
   const user = inp(smtp.username, { autocomplete: "off", "aria-label": tr("Username") });
   const pass = inp(smtp.password || "", { type: "password", autocomplete: "new-password", "aria-label": tr("Password") });
   const from = inp(smtp.from, { placeholder: "invoices@example.com", "aria-label": tr("From address") });
-  const security = sel(smtp.security || "tls", [["tls", "TLS (port 465)"], ["starttls", "STARTTLS (port 587)"], ["none", tr("None")]], { "aria-label": tr("Security") });
+  const security = sel(smtp.security || "tls", [["tls", tr`TLS (port ${465})`], ["starttls", tr`STARTTLS (port ${587})`], ["none", tr("None")]], { "aria-label": tr("Security") });
   return {
     host, rows: [rowItem(tr("Server"), tr("Needed for Email export destinations and email notifications."), host), rowItem(tr("Port"), null, port), rowItem(tr("Username"), null, user), rowItem(tr("Password"), null, secretField(pass)), rowItem(tr("From address"), null, from), rowItem(tr("Security"), null, security)],
     values: () => ({ host: host.value.trim(), port: Number(port.value) || 0, username: user.value, password: pass.value, from: from.value, security: security.value }),
@@ -8192,7 +8192,7 @@ function supplierSetup(plugin) {
   return wrap;
 }
 
-const SUPPLIER_FIELDS = { legal_name: tr("legal name"), street: "street", postal_code: tr("postal code"), city: "city", company_type: tr("company type") };
+const SUPPLIER_FIELDS = { legal_name: tr("legal name"), street: tr("street"), postal_code: tr("postal code"), city: tr("city"), company_type: tr("company type") };
 function supplierCountry(code) {
   if (code === "XI") return tr("Northern Ireland");
   return new Intl.DisplayNames([language], { type: "region" }).of(code === "EL" ? "GR" : code);
@@ -8868,7 +8868,7 @@ function vendorsPage() {
     const groups = new Map([
       ["integration", [tr("Integration Vendors"), []]],
       ["email", [tr("Email Vendors"), []]],
-      [tr("email integration"), [tr("Email and Integration Vendors"), []]],
+      ["email integration", [tr("Email and Integration Vendors"), []]],
       ["", [tr("Other Vendors"), []]],
     ]);
     for (const vendor of vs) {
