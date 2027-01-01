@@ -1,8 +1,8 @@
 # Review payment details
 
-Open an invoice or Inbox document and expand its payment details in the preview. If recognition
+Open a document in the Inbox, or an accepted invoice with **Edit**, and look at **Payment**. If recognition
 is enabled for your organization, new PDFs are analyzed automatically. Use **Analyze payment
-details** for an existing document, then **Refresh evidence** to see queued or running results.
+details** under **How this was read** for an existing document, then **Refresh evidence** to see queued or running results.
 Use **Upload scan** in the Inbox to add a PDF, PNG or JPEG for review. Image uploads are
 stored as a one-page PDF preview with the original orientation applied.
 
@@ -260,8 +260,7 @@ independently of the transfer amount.
 The payment panel also shows bank details and transfer references printed in the body or footer
 of an ordinary invoice. Review the source page before adopting them. An ordinary invoice can
 show an IBAN and BIC without a separate slip. Direct-debit or prior-payment text
-suppresses a suggested transfer amount. It also triggers a review message, in the Inbox only until it is chosen how the
-invoice is paid.
+suppresses a suggested transfer amount. It also triggers a review message until it is chosen how the invoice is paid.
 
 The panel distinguishes an ordinary invoice, an invoice with an attached printed payment slip,
 and a standalone payment slip. Unreadable or incomplete page coverage is shown as uncertain.
