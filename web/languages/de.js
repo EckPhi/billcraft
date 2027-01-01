@@ -1791,6 +1791,7 @@ TRANSLATIONS.de = {
   "Skip documents before this date": "Dokumente vor diesem Datum überspringen",
   "Documents older than this date will not be downloaded": "Dokumente vor diesem Datum werden nicht heruntergeladen",
   "Appearance": "Darstellung",
+  "Messages from the server and texts of plugins are still in English.": "Meldungen des Servers und Texte von Plugins sind noch auf Englisch.",
   "Theme": "Design",
   "Choose your preferred color theme": "Wählen Sie ein Farbdesign",
   "Show vendors in the invoice sidebar alongside your integrations.": "Zeigt Lieferanten in der Seitenleiste der Rechnungen neben Ihren Integrationen an.",

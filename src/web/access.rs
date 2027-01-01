@@ -194,7 +194,7 @@ const READER: &[(&str, &[&str])] = &[
             "/api/account/recovery-codes",
         ],
     ),
-    ("PUT", &["/api/account/password"]),
+    ("PUT", &["/api/account/password", "/api/account/language"]),
 ];
 const EDITOR: &[(&str, &[&str])] = &[
     (

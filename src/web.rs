@@ -291,6 +291,7 @@ fn router_with_rescue(
         .route("/api/administrator", post(people::create_administrator))
         .route("/api/people/{id}/devices", delete(devices::reset))
         .route("/api/account/password", put(people::change_password))
+        .route("/api/account/language", put(people::choose_language))
         .route("/api/account/devices", get(devices::list))
         .route("/api/account/passkeys/start", post(devices::add_start))
         .route("/api/account/passkeys", post(devices::add))
@@ -1173,7 +1174,7 @@ async fn state(
     s["person"] = match &caller {
         Caller::Server | Caller::Setup => Value::Null,
         Caller::Person(person) | Caller::Unsecured(person) => {
-            json!({"id": person.id, "name": person.name})
+            json!({"id": person.id, "name": person.name, "language": person.language})
         }
     };
     s["running"] = json!(app.is_running());

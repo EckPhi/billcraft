@@ -161,3 +161,33 @@ test('the login page follows what changed since the page was opened', async () =
   // First only the password, then also the name.
   assert.equal(app.inputs.length, 3);
 });
+
+test('the language of a person applies on another device, and a new choice is saved for them', async () => {
+  const app = harness(), stored = [], sent = [];
+  let reloads = 0;
+  Object.assign(app.context, {
+    localStorage: { getItem: () => null, setItem: (...entry) => stored.push(entry), removeItem() {} },
+    fetch: async () => ({ json: async () => ({ required: true, signedIn: true }) }),
+    applyHash() {}, render() {},
+  });
+  app.context.location.reload = () => { reloads++; };
+  const open = (language) => {
+    app.context.reload = async () => vm.runInContext(`S.state = { person: { language: ${JSON.stringify(language)} } }`, app.context);
+    return app.context.start();
+  };
+  await open('');
+  await open('xx');
+  await open('en');
+  assert.deepEqual([reloads, stored.length], [0, 0]);
+  await open('de');
+  assert.deepEqual([reloads, stored], [1, [['billcraft-language', 'de']]]);
+
+  let changed;
+  app.context.sel = (value, _options, attrs) => { changed = attrs.onchange; return { value }; };
+  app.context.api = async (...request) => { sent.push(JSON.parse(JSON.stringify(request))); };
+  const choice = app.context.languageChoice();
+  choice.value = 'de';
+  await changed();
+  assert.deepEqual(sent, [['PUT', '/api/account/language', { language: 'de' }]]);
+  assert.equal(reloads, 2);
+});
