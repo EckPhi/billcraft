@@ -749,6 +749,7 @@ MESSAGES.de = {
   "Original document is no longer available": "Das Originaldokument ist nicht mehr vorhanden",
   "Payment OCR is disabled or configuration changed": "Die Texterkennung für Zahlungen ist ausgeschaltet, oder ihre Einstellungen haben sich geändert",
   "Monthly OCR page limit reached ({0}/{1} pages used); increase the limit or retry next UTC month": "Das monatliche Seitenlimit der Texterkennung ist erreicht ({0}/{1} Seiten). Erhöhen Sie das Limit, oder versuchen Sie es im nächsten Monat (UTC) erneut",
+  "To save a key here, set up the encryption of saved credentials with {0} first.": "Um hier einen Schlüssel zu speichern, richten Sie zuerst mit {0} die Verschlüsselung der gespeicherten Zugangsdaten ein.",
   "To save a key here, set up the encryption of saved credentials with {0} first. {1}": "Um hier einen Schlüssel zu speichern, richten Sie zuerst mit {0} die Verschlüsselung der gespeicherten Zugangsdaten ein. {+1}",
   "To manage keys here, protect the server with BC_PASSWORD or BC_PASSWORD_FILE first.": "Um hier Schlüssel zu verwalten, schützen Sie den Server zuerst mit BC_PASSWORD oder BC_PASSWORD_FILE.",
   "Invalid OCR settings": "Ungültige Einstellungen für die Texterkennung",
