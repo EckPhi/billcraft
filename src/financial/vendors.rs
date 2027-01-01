@@ -252,6 +252,113 @@ pub fn bank_waits(store: &Store, org: &str, vendor: &str, iban: &str) -> Result<
     })
 }
 
+/// Who looks at vendors. Programs never see or decide about bank details.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Viewer {
+    Person,
+    Program,
+}
+
+impl Viewer {
+    /// A version as this viewer sees it. It is made from bank details, here and in the ERP, so a program
+    /// gets a name for it that says nothing about them and lasts until BillCraft restarts.
+    fn version(self, version: &str) -> String {
+        static KEY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let mut key = [0u8; 32];
+            getrandom::fill(&mut key).expect("the system has random numbers");
+            hex(&key)
+        });
+        match self {
+            Self::Person => version.to_owned(),
+            Self::Program => hex(&Sha256::digest(format!("{}{version}{}", *KEY, *KEY))),
+        }
+    }
+
+    /// What this viewer may see of an answer about the ERP.
+    pub fn sees(self, mut answer: serde_json::Value) -> serde_json::Value {
+        if self == Self::Program {
+            hide_bank(&mut answer);
+        }
+        answer
+    }
+}
+
+/// Takes the bank details out, wherever an entry names its field. The entries still say that they
+/// differ.
+fn hide_bank(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    const BANK: [&str; 5] = ["bank", "other_banks", "iban", "bic", "other_accounts"];
+    let is_bank = |field: Option<&Value>| {
+        let field = field.and_then(Value::as_str);
+        field.is_some_and(|field| BANK.contains(&field))
+    };
+    match value {
+        Value::Object(entry) => {
+            if is_bank(entry.get("field")) {
+                for (key, value) in entry.iter_mut() {
+                    if ![
+                        "field", "code", "step", "level", "vendor", "source", "person",
+                    ]
+                    .contains(&key.as_str())
+                        && !value.is_boolean()
+                        && !value.is_number()
+                    {
+                        value.take();
+                    }
+                }
+            }
+            for (key, value) in entry.iter_mut() {
+                if BANK.contains(&key.as_str()) {
+                    value.take();
+                } else if let ("version", Some(version)) = (key.as_str(), value.as_str()) {
+                    *value = Viewer::Program.version(version).into();
+                } else {
+                    hide_bank(value);
+                }
+            }
+        }
+        // Vendors without a link have pairs of a field and its value.
+        Value::Array(pair) if pair.len() == 2 && is_bank(pair.first()) => {
+            pair[1].take();
+        }
+        Value::Array(list) => list.iter_mut().for_each(hide_bank),
+        _ => {}
+    }
+}
+
+/// Whether a person still has to choose between bank details of this vendor. Another link would
+/// make that question disappear.
+pub fn bank_undecided(
+    store: &Store,
+    org: &str,
+    revision: &str,
+    vendor: &str,
+) -> Result<bool, Error> {
+    with_org(store, org, |state, db| {
+        // Links in an ERP that only gets copies do not matter here.
+        let main = connections::connection(db, org)?;
+        let Some(record) = main.filter(|record| record.revision == revision) else {
+            return Ok(false);
+        };
+        let scope = scope(org, &record);
+        if !live::vendors_on(db, &scope)? {
+            return Ok(false);
+        }
+        let links = sync::links(state, db, org, &record)?;
+        let (Some(target), Some(own)) = (links.get(vendor), sync::vendor_of(state, org, vendor))
+        else {
+            return Ok(false);
+        };
+        let row = storage::get(db, &scope, vendor, &target.id)?;
+        Ok(row.is_some_and(|row| {
+            let mut steps = row.all_steps(own);
+            steps.any(|(field, step, ..)| {
+                field.is_bank() && !matches!(step, Step::Same | Step::ToErp)
+            })
+        }))
+    })
+}
+
 #[derive(Serialize)]
 pub struct Overview {
     /// `null` without a connection.
@@ -332,7 +439,13 @@ pub struct Started {
 }
 
 /// Starts the sync of vendors whose differences a person has seen.
-fn begin(store: &Store, org: &str, revision: &str, vendors: &[Seen]) -> Result<usize, Error> {
+fn begin(
+    store: &Store,
+    org: &str,
+    revision: &str,
+    vendors: &[Seen],
+    viewer: Viewer,
+) -> Result<usize, Error> {
     with_org(store, org, |state, db| {
         let tx = db.transaction()?;
         let (record, scope) = active(&tx, org, revision)?;
@@ -340,7 +453,7 @@ fn begin(store: &Store, org: &str, revision: &str, vendors: &[Seen]) -> Result<u
         let mut changed = 0;
         for wanted in vendors {
             let found = linked.iter().find(|found| found.vendor == wanted.vendor);
-            let current = found.filter(|found| found.version == wanted.version);
+            let current = found.filter(|found| viewer.version(&found.version) == wanted.version);
             let row = match current {
                 Some(found) => storage::get(&tx, &scope, &found.vendor, &found.record)?,
                 None => None,
@@ -367,8 +480,13 @@ fn begin(store: &Store, org: &str, revision: &str, vendors: &[Seen]) -> Result<u
     })
 }
 
-pub fn start(store: &Store, org: &str, input: &StartInput) -> Result<Started, Error> {
-    let changed = begin(store, org, &input.revision, &input.vendors)?;
+pub fn start(
+    store: &Store,
+    org: &str,
+    input: &StartInput,
+    viewer: Viewer,
+) -> Result<Started, Error> {
+    let changed = begin(store, org, &input.revision, &input.vendors, viewer)?;
     Ok(Started {
         changed,
         overview: overview(store, org)?,
@@ -717,8 +835,8 @@ enum Created {
     SameName,
 }
 
-/// Creates a vendor from an ERP vendor and links it. Without `bank`, the person who saw the bank
-/// details was not in BillCraft, so they wait for a confirmation.
+/// Creates a vendor from an ERP vendor and links it. Without `bank`, no person in BillCraft saw the
+/// bank details, so they wait for a confirmation.
 async fn create_from(
     session: &Session<'_>,
     store: &Arc<Store>,
@@ -726,6 +844,7 @@ async fn create_from(
     revision: &str,
     input: &CreateInput,
     bank: bool,
+    viewer: Viewer,
 ) -> Result<Created, Error> {
     if !valid_id(&input.record) {
         return Err(Error::Invalid("Choose an ERP vendor"));
@@ -741,7 +860,7 @@ async fn create_from(
     let snapshot = found
         .filter(|vendor| {
             vendor.active
-                && vendor.version.revision == input.version
+                && viewer.version(&vendor.version.revision) == input.version
                 && vendor.version.record.id == input.record
         })
         .ok_or(CHANGED)?;
@@ -805,13 +924,60 @@ pub struct NewInput {
     pub from: CreateInput,
 }
 
-pub async fn create(store: &Arc<Store>, org: &str, input: &NewInput) -> Result<Overview, Error> {
+/// Bank details of a vendor that a program adds wait until a person confirms them.
+pub async fn create(
+    store: &Arc<Store>,
+    org: &str,
+    input: &NewInput,
+    viewer: Viewer,
+) -> Result<Overview, Error> {
     let session = Session::open(store, org, &input.revision).await?;
-    match create_from(&session, store, org, &input.revision, &input.from, true).await? {
+    let bank = viewer == Viewer::Person;
+    let created = create_from(
+        &session,
+        store,
+        org,
+        &input.revision,
+        &input.from,
+        bank,
+        viewer,
+    );
+    match created.await? {
         Created::Now => overview(store, org),
         Created::Linked => Err(Error::Changed("The ERP vendor is already linked.")),
         Created::SameName => Err(Error::Invalid(
             "A vendor with this name already exists. Link it, or rename one of the two first.",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_never_see_bank_details() {
+        let answer = json!({
+            "vendors": [{"version": "v", "iban": "AT1", "details": [
+                {"field": "bank", "step": "conflict", "billcraft": "AT1", "erp": "AT2"},
+                {"field": "name", "step": "conflict", "billcraft": "a", "erp": "b"},
+            ]}],
+            "erp": [{"id": "V1", "version": "v", "details": [["other_banks", "AT1"], ["name", "a"]]}],
+            "links": [{"edits": [{"field": "iban", "before": "AT1", "after": "AT2"}]}],
+            "backfill": {"rows": [{"preview": {"findings": [
+                {"code": "ambiguous_payment", "field": "iban", "values": ["AT1", "AT2"]},
+            ]}}]},
+        });
+        assert_eq!(Viewer::Person.sees(answer.clone()), answer);
+        let seen = Viewer::Program.sees(answer);
+        assert!(!seen.to_string().contains("AT"), "{seen}");
+        let finding = &seen["backfill"]["rows"][0]["preview"]["findings"][0];
+        assert_eq!(finding["code"], "ambiguous_payment");
+        assert_eq!(seen["vendors"][0]["details"][1]["erp"], "b");
+        assert_eq!(seen["erp"][0]["details"][1], json!(["name", "a"]));
+        let name = Viewer::Program.version("v");
+        assert_ne!(name, "v");
+        assert_eq!(seen["vendors"][0]["version"], name);
+        assert_eq!(seen["erp"][0]["version"], name);
     }
 }

@@ -117,6 +117,48 @@ billcraft rules apply CODE
 - Write a value that starts with a dash as `--name=-VALUE`, and a name after `--`: `billcraft tags add -- -NAME`. If names
   of tags contain a comma, use the IDs of `tags list`.
 
+### Managing ERP mappings, vendors and existing invoices
+
+The key needs the scope `mappings:read` to look and `mappings:change` to change something, and the same switch of the
+server as for [tags](#managing-tags-and-tagging-rules). `erp mappings` also works with these scopes.
+
+```sh
+billcraft erp mappings                            # vendors and tags without an ERP record
+billcraft erp search vendor acme                  # records of the ERP with their IDs
+billcraft erp map vendor Acme SUP-0001
+billcraft erp map tag "Cost center/House" "House - A"
+billcraft erp unmap vendor Acme
+billcraft erp check                               # do the records still exist? Also shows suggestions for tags
+billcraft erp exclude Private                     # invoices with this tag never go to an ERP
+
+billcraft erp backfill start --since 2026-01-01   # checks invoices that the ERP does not have. Sends nothing
+billcraft erp backfill show                       # the result, with a code for each invoice that can be sent
+billcraft erp backfill send CODE CODE
+billcraft erp backfill close
+
+billcraft erp vendors                             # linked vendors that differ, each with a code
+billcraft erp vendors start CODE                  # keeps the vendor the same in both from now on
+billcraft erp vendors use erp CODE --field name   # the value of the ERP counts, or: use billcraft
+billcraft erp vendors unlinked                    # vendors that only one side has
+billcraft erp vendors add CODE                    # adds a vendor of the ERP to BillCraft
+```
+
+- Starting `erp backfill` again replaces the open check.
+- `erp vendors start` comes before `erp vendors use`.
+- Codes of `erp vendors` stop working as soon as the vendor changes on either side, or BillCraft restarts. Run the command
+  again then.
+- **Bank details stay with people.** Commands show that they differ, but not the accounts, and cannot decide about them. If a
+  program adds a vendor of the ERP, a person has to confirm its bank details in BillCraft. While a decision about bank
+  details is open, `erp map` and `erp unmap` refuse the vendor, so a person also has to correct a wrong link then. Findings and changes of invoices also leave out the
+  accounts, unless the key has the scope `erp` as well.
+- The vendor commands work with the main ERP, and only after an administrator has turned on the vendor sync.
+
+### Viewing the server settings
+
+`billcraft server show` needs the scope `server:read`, which only administrators can give to a key. It shows the version,
+the schedule for collecting, the mail server, the backup schedule and whether programs may manage settings, without
+passwords, tokens or folders. Changing these settings stays in the web interface.
+
 ### States in the ERP
 
 `erp status` says for each ERP where an invoice stands, as far as BillCraft knows it. It does not ask
@@ -131,7 +173,7 @@ the ERP again; `checked_at` is the time of the last look.
   account connected to the main ERP. Otherwise `bank` is `null`, and `bank_data` says why:
   `not_permitted` or `not_connected`. It is also `null` for an invoice without a record in the main ERP.
 
-These commands cannot change settings, mappings, bank details of vendors, or how a
+These commands cannot change settings, bank details of vendors, or how a
 vendor's invoices are accepted. They cannot delete anything for good. Answers that say a person checked
 the ERP stay in the web interface as well.
 
@@ -187,6 +229,9 @@ organization, or in all that you see, including new ones. You can change its per
 | Tags: Change | `tags:change` | Create, rename and delete tags and their groups |
 | Tagging rules: Read | `rules:read` | Read the tagging rules, and all tags and groups, with how many invoices have them |
 | Tagging rules: Change | `rules:change` | Create, change, order and delete tagging rules, and apply them to existing invoices |
+| ERP mappings and sync: Read | `mappings:read` | Read the mappings, open decisions and the vendor sync, without bank details of vendors |
+| ERP mappings and sync: Change | `mappings:change` | Map vendors and tags, send existing invoices, and decide about differences with ERP vendors, except for bank details |
+| Server settings: Read | `server:read` | Read the [server settings](#viewing-the-server-settings) without passwords |
 
 - **Never more than its owner.** Every request checks the role, the rights and the organizations of the person again.
   Editors can give a key everything except notices from the ERP, and settings only if they have the
@@ -247,6 +292,14 @@ the server and organization the request actually went to, plus:
 | `tags group remove`, `rules remove` | `removed`: the ID |
 | `rules list` | `rules`, each with `position`, `conditions`, `summary` (the conditions in words), `tags` (IDs) and `tag_labels` |
 | `rules add`, `set`, `enable`, `disable`, `move` | `rule` as saved; for `move`, `rule_id` and `position` |
+| `erp search` | `erp`, `records: [{id, label, detail, url}]`, `more` |
+| `erp map`, `unmap`, `exclude`, `include` | the changed mapping: `id`, `name` and `target` or `excluded` |
+| `erp check` | `mappings: [{kind, id, name, status, records}]`, where `status` is `mapped`, `unmapped`, `deleted`, `regrouped`, `suggested`, `ambiguous` or `unsupported` |
+| `erp backfill start`, `show` | `backfill`: `null`, or `pending` and `rows: [{document, vendor, invoice_number, code, preview, message}]` |
+| `erp backfill send`, `close` | `queued` and `changed`; `closed` |
+| `erp vendors`, `start`, `use` | `vendors: [{vendor, name, record, condition, code, details: [{field, billcraft, erp, step}], …}]`, `unlinked`: how many have no link, `changed`: how many could not be started |
+| `erp vendors unlinked`, `add` | `billcraft`, `erp` (with `code`), `more`; `added` and `record` |
+| `erp refresh`, `server show` | `linked`: how many invoices; `settings` |
 | `rules preview`, `apply` | `code` (`null` after `apply`) and `report`: `invoices`, `effective_changed`, `overrides_kept`, `undecided`, `listed`, … |
 | `erp list`, `mappings` | `connections`; `mappings: [{erp, kind, name, missing, target, …}]` |
 | `erp preview` | `erp`, `invoices: [{id, status, findings, code, transfer_issue, …}]`, `stopped`: why later invoices are missing, or `null` |

@@ -43,11 +43,19 @@ const SCOPES: &[(&str, Role)] = &[
     ("tags:change", Role::Admin),
     ("rules:read", Role::Reader),
     ("rules:change", Role::Admin),
+    ("mappings:read", Role::Admin),
+    ("mappings:change", Role::Admin),
+    ("server:read", Role::Admin),
 ];
 
 /// Scopes that only work while the server lets programs manage settings.
 pub fn manages_settings(scope: &str) -> bool {
     scope.contains(':')
+}
+
+/// Whether the person may still do what the scope is for.
+pub fn permits(owner: &Person, scope: &str) -> bool {
+    least_role(scope).is_some_and(|least| owner.role >= least || owner.has_right(scope))
 }
 
 fn least_role(scope: &str) -> Option<Role> {

@@ -39,6 +39,10 @@ test('a person only chooses what their role permits', () => {
   assert.deepEqual(advanced['Tagging rules'].options, ['No access', 'Read']);
   assert.equal(advanced['Notices from the ERP'], undefined);
   assert.deepEqual(offered('admin')['Tagging rules'].options, ['No access', 'Read', 'Change']);
+  const mapper = dialog('editor', key([]), ['mappings:read']).selects;
+  assert.deepEqual(mapper['ERP mappings and sync'].options, ['No access', 'Read']);
+  assert.equal(mapper['Server settings'], undefined);
+  assert.deepEqual(offered('admin')['Server settings'].options, ['No access', 'Read']);
 });
 
 test('the dialog shows the permissions of a key and saves them again', async () => {
