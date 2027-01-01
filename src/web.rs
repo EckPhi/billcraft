@@ -781,10 +781,25 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         | (&Method::GET | &Method::POST, ["", "api", "vendors"])
         | (&Method::GET, ["", "api", "attention"])
         | (&Method::POST, ["", "api", "attention", "decisions"]) => &["edit"],
-        (
-            &Method::GET,
-            ["", "api", "erp-connections" | "erp-states" | "erp-mappings" | "erp-sync"],
-        )
+        // Settings of the ERP. Bank details of vendors stay with people.
+        (&Method::GET, ["", "api", "erp-connections" | "erp-mappings" | "erp-sync"]) => {
+            &["erp", "mappings:read", "mappings:change"]
+        }
+        (&Method::GET, ["", "api", "erp-vendors"])
+        | (&Method::POST, ["", "api", "erp-mappings", "check"]) => {
+            &["mappings:read", "mappings:change"]
+        }
+        (&Method::PUT, ["", "api", "erp-mappings"])
+        | (&Method::PUT, ["", "api", "erp-mappings", "exclusion"])
+        | (&Method::POST, ["", "api", "erp-mappings", "search"])
+        | (&Method::POST, ["", "api", "erp-sync", "check"])
+        | (&Method::POST | &Method::DELETE, ["", "api", "erp-backfill"])
+        | (&Method::POST, ["", "api", "erp-backfill", "send"])
+        | (&Method::POST, ["", "api", "erp-vendors", "start" | "decide" | "unlinked" | "create"]) => {
+            &["mappings:change"]
+        }
+        (&Method::GET, ["", "api", "settings"]) => &["server:read"],
+        (&Method::GET, ["", "api", "erp-states"])
         | (&Method::POST, ["", "api", "erp-preview" | "erp-transfers"])
         | (&Method::GET | &Method::POST, ["", "api", "erp-transfers", _]) => &["erp"],
         _ => &[],
@@ -1271,21 +1286,56 @@ fn smtp_view(state: &crate::model::State) -> Value {
     smtp
 }
 
-async fn get_settings(State(web): S, Extension(caller): Extension<Caller>) -> impl IntoResponse {
+/// The settings of the server as a program sees them: without passwords, tokens and folders.
+fn settings_for_programs(state: &crate::model::State) -> Value {
+    let settings = &state.settings;
+    let mut mail = smtp_view(state);
+    let saved = mail["password"] == MASK;
+    if let Some(mail) = mail.as_object_mut() {
+        mail.remove("password");
+        mail.insert("password_saved".into(), saved.into());
+    }
+    let mut backup = json!(settings.backup);
+    if let Some(backup) = backup.as_object_mut() {
+        backup.remove("folder");
+    }
+    json!({
+        "version": env!("BILLCRAFT_VERSION"),
+        "check_for_updates": settings.check_for_updates,
+        "programs_manage_settings": settings.programs_manage_settings,
+        "mcp_enabled": settings.mcp_enabled,
+        "schedule": settings.schedule,
+        "smtp": mail,
+        "backup": backup,
+    })
+}
+
+async fn get_settings(
+    State(web): S,
+    caller: Option<Extension<Caller>>,
+    credential: Option<Extension<Credential>>,
+) -> Response {
+    if credential.is_some() {
+        let shown = web.app.store.read(|s| settings_for_programs(s));
+        return ([(header::CACHE_CONTROL, "no-store")], Json(shown)).into_response();
+    }
+    let Some(Extension(caller)) = caller else {
+        return err(StatusCode::UNAUTHORIZED, "Sign in first").into_response();
+    };
     if caller.role() != Role::Admin {
         // Only how the interface looks. The rest contains the MCP token, for example.
         let shown = web.app.store.read(|s| {
             let settings = &s.settings;
             json!({"theme": settings.theme, "app_icon": settings.app_icon, "show_vendor_filters": settings.show_vendor_filters, "programs_manage_settings": settings.programs_manage_settings})
         });
-        return ([(header::CACHE_CONTROL, "no-store")], Json(shown));
+        return ([(header::CACHE_CONTROL, "no-store")], Json(shown)).into_response();
     }
     let mcp = web.app.mcp.lock().await;
     let (settings, smtp) = web.app.store.read(|s| (s.settings.clone(), smtp_view(s)));
     let mut s = serde_json::to_value(settings).unwrap_or_default();
     s["smtp"] = smtp;
     s["mcp"] = mcp.status();
-    ([(header::CACHE_CONTROL, "no-store")], Json(s))
+    ([(header::CACHE_CONTROL, "no-store")], Json(s)).into_response()
 }
 
 /// Only these programs and pages change them.

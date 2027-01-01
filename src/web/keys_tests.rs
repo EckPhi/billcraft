@@ -262,3 +262,44 @@ async fn a_key_changes_the_settings_that_its_editor_may_change() {
     store.save_person(Some(&id), &input, true).unwrap();
     assert_eq!(add("Garden").await, FORBIDDEN);
 }
+
+#[tokio::test]
+async fn a_key_reads_the_server_settings_without_secrets() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
+    allow_settings(&server, true);
+    server.app.store.update(|s| {
+        s.settings.smtp.host = "mail.example.com".into();
+        s.settings.smtp.password = "hunter2".into();
+    });
+    let (_, secret) = create(&server, &admin, json!("first"), &["server:read"]).await;
+    let get = async || {
+        call(
+            &server,
+            &secret,
+            "GET",
+            "/api/settings",
+            "first",
+            Value::Null,
+        )
+        .await
+    };
+    let (status, shown) = get().await;
+    assert_eq!(status, OK);
+    assert_eq!(shown["smtp"]["host"], "mail.example.com");
+    assert_eq!(shown["smtp"]["password_saved"], true);
+    assert!(!shown.to_string().contains("hunter2"));
+    assert!(shown["smtp"].get("password").is_none() && shown.get("mcp").is_none());
+    let put = call(&server, &secret, "PUT", "/api/settings", "first", json!({}));
+    assert_eq!(put.await.0, FORBIDDEN);
+
+    // Editors also see a few settings, but not with this key.
+    server.add("Other", "admin", &[]);
+    server.sign_in_secured("Other").await;
+    let input = json!({"name": "Admin", "role": "editor", "organizations": ["first"]});
+    let input = serde_json::from_value(input).unwrap();
+    let store = &server.app.store;
+    store.save_person(Some(&id), &input, true).unwrap();
+    assert_eq!(get().await.0, FORBIDDEN);
+}

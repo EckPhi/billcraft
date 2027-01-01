@@ -385,45 +385,74 @@ pub(super) async fn close_backfill(
     reply(sync::close_backfill(&web.app.store, &org.id, input))
 }
 
-pub(super) async fn vendor_sync(State(web): S, headers: HeaderMap) -> ApiResult {
+/// Bank details are for people only, so programs get the vendors without them.
+fn reply_to<T: serde::Serialize>(
+    credential: &Option<Extension<Credential>>,
+    result: Result<T, Error>,
+) -> ApiResult {
+    let Json(mut value) = reply(result)?;
+    if credential.is_some() {
+        vendors::hide_bank(&mut value);
+    }
+    Ok(Json(value))
+}
+
+pub(super) async fn vendor_sync(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::overview(&web.app.store, &org.id))
+    reply_to(&credential, vendors::overview(&web.app.store, &org.id))
 }
 
 pub(super) async fn start_vendor_sync(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<vendors::StartInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::start(&web.app.store, &org.id, &input))
+    let started = vendors::start(&web.app.store, &org.id, &input);
+    reply_to(&credential, started)
 }
 
 pub(super) async fn decide_vendor(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<vendors::DecideInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::decide(&web.app.store, &org.id, &input))
+    if credential.is_some() && input.decision.field.is_bank() {
+        return Err(people_only("bank details of a vendor"));
+    }
+    let decided = vendors::decide(&web.app.store, &org.id, &input);
+    reply_to(&credential, decided)
 }
 
 pub(super) async fn unlinked_vendors(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<RevisionInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::unlinked(&web.app.store, &org.id, &input.revision).await)
+    let found = vendors::unlinked(&web.app.store, &org.id, &input.revision).await;
+    reply_to(&credential, found)
 }
 
 pub(super) async fn create_vendor(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<vendors::NewInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::create(&web.app.store, &org.id, &input).await)
+    // Bank details from the ERP then wait until a person confirms them.
+    let bank = credential.is_none();
+    let created = vendors::create(&web.app.store, &org.id, &input, bank).await;
+    reply_to(&credential, created)
 }
 
 pub(super) async fn bank_overview(State(web): S, headers: HeaderMap) -> ApiResult {

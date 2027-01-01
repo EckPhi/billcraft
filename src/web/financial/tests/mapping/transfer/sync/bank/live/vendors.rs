@@ -1095,3 +1095,91 @@ async fn a_list_from_before_a_restart_is_made_again() {
     let list = world.result("list").await.data.unwrap();
     assert_ne!(list["waiting_count"], 99);
 }
+
+impl World {
+    /// A request with a key that may change mappings.
+    async fn by_key(&self, key: &str, method: &str, path: &str, mut body: Value) -> (u16, Value) {
+        if path.starts_with(&format!("{VENDORS}/")) {
+            body["revision"] = self.fixture.revision().await["revision"].clone();
+        }
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = self.fixture.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 22).await;
+        let text = String::from_utf8(bytes.unwrap().to_vec()).unwrap();
+        for iban in [IBAN, OTHER_IBAN] {
+            assert!(!text.contains(iban), "{method} {path}: {text}");
+        }
+        (status, serde_json::from_str(&text).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn programs_manage_vendors_without_their_bank_details() {
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    let store = &world.fixture.store;
+    store.update(|state| state.settings.programs_manage_settings = true);
+    let scopes = vec!["mappings:change".into()];
+    let created = store.create_api_credential("key", &world.fixture.org, scopes);
+    let key = created.unwrap().1.expose().to_owned();
+    let bolt = VendorValues {
+        name: text("Bolt"),
+        vat_id: text("DE123456789"),
+        iban: text(OTHER_IBAN),
+        ..values()
+    };
+    world.in_vendor_books("V4", bolt).await;
+    world.edits("V1", |vendor| {
+        vendor.values.name = text("Acme GmbH");
+        vendor.values.iban = text(OTHER_IBAN);
+    });
+    world.saves(&id, json!({"name": "Acme AG"})).await;
+    world.synced(&id, "decide").await;
+
+    let (code, seen) = world.by_key(&key, "GET", VENDORS, Value::Null).await;
+    assert_eq!(code, 200, "{seen}");
+    assert!(seen.get("erp").is_none());
+    let row = &seen["vendors"][0];
+    assert!(row["version"].is_string());
+    assert_eq!(detail(row, "bank")["erp"], Value::Null);
+    assert_eq!(detail(row, "bank")["step"], "from_erp");
+    let name = detail(row, "name");
+    assert_eq!(
+        (&name["billcraft"], &name["erp"]),
+        (&json!("Acme AG"), &json!("Acme GmbH"))
+    );
+
+    let decide = |field: &str, billcraft: &str, erp: &str| json!({"vendor": id, "field": field, "use": "erp", "billcraft": billcraft, "erp": erp});
+    let path = format!("{VENDORS}/decide");
+    let bank = decide("bank", &format!("{IBAN} BKAUATWW"), OTHER_IBAN);
+    assert_eq!(world.by_key(&key, "POST", &path, bank).await.0, 403);
+    let name = decide("name", "Acme AG", "Acme GmbH");
+    assert_eq!(world.by_key(&key, "POST", &path, name).await.0, 200);
+    assert_eq!(world.own(&id).name, "Acme GmbH");
+    assert_eq!(world.own(&id).profile.iban, IBAN);
+
+    let path = format!("{VENDORS}/unlinked");
+    let (code, found) = world.by_key(&key, "POST", &path, json!({})).await;
+    assert_eq!(
+        (code, &found["erp"][0]["id"]),
+        (200, &json!("V4")),
+        "{found}"
+    );
+    // A person confirms the bank details of a vendor that a program adds.
+    let create = json!({"record": "V4", "version": found["erp"][0]["version"]});
+    let path = format!("{VENDORS}/create");
+    let (code, reply) = world.by_key(&key, "POST", &path, create).await;
+    assert_eq!(code, 200, "{reply}");
+    let mut rows = reply["vendors"].as_array().unwrap().iter();
+    let bolt = rows.find(|row| row["name"] == "Bolt").unwrap();
+    assert_eq!(bolt["condition"], "decide");
+    let bolt = world.own(bolt["vendor"].as_str().unwrap());
+    assert_eq!(bolt.profile.iban, "");
+}

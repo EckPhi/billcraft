@@ -252,6 +252,44 @@ pub fn bank_waits(store: &Store, org: &str, vendor: &str, iban: &str) -> Result<
     })
 }
 
+/// Takes the bank details out of an answer of this module. The rows still say that they differ.
+pub fn hide_bank(answer: &mut serde_json::Value) {
+    use serde_json::Value;
+    let is_bank = |field: &Value| {
+        let field = Field::deserialize(field);
+        field.is_ok_and(Field::is_bank)
+    };
+    let take = |value: Option<&mut Value>| {
+        if let Some(value) = value {
+            value.take();
+        }
+    };
+    for list in ["vendors", "billcraft", "erp", "history"] {
+        let rows = answer.get_mut(list).and_then(Value::as_array_mut);
+        for row in rows.into_iter().flatten() {
+            // It is made from the bank details, too. With a revision of the ERP nobody can guess them.
+            if row["read_at"].is_null() && list != "erp" {
+                take(row.get_mut("version"));
+            }
+            if is_bank(&row["field"]) {
+                take(row.get_mut("before"));
+                take(row.get_mut("after"));
+            }
+            let details = row.get_mut("details").and_then(Value::as_array_mut);
+            for detail in details.into_iter().flatten() {
+                if is_bank(&detail["field"]) {
+                    take(detail.get_mut("billcraft"));
+                    take(detail.get_mut("erp"));
+                }
+                // Vendors without a link have pairs of a field and its value.
+                if is_bank(&detail[0]) {
+                    take(detail.get_mut(1));
+                }
+            }
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Overview {
     /// `null` without a connection.
@@ -805,9 +843,15 @@ pub struct NewInput {
     pub from: CreateInput,
 }
 
-pub async fn create(store: &Arc<Store>, org: &str, input: &NewInput) -> Result<Overview, Error> {
+/// Without `bank`, bank details wait until a person confirms them.
+pub async fn create(
+    store: &Arc<Store>,
+    org: &str,
+    input: &NewInput,
+    bank: bool,
+) -> Result<Overview, Error> {
     let session = Session::open(store, org, &input.revision).await?;
-    match create_from(&session, store, org, &input.revision, &input.from, true).await? {
+    match create_from(&session, store, org, &input.revision, &input.from, bank).await? {
         Created::Now => overview(store, org),
         Created::Linked => Err(Error::Changed("The ERP vendor is already linked.")),
         Created::SameName => Err(Error::Invalid(
