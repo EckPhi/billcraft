@@ -6724,17 +6724,22 @@ function noAccessPage() {
 
 /** Chooses the language in this browser. The person's sign-in remembers it for their other devices. */
 function languageChoice(attrs) {
-  const choice = sel(language, Object.entries(LANGUAGES), { "aria-label": tr("Language"), ...attrs, onchange: async () => {
+  const choose = async (wanted) => {
     choice.disabled = true;
     try {
-      // The page opens again, which drops them.
-      if (S.docs?.some(unsavedInvoice)) throw new Error(tr("You changed invoices, but did not save them. Save or discard the changes first."));
       // Nobody is signed in on the sign-in page. `keepLanguage` saves it after that.
       if (loginVisible) sessionStorage.setItem("billcraft-language-chosen", "yes");
-      else if (S.state?.person) await api("PUT", "/api/account/language", { language: choice.value });
-      localStorage.setItem("billcraft-language", choice.value);
+      else if (S.state?.person) await api("PUT", "/api/account/language", { language: wanted });
+      localStorage.setItem("billcraft-language", wanted);
       location.reload();
     } catch (error) { fail(error); choice.value = language; choice.disabled = false; }
+  };
+  const choice = sel(language, Object.entries(LANGUAGES), { "aria-label": tr("Language"), ...attrs, onchange: () => {
+    const wanted = choice.value;
+    // The page opens again, which drops changes that are not saved.
+    if (!S.ui.inboxInvoiceDrafts.size && ![...paymentDrafts.values()].some((draft) => Object.keys(draft.changes).length)) return choose(wanted);
+    choice.value = language;
+    confirmBox(tr("Change the language?"), tr("You changed invoices, but did not save them. The changes are lost."), tr("Discard changes"), () => choose(wanted));
   } });
   return choice;
 }

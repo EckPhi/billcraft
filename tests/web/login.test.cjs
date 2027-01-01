@@ -172,8 +172,6 @@ test('the language of a person and of the browser come together', async () => {
     api: async (...request) => { sent.push(JSON.parse(JSON.stringify(request))); },
   });
   app.context.location.reload = () => { reloads++; };
-  const errors = [];
-  app.context.toast = (message) => errors.push(message);
   const open = async (saved, browser) => {
     Object.assign(app.context, { language: browser || 'en', chosenLanguage: browser });
     app.context.reload = async () => vm.runInContext(`S.state = { person: { language: ${JSON.stringify(saved)} } }`, app.context);
@@ -205,7 +203,9 @@ test('the language of a person and of the browser come together', async () => {
   vm.runInContext('loginVisible = "login"', app.context);
   assert.deepEqual(await choose(), [1, 0, 1]);
 
-  vm.runInContext('S.docs = [{}]; unsavedInvoice = () => true', app.context);
-  assert.equal((await choose())[0], 0, 'unsaved changes stay');
-  assert.deepEqual(errors.length, 1, errors.join());
+  const asked = [];
+  app.context.modal = (...dialog) => asked.push(dialog);
+  vm.runInContext('S.ui.inboxInvoiceDrafts.set("org/invoice", {})', app.context);
+  assert.equal((await choose())[0], 0, 'unsaved changes are not dropped without a question');
+  assert.equal(asked.length, 1);
 });
