@@ -1582,10 +1582,10 @@ async fn documents(
     let today = org.date(Utc::now());
     Ok(Json(web.app.store.read(|s| {
         let catalog = crate::tags::Catalog::of(s);
-        // Programs get the values, and people also what BillCraft noticed.
-        let prices = match credential {
-            Some(_) => Default::default(),
-            None => crate::price_notice::notices(s, &org, |doc| {
+        // Programs that only read get the values. Whoever accepts also sees what BillCraft noticed.
+        let prices = match &credential {
+            Some(credential) if !credential.has("edit") => Default::default(),
+            _ => crate::price_notice::notices(s, &org, |doc| {
                 doc.status == DocStatus::Pending || crate::price_notice::recent(doc, today)
             }),
         };

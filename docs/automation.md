@@ -1,5 +1,35 @@
 # Automation and scanned uploads
 
+## Terminal interface
+
+`billcraft tui` shows the Inbox, the values of each invoice and its PDF side by side in a terminal, on
+macOS, on Linux and in the Docker container. You correct, accept and ignore invoices and answer
+questions with the keyboard. Press `h` for all keys.
+
+It works with a server like the other commands: [create a credential](#automation-cli-profiles-and-credentials)
+with the scopes `read`, `edit` and `erp`, then
+
+```sh
+billcraft profile add home --url https://billcraft.example.com --org YOUR_ORG_ID --credential-file ~/billcraft-token.txt
+billcraft profile default home
+billcraft tui
+```
+
+- **PDF:** iTerm2, Ghostty, kitty, WezTerm and other terminals that can show pictures show the page, with a
+  frame around the number and the total. Others, such as the Terminal app of macOS, show the text of the PDF.
+  `t` changes between both, `p` makes the PDF large, and `o` opens it in the program for PDFs.
+- **Values from the PDF** that nobody saved yet are blue. `e` opens them for a check, and Enter saves them.
+- **Accepting** asks first, because exports and ERP transfers that are set to run automatically start right away.
+  Then it shows how far each transfer is. Without the `erp` scope, it only says that the invoice is accepted.
+- **Limits:** the server allows it no more than any other program. An invoice with another IBAN than the one saved
+  for its vendor can only be accepted in the web interface.
+- **Look:** the bars and tags need a font with the rounded Powerline shapes, such as a Nerd Font, or the built-in
+  Powerline glyphs of iTerm2 (Settings → Profiles → Text). `--plain` works with every font, `--no-animations` stops
+  the animations, and `--theme light` or `dark` sets the colors, which otherwise follow the terminal if it reports
+  its background. To keep an option, set it in `BC_TUI`, such as `export BC_TUI="plain no-animations"`.
+
+The terminal interface is not available on Windows.
+
 ## Daily work on invoices
 
 These commands let a script or an AI assistant with a terminal do the daily work without the web

@@ -425,7 +425,7 @@ pub(super) async fn remove(State(web): S, headers: HeaderMap, Path(id): Path<Str
                     doc.vendor_id = None;
                     check_again(doc);
                 }
-                Ok(crate::rules::disable_for_vendor(state, &id))
+                Ok::<_, (StatusCode, Json<Value>)>(crate::rules::disable_for_vendor(state, &id))
             })
             .map_err(storage_failure)??;
     web.app.store.rules_wanted.notify_one();

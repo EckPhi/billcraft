@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
 };
 
-pub const HELP: &str = "Automation:\n  billcraft profile add NAME --url URL --org ID [--credential-env NAME | --credential-file PATH] [--replace]\n  billcraft profile list [--json]\n  billcraft profile default NAME\n  billcraft profile remove NAME\n  billcraft [--profile NAME] status [--json]\n  billcraft [--profile NAME] invoices list [--json]\n  billcraft [--profile NAME] invoices upload PDF [--metadata FILE] [--auto-export] [--json]\n  billcraft [--profile NAME] collect [--mode ready|smart|force] [--only ID,ID] [--json]\n\nDaily work (add --json for programs; the credential needs the scopes read and edit, or read and erp for erp):\n  billcraft invoices list [--status pending|accepted|ignored|all] [--search TEXT]\n                            pending is the Inbox and says why each one waits\n  billcraft invoices show ID              values, source, tags, suggestions, questions, ERP state\n  billcraft invoices text ID              text of the PDF\n  billcraft invoices pdf ID [--output FILE]\n  billcraft invoices set ID [--vendor NAME [--new-vendor]] [--number N] [--date DATE] [--total N] [--net N]\n                            [--taxes RATE:NET:TAX,...] [--currency EUR] [--due DATE] [--service-from DATE]\n                            [--service-through DATE] [--payment transfer|direct_debit|paid]\n                            [--type invoice|refund|other] [--note TEXT] [--tag NAME,NAME] [--remove-tag NAME,NAME]\n  billcraft invoices accept ID... [--incomplete]\n  billcraft invoices ignore ID...\n  billcraft invoices reopen ID...         back to the Inbox\n  billcraft questions list [--all]\n  billcraft questions answer ID --type invoice|refund|other\n  billcraft questions answer ID --same keep-this|keep-other|different --other DOCUMENT\n                                          (keep moves the other one to the trash)\n  billcraft questions answer ID --decision acknowledge|ignore|reopen [--reason TEXT]\n  billcraft vendors list\n  billcraft vendors set NAME_OR_ID [--name NAME] [--email MAIL] [--website URL] [--address TEXT] [--tax-id ID] [--vat-id ID]\n  billcraft tags list\n  billcraft erp list\n  billcraft erp mappings [--erp NAME] [--all]     only what is missing, without --all\n  billcraft erp preview ID... [--erp NAME]        shows a code for each invoice that can be sent\n  billcraft erp send CODE...\n  billcraft erp status [ID...]                   draft, posted, settled or paid in each ERP; all invoices without ID\n  billcraft erp failed [--erp NAME]\n  billcraft erp retry ID [--erp NAME]\n  billcraft erp cancel ID [--erp NAME]\n\nAccepting an invoice also starts the exports and ERP transfers that are set to run automatically.\nDates are YYYY-MM-DD, numbers use a dot.\n\nThe profile selects the server and organization: --profile NAME, else the configured default.\nExport is opt-in: uploads are only exported with --auto-export and complete metadata.\nCredentials: --credential-file PATH, else the profile's own source, else BC_API_TOKEN or BC_API_TOKEN_FILE.\nConfiguration: BC_CLI_CONFIG overrides the CLI profiles file. No token values in arguments.\n\n--json prints one JSON document on stdout ({\"ok\": true, ...} or {\"ok\": false, \"error\": {\"code\", \"message\"}});\ndiagnostics go to stderr. Exit codes: 0 ok, 1 internal, 2 usage or rejected request, 3 configuration\nor credential, 4 authentication or permission, 5 not found, 6 collection already running\nor changed in the meantime,\n7 server unreachable, 8 server error.";
+pub const HELP: &str = "Terminal interface:\n  billcraft tui [--profile NAME] [--theme light|dark] [--plain] [--no-animations]\n                            the Inbox, open questions and PDFs in the terminal (not on Windows)\n\nAutomation:\n  billcraft profile add NAME --url URL --org ID [--credential-env NAME | --credential-file PATH] [--replace]\n  billcraft profile list [--json]\n  billcraft profile default NAME\n  billcraft profile remove NAME\n  billcraft [--profile NAME] status [--json]\n  billcraft [--profile NAME] invoices list [--json]\n  billcraft [--profile NAME] invoices upload PDF [--metadata FILE] [--auto-export] [--json]\n  billcraft [--profile NAME] collect [--mode ready|smart|force] [--only ID,ID] [--json]\n\nDaily work (add --json for programs; the credential needs the scopes read and edit, or read and erp for erp):\n  billcraft invoices list [--status pending|accepted|ignored|all] [--search TEXT]\n                            pending is the Inbox and says why each one waits\n  billcraft invoices show ID              values, source, tags, suggestions, questions, ERP state\n  billcraft invoices text ID              text of the PDF\n  billcraft invoices pdf ID [--output FILE]\n  billcraft invoices set ID [--vendor NAME [--new-vendor]] [--number N] [--date DATE] [--total N] [--net N]\n                            [--taxes RATE:NET:TAX,...] [--currency EUR] [--due DATE] [--service-from DATE]\n                            [--service-through DATE] [--payment transfer|direct_debit|paid]\n                            [--type invoice|refund|other] [--note TEXT] [--tag NAME,NAME] [--remove-tag NAME,NAME]\n  billcraft invoices accept ID... [--incomplete]\n  billcraft invoices ignore ID...\n  billcraft invoices reopen ID...         back to the Inbox\n  billcraft questions list [--all]\n  billcraft questions answer ID --type invoice|refund|other\n  billcraft questions answer ID --same keep-this|keep-other|different --other DOCUMENT\n                                          (keep moves the other one to the trash)\n  billcraft questions answer ID --decision acknowledge|ignore|reopen [--reason TEXT]\n  billcraft vendors list\n  billcraft vendors set NAME_OR_ID [--name NAME] [--email MAIL] [--website URL] [--address TEXT] [--tax-id ID] [--vat-id ID]\n  billcraft tags list\n  billcraft erp list\n  billcraft erp mappings [--erp NAME] [--all]     only what is missing, without --all\n  billcraft erp preview ID... [--erp NAME]        shows a code for each invoice that can be sent\n  billcraft erp send CODE...\n  billcraft erp status [ID...]                   draft, posted, settled or paid in each ERP; all invoices without ID\n  billcraft erp failed [--erp NAME]\n  billcraft erp retry ID [--erp NAME]\n  billcraft erp cancel ID [--erp NAME]\n\nAccepting an invoice also starts the exports and ERP transfers that are set to run automatically.\nDates are YYYY-MM-DD, numbers use a dot.\n\nThe profile selects the server and organization: --profile NAME, else the configured default.\nExport is opt-in: uploads are only exported with --auto-export and complete metadata.\nCredentials: --credential-file PATH, else the profile's own source, else BC_API_TOKEN or BC_API_TOKEN_FILE.\nConfiguration: BC_CLI_CONFIG overrides the CLI profiles file. No token values in arguments.\n\n--json prints one JSON document on stdout ({\"ok\": true, ...} or {\"ok\": false, \"error\": {\"code\", \"message\"}});\ndiagnostics go to stderr. Exit codes: 0 ok, 1 internal, 2 usage or rejected request, 3 configuration\nor credential, 4 authentication or permission, 5 not found, 6 collection already running\nor changed in the meantime,\n7 server unreachable, 8 server error.";
 
 /// Options of the remote commands that take a value.
 const VALUES: &[&str] = &[
@@ -28,6 +28,7 @@ const VALUES: &[&str] = &[
     "--metadata",
     "--mode",
     "--only",
+    "--theme",
 ];
 
 pub(crate) struct Args {
@@ -45,7 +46,7 @@ impl Args {
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--json" | "--replace" | "--auto-export" | "--all" | "--new-vendor" | "--incomplete" => { ensure!(result.flags.insert(arg.clone()), "Duplicate option"); }
+                "--json" | "--replace" | "--auto-export" | "--all" | "--new-vendor" | "--incomplete" | "--plain" | "--no-animations" => { ensure!(result.flags.insert(arg.clone()), "Duplicate option"); }
                 name if VALUES.contains(&name) || cli_work::VALUES.contains(&name) => {
                     // A credit note has a negative amount.
                     let number = |v: &str| v.strip_prefix('-').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
@@ -123,6 +124,7 @@ pub fn run_cli() -> Result<bool> {
                 | "vendors"
                 | "tags"
                 | "erp"
+                | "tui"
         )
     ) || args.iter().any(|a| {
         matches!(
@@ -157,7 +159,7 @@ pub fn run_cli() -> Result<bool> {
         Ok(output) => {
             if json {
                 println!("{}", serde_json::to_string(&output.value)?);
-            } else {
+            } else if !output.text.is_empty() {
                 println!("{}", output.text);
             }
         }
@@ -193,9 +195,17 @@ fn execute(raw: &[String]) -> Result<Output> {
     let target = json!({"profile": name, "url": profile.url, "org": profile.org});
     let client = classify(client(&profile, credential_file), ErrorKind::Config)?;
     let rt = tokio::runtime::Runtime::new()?;
+    if let Operation::Terminal(options) = operation {
+        rt.block_on(terminal(client, name, profile.credential_env, options))?;
+        return Ok(Output {
+            value: json!({"ok": true}),
+            text: String::new(),
+        });
+    }
     let mut output = rt.block_on(async {
         use reqwest::Method;
         match operation {
+            Operation::Terminal(_) => unreachable!("it ran above"),
             Operation::Status => Ok(status(client.json(Method::GET, "/api/run", None).await?)),
             Operation::Invoices => all_invoices(&client).await,
             Operation::Work(work) => cli_work::run(&client, work).await,
@@ -240,6 +250,37 @@ fn execute(raw: &[String]) -> Result<Output> {
     Ok(output)
 }
 
+#[cfg(unix)]
+use crate::tui::Options as Look;
+
+/// The terminal interface needs a console, which the Windows app does not have.
+#[cfg(not(unix))]
+#[derive(Debug)]
+#[allow(dead_code, reason = "The options are still checked")]
+struct Look {
+    plain: bool,
+    no_animations: bool,
+    light: Option<bool>,
+}
+
+#[cfg(unix)]
+async fn terminal(
+    client: ApiClient,
+    name: String,
+    credential: Option<String>,
+    look: Look,
+) -> Result<()> {
+    crate::tui::run(client, name, credential, look).await
+}
+
+#[cfg(not(unix))]
+async fn terminal(_: ApiClient, _: String, _: Option<String>, _: Look) -> Result<()> {
+    fail(
+        ErrorKind::Usage,
+        "The terminal interface is not available on Windows yet",
+    )
+}
+
 fn operation(args: &mut Args, words: &[&str]) -> Result<Operation> {
     let upload = |args: &mut Args, pdf: &str, deprecated| Operation::Upload {
         pdf: pdf.into(),
@@ -249,6 +290,16 @@ fn operation(args: &mut Args, words: &[&str]) -> Result<Operation> {
     };
     let operation = match words {
         ["status"] => Operation::Status,
+        ["tui"] => Operation::Terminal(Look {
+            plain: args.flag("--plain"),
+            no_animations: args.flag("--no-animations"),
+            light: match args.take("--theme").as_deref() {
+                None => None,
+                Some("light") => Some(true),
+                Some("dark") => Some(false),
+                _ => bail!("Choose --theme light or dark"),
+            },
+        }),
         ["invoices", "list"]
             if !["--status", "--search"]
                 .iter()
@@ -587,6 +638,7 @@ fn absolute_file(value: String) -> Result<PathBuf> {
 }
 #[derive(Debug)]
 enum Operation {
+    Terminal(Look),
     Status,
     Invoices,
     Work(cli_work::Work),

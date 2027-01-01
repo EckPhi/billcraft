@@ -110,12 +110,27 @@ impl ApiClient {
     pub async fn download(&self, path: &str) -> Result<Vec<u8>> {
         self.explained_bytes(self.request(Method::GET, path)?).await
     }
+    /// A page of a document as a picture, and how many pages can be shown.
+    #[cfg(unix)]
+    pub async fn page(&self, document: &str, page: u32) -> Result<(Vec<u8>, u32)> {
+        let path = format!("/api/documents/{document}/payment/pages/{page}");
+        let response = self.explained_response(self.request(Method::GET, &path)?);
+        let response = response.await?;
+        let pages = response.headers().get("x-document-pages");
+        let pages = pages.and_then(|pages| pages.to_str().ok()?.parse().ok());
+        Ok((body(response).await?, pages.unwrap_or(page)))
+    }
     async fn explained_bytes(&self, request: reqwest::RequestBuilder) -> Result<Vec<u8>> {
+        body(self.explained_response(request).await?).await
+    }
+    async fn explained_response(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
         let response = send(request).await?;
         let status = response.status();
-        let lost = |_| CliError::new(Network, "Lost connection to the selected server");
         if status.is_success() {
-            return Ok(response.bytes().await.map_err(lost)?.into());
+            return Ok(response);
         }
         let code = status.as_u16();
         let (kind, what) = match code {
@@ -190,6 +205,10 @@ impl ApiClient {
         )
         .await
     }
+}
+async fn body(response: reqwest::Response) -> Result<Vec<u8>> {
+    let lost = |_| CliError::new(Network, "Lost connection to the selected server");
+    Ok(response.bytes().await.map_err(lost)?.into())
 }
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
     let response = request.send().await;

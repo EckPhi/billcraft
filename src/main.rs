@@ -68,6 +68,8 @@ mod template;
 mod test_endpoints;
 mod test_invoices;
 mod totp;
+#[cfg(unix)]
+mod tui;
 mod type_check;
 mod vnc;
 mod web;

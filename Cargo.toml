@@ -68,6 +68,10 @@ passkey-auth = "0.3.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# The terminal interface (`billcraft tui`). Without the default features it needs no C library.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2"
 
 # The system keychain holds the key for saved credentials.
 [target.'cfg(target_os = "macos")'.dependencies]
