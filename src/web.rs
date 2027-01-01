@@ -323,7 +323,7 @@ fn router_with_rescue(
             post(docs_export_validation),
         )
         .route("/api/documents/zip", get(docs_zip).post(docs_zip_post))
-        .route("/api/documents/{id}", patch(doc_patch))
+        .route("/api/documents/{id}", get(doc_get).patch(doc_patch))
         .route("/api/documents/{id}/vendor", patch(vendors::assign))
         .route("/api/documents/{id}/type", post(doc_type))
         .route(
@@ -450,6 +450,8 @@ fn router_with_rescue(
             "/api/erp-mappings",
             get(financial::mappings).put(financial::save_mapping),
         )
+        .route("/api/erp-connections", get(financial::connections))
+        .route("/api/erp-states", get(financial::states))
         .route("/api/erp-mappings/exclusion", put(financial::exclude_tag))
         .route("/api/erp-mappings/search", post(financial::search_records))
         .route("/api/erp-mappings/check", post(financial::check_mappings))
@@ -704,8 +706,33 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         (&Method::POST, ["", "api", "run"]) => &["collect"],
         (&Method::POST, ["", "api", "run", "stop"]) => &["collect"],
         (&Method::POST, ["", "api", "integrations", _, "run"]) => &["collect"],
+        // Like the read scope, but for one document.
+        (&Method::GET, ["", "api", "documents", _]) => &["read"],
+        // Daily work on invoices. Settings, accounts of vendors and deleting for good stay with
+        // people; some handlers refuse more, see `people_only`.
+        (&Method::PATCH, ["", "api", "documents" | "vendors", _])
+        | (&Method::POST, ["", "api", "documents", "status" | "tags"])
+        | (&Method::POST, ["", "api", "documents", _, "type"])
+        | (&Method::GET | &Method::POST, ["", "api", "documents", _, "same-invoice"])
+        | (&Method::GET | &Method::POST, ["", "api", "vendors"])
+        | (&Method::GET, ["", "api", "attention"])
+        | (&Method::POST, ["", "api", "attention", "decisions"]) => &["edit"],
+        (
+            &Method::GET,
+            ["", "api", "erp-connections" | "erp-states" | "erp-mappings" | "erp-sync"],
+        )
+        | (&Method::POST, ["", "api", "erp-preview" | "erp-transfers"])
+        | (&Method::GET | &Method::POST, ["", "api", "erp-transfers", _]) => &["erp"],
         _ => &[],
     }
+}
+
+/// The answer to automation that asks for something only a person may do.
+fn people_only(what: &str) -> (StatusCode, Json<Value>) {
+    err(
+        StatusCode::FORBIDDEN,
+        format!("Only a person can change {what}, in the web interface"),
+    )
 }
 
 /// Whether the sender may change everything. Automation never may.
@@ -1679,7 +1706,71 @@ fn safe_document(doc: &Document) -> Value {
         "amount": doc.amount, "currency": doc.currency, "note": doc.note,
         "service_period": period, "item_service_periods": items, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
+        "not_invoice": doc.email.as_ref().and_then(|email| email.check.as_ref()).is_some_and(|check| check.verdict == crate::mail_check::Verdict::NotInvoice),
+        "type_question": crate::type_check::open(doc) == Some(crate::type_check::Open::Question),
+        "same_invoice": crate::same_invoice::others(doc).unwrap_or_default(),
         "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
+}
+
+/// Whether a document shows another IBAN than the one saved for its vendor.
+fn compare_iban(web: &Web, doc: &Document) -> crate::iban_check::Comparison {
+    let saved = web.app.store.read(|s| {
+        let mut vendors = s.vendors.iter();
+        let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
+        vendor.map_or_else(String::new, |vendor| vendor.profile.iban.clone())
+    });
+    if saved.is_empty() {
+        return crate::iban_check::Comparison::Fine;
+    }
+    let found = crate::iban_check::of_document(&web.app.store, doc);
+    crate::iban_check::compare(&saved, found.as_deref())
+}
+
+/// One document as automation sees it, with its questions. Whoever may accept it also gets the
+/// warnings that a person sees in the Inbox.
+async fn doc_get(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    let doc = payment::document(&web, &headers, &id)?;
+    let org = org_for_write(&web, &headers)?;
+    let mut value = safe_document(&doc);
+    let price = web.app.store.read(|s| {
+        crate::tags::Catalog::of(s).annotate(&mut value);
+        crate::price_notice::notices(s, &org, |other| other.id == doc.id).remove(&doc.id)
+    });
+    value["source"] = json!(doc.provider);
+    if credential.is_none_or(|credential| credential.has("edit")) {
+        value["price_notice"] = json!(price);
+        value["other_iban"] =
+            json!(compare_iban(&web, &doc) == crate::iban_check::Comparison::Differs);
+    }
+    Ok(Json(value))
+}
+
+/// A changed IBAN is a common fraud, so a program cannot accept such an invoice.
+fn check_automatic_accept(web: &Web, docs: &[Document]) -> Result<(), (StatusCode, Json<Value>)> {
+    use crate::iban_check::Comparison;
+    for doc in docs {
+        match compare_iban(web, doc) {
+            Comparison::Fine => {}
+            Comparison::Differs => {
+                return Err(err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("{} shows another IBAN than the one saved for its vendor. Only a person can do this, in the web interface", doc.id),
+                ))
+            }
+            Comparison::Unknown => {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    format!("The text of {} is not read yet, so its IBAN is not checked. Try again later", doc.id),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1745,8 +1836,20 @@ struct StatusBody {
 }
 
 /// Accept or ignore Inbox documents.
-async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody>) -> ApiResult {
+async fn docs_status(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+    Json(b): Json<StatusBody>,
+) -> ApiResult {
     org_of_documents(&web, &headers, &b.ids)?;
+    if credential.is_some() && b.status == DocStatus::Accepted {
+        let docs: Vec<Document> = web.app.store.read(|s| {
+            let docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
+            docs.cloned().collect()
+        });
+        check_automatic_accept(&web, &docs)?;
+    }
     web.app
         .store
         .update_documents(|s| {
@@ -1755,8 +1858,10 @@ async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody
                 if b.status == DocStatus::Accepted && crate::same_invoice::open(d) {
                     continue;
                 }
+                let by_person = credential.is_none()
+                    || (d.status == DocStatus::Accepted && d.accepted_by_person);
                 d.status = b.status.clone();
-                d.accepted_by_person = b.status == DocStatus::Accepted;
+                d.accepted_by_person = by_person && b.status == DocStatus::Accepted;
                 crate::mail_check::stop_auto_accept(d);
                 crate::same_invoice::stop_accept(d);
             }
@@ -2213,13 +2318,38 @@ async fn doc_pdf(
     }
 }
 
+/// What automation may correct. The rest records what a person saw in the review.
+const CORRECTIONS: &[&str] = &[
+    "date",
+    "vendor",
+    "vendor_id",
+    "invoice_id",
+    "amount",
+    "currency",
+    "note",
+    "invoice_details",
+];
+
 async fn doc_patch(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
+    credential: Option<Extension<Credential>>,
     Json(v): Json<Value>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    if credential.is_some() {
+        let fields = v.as_object().into_iter().flatten().map(|(key, _)| key);
+        if let Some(other) = fields
+            .into_iter()
+            .find(|key| !CORRECTIONS.contains(&key.as_str()))
+        {
+            return Err(bad(format!("This API cannot change {other}")));
+        }
+        if v["invoice_details"].get("accounts").is_some() {
+            return Err(people_only("bank details"));
+        }
+    }
     use crate::invoice_details::{Details, Field};
     use crate::payment::invoice::{field_values, record_field_sources, FieldSource};
     let mut field_sources: BTreeMap<String, Option<FieldSource>> = v
@@ -2305,6 +2435,31 @@ async fn doc_patch(
                 })
         })
         .transpose()?;
+    // An ID also names a vendor whose name is not unique.
+    let vendor = match v.get("vendor_id").and_then(Value::as_str) {
+        Some(wanted) => Some(
+            web.app
+                .store
+                .read(|s| {
+                    let mut vendors = s.vendors.iter();
+                    let known = vendors.find(|known| known.id == wanted && known.org_id == org.id);
+                    known.cloned()
+                })
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, "Vendor not found"))?,
+        ),
+        None => vendor,
+    };
+    // Otherwise a program could accept the invoice first and name the vendor later.
+    if let Some(vendor) = &vendor {
+        if credential.is_some()
+            && current.status == DocStatus::Accepted
+            && current.vendor_id.as_ref() != Some(&vendor.id)
+        {
+            let mut changed = current.clone();
+            changed.vendor_id = Some(vendor.id.clone());
+            check_automatic_accept(&web, &[changed])?;
+        }
+    }
     let mut answered = None;
     web
         .app
@@ -2384,6 +2539,10 @@ async fn doc_patch(
             crate::mail_check::keep_for_person(&mut s.documents[index]);
             if vendor_changed {
                 crate::mail_check::stop_auto_accept(&mut s.documents[index]);
+                if credential.is_some() {
+                    // Accepting it again checks the IBAN of this vendor.
+                    crate::same_invoice::stop_accept(&mut s.documents[index]);
+                }
                 crate::mail_check::remembered::check_again(&mut s.documents[index]);
                 let doc = s.documents[index].clone();
                 crate::rules::refresh(s, index, &|| pdf_text_for_rules(&web.app.store, &doc));

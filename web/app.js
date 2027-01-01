@@ -6481,7 +6481,7 @@ function apiCredentialsSettings() {
   }
   const name = inp("", { placeholder: "Credential name", "aria-label": "Credential name", maxlength: 100 });
   const org = sel(currentOrg, S.orgs.map((o) => [o.id, o.name]), { "aria-label": "Credential organization" });
-  const scopes = ["read", "finance", "upload", "collect", "notify"].map((scope) => [scope, checkbox(scope === "read" ? "read (read only)" : scope, false)]);
+  const scopes = ["read", "finance", "upload", "collect", "notify", "edit", "erp"].map((scope) => [scope, checkbox({ read: "read (read only)", edit: "edit (includes read)", erp: "erp (includes read)" }[scope] || scope, false)]);
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
     const credentials = await api("GET", "/api/credentials");
@@ -6498,6 +6498,7 @@ function apiCredentialsSettings() {
     create.disabled = true;
     try {
       const selected = scopes.filter(([, option]) => option.input.checked).map(([scope]) => scope);
+      if (!selected.includes("read") && (selected.includes("edit") || selected.includes("erp"))) selected.unshift("read");
       if (!name.value.trim() || !selected.length) throw new Error("Enter a name and choose at least one scope");
       const response = await fetch("/api/credentials", { method: "POST", headers: { "Content-Type": "application/json", "X-BillCraft-Admin": "1" }, body: JSON.stringify({ label: name.value.trim(), org_id: org.value, scopes: selected }) });
       if (!response.ok) throw new Error("Could not create credential; sign in and check the organization and scopes");
@@ -6509,7 +6510,7 @@ function apiCredentialsSettings() {
       toast("Credential downloaded once. Protect the file with chmod 600 before using it.");
     } catch (error) { fail(error); } finally { create.disabled = false; }
   } }, "Create and download");
-  section.append(h("p", { class: "muted" }, "Each credential belongs to one organization. Scopes are independent. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN."),
+  section.append(h("p", { class: "muted" }, "Each credential belongs to one organization. With edit, a program can correct and accept invoices, and with erp send them to the ERP. The secret downloads once and is excluded from backups. Protect the downloaded file with chmod 600, or inject it through BC_API_TOKEN."),
     h("div", { class: "rows" }, rowItem("Name", null, name), rowItem("Organization", null, org), rowItem("Scopes", null, h("div", { class: "row" }, scopes.map(([, option]) => option)))),
     h("div", { class: "row", style: "margin:14px 0" }, create), list);
   refresh().catch((error) => { list.textContent = error.message; });
