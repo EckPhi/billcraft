@@ -366,6 +366,10 @@ async fn an_invoice_is_reviewed_without_the_web_page() {
     cli.fails(&["invoices", "show", "no-such-id"], 5, "not_found");
     cli.fails(&["invoices", "show", "../settings"], 2, "usage");
 
+    // The terminal interface starts with the same profile, but not without a terminal.
+    cli.fails(&["tui"], 2, "usage");
+    cli.fails(&["tui", "--theme", "pink"], 2, "usage");
+
     // A credential that only reads cannot change anything.
     let (_, reader) = provision(&server, &["read"]).await;
     let reader = Cli::new(&reader);

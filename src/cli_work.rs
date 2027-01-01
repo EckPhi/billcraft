@@ -104,18 +104,91 @@ pub enum Work {
     },
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Change {
     /// The fields of `PATCH /api/documents/{id}`.
     fields: Map<String, Value>,
-    vendor: Option<String>,
-    new_vendor: bool,
-    doc_type: Option<String>,
-    add: Vec<String>,
-    remove: Vec<String>,
+    pub vendor: Option<String>,
+    pub new_vendor: bool,
+    pub doc_type: Option<String>,
+    /// Names of tags.
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
 }
 
-#[derive(Debug)]
+/// The values of an invoice that `invoices set` changes, as the options name them.
+const FIELDS: [&str; 11] = [
+    "number",
+    "date",
+    "currency",
+    "note",
+    "total",
+    "net",
+    "due",
+    "service-from",
+    "service-through",
+    "payment",
+    "taxes",
+];
+
+impl Change {
+    /// Changes one value. `field` is one of `FIELDS`.
+    pub fn put(&mut self, field: &str, value: String) -> Result<()> {
+        let detail = match field {
+            "number" => {
+                self.fields.insert("invoice_id".into(), value.into());
+                return Ok(());
+            }
+            "date" | "currency" | "note" => {
+                self.fields.insert(field.into(), value.into());
+                return Ok(());
+            }
+            "taxes" => {
+                let rows = tax_rows(&value)?;
+                self.details().insert("tax_breakdown".into(), rows);
+                return Ok(());
+            }
+            "total" => field,
+            "payment" => "payment_method",
+            "net" => "subtotal",
+            "due" => "due_date",
+            "service-from" => "service_start",
+            "service-through" => "service_end",
+            _ => bail!("Unknown field {field}"),
+        };
+        let fields = self.details().entry("fields").or_insert_with(|| json!({}));
+        fields[detail] = value.into();
+        Ok(())
+    }
+
+    fn details(&mut self) -> &mut Map<String, Value> {
+        let details = self.fields.entry("invoice_details");
+        let details = details.or_insert_with(|| Map::new().into());
+        details.as_object_mut().expect("only set as an object here")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty()
+            && self.vendor.is_none()
+            && self.doc_type.is_none()
+            && self.add.is_empty()
+            && self.remove.is_empty()
+    }
+}
+
+fn tax_rows(taxes: &str) -> Result<Value> {
+    let mut rows = Vec::new();
+    for row in taxes.split(',').filter(|row| !row.trim().is_empty()) {
+        let parts: Vec<_> = row.split(':').map(str::trim).collect();
+        let [rate, net, tax] = parts[..] else {
+            bail!("Write taxes as RATE:NET:TAX, such as 20:100.00:20.00");
+        };
+        rows.push(json!({"rate": rate, "taxable_amount": net, "tax_amount": tax}));
+    }
+    Ok(rows.into())
+}
+
+#[derive(Clone, Debug)]
 pub enum Answer {
     Type(String),
     Same {
@@ -267,55 +340,12 @@ fn change(args: &mut Args) -> Result<Change> {
         !change.new_vendor || change.vendor.is_some(),
         "--new-vendor needs --vendor"
     );
-    for (option, field) in [
-        ("--number", "invoice_id"),
-        ("--date", "date"),
-        ("--currency", "currency"),
-        ("--note", "note"),
-    ] {
-        if let Some(value) = args.take(option) {
-            change.fields.insert(field.into(), value.into());
+    for field in FIELDS {
+        if let Some(value) = args.take(&format!("--{field}")) {
+            change.put(field, value)?;
         }
     }
-    let mut details = Map::new();
-    for (option, field) in [
-        ("--total", "total"),
-        ("--net", "subtotal"),
-        ("--due", "due_date"),
-        ("--service-from", "service_start"),
-        ("--service-through", "service_end"),
-        ("--payment", "payment_method"),
-    ] {
-        if let Some(value) = args.take(option) {
-            details.insert(field.into(), value.into());
-        }
-    }
-    let mut all = Map::new();
-    if !details.is_empty() {
-        all.insert("fields".into(), details.into());
-    }
-    if let Some(taxes) = args.take("--taxes") {
-        let mut rows = Vec::new();
-        for row in taxes.split(',') {
-            let parts: Vec<_> = row.split(':').map(str::trim).collect();
-            let [rate, net, tax] = parts[..] else {
-                bail!("Write --taxes as RATE:NET:TAX, such as 20:100.00:20.00");
-            };
-            rows.push(json!({"rate": rate, "taxable_amount": net, "tax_amount": tax}));
-        }
-        all.insert("tax_breakdown".into(), rows.into());
-    }
-    if !all.is_empty() {
-        change.fields.insert("invoice_details".into(), all.into());
-    }
-    ensure!(
-        !change.fields.is_empty()
-            || change.vendor.is_some()
-            || change.doc_type.is_some()
-            || !change.add.is_empty()
-            || !change.remove.is_empty(),
-        "Say what to change; use --help"
-    );
+    ensure!(!change.is_empty(), "Say what to change; use --help");
     Ok(change)
 }
 
