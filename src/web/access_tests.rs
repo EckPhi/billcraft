@@ -314,7 +314,7 @@ async fn administrators_see_which_organization_waits_for_a_sign_in() {
     server.app.store.update(|s| {
         s.integrations[1].last_run.status = "needs_sign_in".into();
     });
-    let admin = server.sign_in("Admin").await;
+    let admin = server.sign_in_secured("Admin").await;
     let orgs = server.get(&admin, "/api/orgs").await.body;
     let collector = |org: &str, waits: bool| json!([{"id": format!("mail-{org}"), "name": "Mail", "needs_sign_in": waits}]);
     assert_eq!(orgs[0]["collectors"], collector("first", false));
