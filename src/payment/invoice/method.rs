@@ -52,7 +52,7 @@ static PAID: LazyLock<Regex> = LazyLock::new(|| {
 /// Words that make a sentence an offer, a condition or the opposite.
 static UNSURE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
-        r"\b(?:nicht|keine?|keinen|ohne|falls|wenn|sofern|soweit|sollten?|oder|kann|können|könnten|möchten|wünschen|künftig|zukünftig|vorteile?|teilnahme|teilnehmen|nutzen|abzüglich|bequem|einfach|erteilen|zahlen\s+sie|bezahlen\s+sie)\b",
+        r"\b(?:nicht|keine?|keinen|ohne|falls|wenn|sofern|soweit|sollten?|oder|kann|können|könnten|möchten|wünschen|künftig|zukünftig|vorteile?|teilnahme|teilnehmen|nutzen|abzüglich|bequem|sparen|jetzt|umsteigen|umstellen|einfach|erteilen|zahlen\s+sie|bezahlen\s+sie)\b",
         r"\b(?:not|no|unless|if|or|can|could|may|would|should|future|less)\b",
         r"\bbei\s+(?:zahlung|bezahlung|lastschrift|bankeinzug|sepa)",
     ])
@@ -64,6 +64,8 @@ static NO_TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:bitte\s+)?(?:nicht|keine)\s+(?:\w+\s+)?überweis\w*",
         r"\b(?:bitte\s+)?überweisen\s+sie\b(?:\s+\w+){0,4}\s+nicht\b",
         r"\b(?:please\s+)?do\s+not\s+(?:pay|transfer|send)\b",
+        r"\büberweisung\s+ist\s+nicht\s+(?:erforderlich|notwendig|nötig)\b",
+        r"\b(?:bitte\s+)?(?:be)?zahlen\s+sie\s+(?:\w+\s+)?nicht\b",
         r"\bno\s+(?:\w+\s+)?(?:payment|transfer|action)\b",
     ])
 });
@@ -114,7 +116,15 @@ static REST: LazyLock<Regex> = LazyLock::new(|| {
 static OTHER: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
         r"\b(?:lastschrift\w*|\w*lastschrift|abbuch\w*|abgebucht|\w*einzug\w*|eingezogen|belastet|\w*mandat\w*|gläubiger\W?id\w*|direct\s+debit|debited|creditor\s+id\w*)\b",
-        r"\b(?:\w*kreditkarte\w*|bankomat\w*|kartenzahlung|\w+\W?karte|paypal|visa|mastercard|american\s+express|klarna|stripe|sofort\w*|(?:amazon|apple|google)\s+pay|barzahlung|bar|bezahlt|beglichen|credit\s+card|debit\s+card|paid|cash)\b",
+        r"\b(?:\w*kreditkarte\w*|bankomat\w*|kartenzahlung|(?:ec|giro|bank|debit|maestro)\W?karte|paypal|visa|mastercard|american\s+express|klarna|stripe|sofort\W?überweisung|sofort\.com|(?:amazon|apple|google)\s+pay|barzahlung|bar|bezahlt|beglichen|credit\s+card|debit\s+card|paid|cash)\b",
+    ])
+});
+
+/// The vendor stays the owner until the goods are paid, which says nothing about this payment.
+static OWNERSHIP: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"\b(?:bis|vollständig)\b.{0,60}?\bbezahlt\b",
+        r"\buntil\b.{0,60}?\bpaid\b",
     ])
 });
 
@@ -228,7 +238,7 @@ fn contradicted(method: &str, text: &str, found: &DetailedSuggestions) -> bool {
     if method == PaymentMethod::Transfer.key() {
         let named = |named: regex::Captures| !BY_TRANSFER.is_match(&named[1]);
         return !found.collection_notices.is_empty()
-            || OTHER.is_match(&text)
+            || OTHER.is_match(&OWNERSHIP.replace_all(&text, " "))
             || NAMED.captures_iter(&text).any(named);
     }
     let asks = ASKS.is_match(&NO_TRANSFER.replace_all(&text, " "));
@@ -327,6 +337,8 @@ mod tests {
             "Den Betrag ziehen wir in den nächsten Tagen ein.",
             "Bitte nicht überweisen, der Betrag wird eingezogen.",
             "Bitte überweisen Sie den Betrag nicht. Er wird per SEPA-Lastschrift eingezogen.",
+            "Der Betrag wird von Ihrem Konto abgebucht, eine Überweisung ist nicht erforderlich.",
+            "Bitte zahlen Sie nicht, der Betrag wird abgebucht.",
             "Zahlungsart: SEPA-Lastschrift",
             "Zahlungsart   Lastschrift",
             "We will collect the amount from your account by direct debit.",
@@ -352,6 +364,9 @@ mod tests {
         for lines in [
             "Zahlungsart: Überweisung",
             "Zahlbar innerhalb von 14 Tagen ohne Abzug.",
+            "Zahlbar sofort ohne Abzug.",
+            "Die Ware bleibt unser Eigentum, bis sie vollständig bezahlt ist.",
+            "1   Speicherkarte   20,00",
         ] {
             let found = method(&format!("{lines}\n\n{account}"));
             assert_eq!(found.as_deref(), Some("transfer"), "{lines}");
@@ -388,6 +403,7 @@ mod tests {
             "Der Betrag wird abgebucht.\n\nOhne Mandat überweisen Sie bitte den Betrag.",
             "Falls Sie ein Mandat erteilt haben,        Bankverbindung\nwird der Betrag abgebucht.",
             "Zahlen Sie bequem per Lastschrift.",
+            "Sparen Sie Zeit mit SEPA-Lastschrift.",
             "Zahlungsart: Kreditkarte",
             "Zahlungsart: PayPal",
             "Payment method: Credit card",
