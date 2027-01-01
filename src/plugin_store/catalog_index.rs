@@ -606,14 +606,14 @@ impl Official {
         Ok(client)
     }
 
-    /// The last verified catalog, without asking for a newer one.
+    /// The last verified catalog, without asking for a newer one. A running refresh replaces the
+    /// file in one step, so this does not wait for it.
     pub(super) async fn saved(&self, dir: &Path) -> Option<Snapshot> {
-        let state = self.refresh.lock().await;
         let (cached, index) = load_cache(&dir.join(CACHE)).await?;
         Some(Snapshot {
             index,
             verified_at: cached.verified_at,
-            warning: state.warning.clone(),
+            warning: None,
         })
     }
 

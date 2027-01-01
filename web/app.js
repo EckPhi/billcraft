@@ -7042,13 +7042,13 @@ const displayVersion = (version) => version.startsWith("sha256:") ? version.slic
 
 async function refreshPlugins(message) {
   await reload("plugins", "state", "destinations");
-  await loadPendingPlugins().catch(fail);
+  await loadPendingPlugins({ changed: true }).catch(fail);
   renderInPlace();
   toast(message);
 }
 
 // Updates of the installed plugins, and the approvals that earlier updates wait for in any organization.
-let pendingPlugins = null, pendingRequest = 0, pendingLoaded = 0, pendingFetched = 0;
+let pendingPlugins = null, pendingRequest = 0, pendingOldest = 0, pendingLoaded = 0, pendingFetched = 0;
 let drawPendingPlugins = null;
 let pluginBadgeNode = null;
 function pluginBadge() {
@@ -7057,7 +7057,7 @@ function pluginBadge() {
     const fetch = Date.now() - pendingFetched > 3600000;
     if (fetch) pendingFetched = Date.now();
     // A newer catalog can take long, so the saved one comes first.
-    loadPendingPlugins().then(() => fetch ? loadPendingPlugins(true) : null).catch(() => {});
+    loadPendingPlugins().then(() => fetch ? loadPendingPlugins({ fetch: true }) : null).catch(() => {});
   }
   pluginBadgeNode ??= h("span", { class: "badge" });
   drawPluginBadge();
@@ -7070,11 +7070,14 @@ function drawPluginBadge() {
   pluginBadgeNode.hidden = !count;
   pluginBadgeNode.title = count ? "Plugin updates, and approvals that updates wait for" : "";
 }
-async function loadPendingPlugins(fetch = false) {
+// An answer counts unless a later one is shown already or something `changed` after its request.
+async function loadPendingPlugins({ fetch = false, changed = false } = {}) {
   const request = ++pendingRequest;
+  if (changed) pendingOldest = request;
   pendingLoaded = Date.now();
   const pending = await api("GET", `/api/plugins/pending${fetch ? "?fetch=true" : ""}`);
-  if (request !== pendingRequest) return;
+  if (request < pendingOldest) return;
+  pendingOldest = request;
   pendingPlugins = pending;
   drawPluginBadge();
   drawPendingPlugins?.();
@@ -7107,7 +7110,7 @@ async function updatePlugins(updates) {
   }
   try {
     await reload("plugins", "state", "destinations");
-    await loadPendingPlugins();
+    await loadPendingPlugins({ changed: true });
   } catch (error) { fail(error); } finally {
     run.running = false;
     // Its numbers are from before the updates.
@@ -7140,7 +7143,7 @@ async function inOrganization(organization, open) {
 // The change is done, so its dialog does not wait for the page.
 function finishedStep(message) {
   toast(message);
-  Promise.all([reload("state"), loadPendingPlugins()]).then(drawPluginsPage).catch(fail);
+  Promise.all([reload("state"), loadPendingPlugins({ changed: true })]).then(drawPluginsPage).catch(fail);
 }
 async function erpStep(step) {
   const overview = await api("GET", "/api/erp-connection", undefined, step.organization.id);

@@ -740,3 +740,27 @@ test('an ERP approval shows the requests and applies to the organization of the 
   assert.deepEqual(calls, [['/api/erp-connection/enabled', { enabled: true, revision: 'r1', package_revision: 'p2', copies: false, turns_off: null }, 'second']]);
   assert.doesNotMatch(text(app.context.pluginsPage()), /Finish these updates/);
 });
+
+test('a slow catalog does not hold back saved answers, and no answer from before a change is shown', async () => {
+  const app = harness();
+  await app.settle();
+  const answers = [];
+  app.context.api = () => new Promise((resolve) => answers.push((name) => resolve({ updates: [], steps: [{ name }], blocked: [] })));
+  const shown = () => vm.runInContext('pendingPlugins.steps[0]?.name', app.context);
+  const load = app.context.loadPendingPlugins;
+  load(); load();
+  answers[0]('first');
+  await app.settle();
+  load({ fetch: true });
+  assert.equal(shown(), 'first');
+  answers[1]('second');
+  await app.settle();
+  assert.equal(shown(), 'second');
+  load({ changed: true });
+  answers[2]('fetched before the change');
+  await app.settle();
+  assert.equal(shown(), 'second');
+  answers[3]('after the change');
+  await app.settle();
+  assert.equal(shown(), 'after the change');
+});
