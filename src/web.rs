@@ -2540,6 +2540,10 @@ async fn doc_patch(
             crate::mail_check::keep_for_person(&mut s.documents[index]);
             if vendor_changed {
                 crate::mail_check::stop_auto_accept(&mut s.documents[index]);
+                if credential.is_some() {
+                    // Accepting it again checks the IBAN of this vendor.
+                    crate::same_invoice::stop_accept(&mut s.documents[index]);
+                }
                 crate::mail_check::remembered::check_again(&mut s.documents[index]);
                 let doc = s.documents[index].clone();
                 crate::rules::refresh(s, index, &|| pdf_text_for_rules(&web.app.store, &doc));

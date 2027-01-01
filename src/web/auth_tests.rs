@@ -1032,13 +1032,32 @@ async fn a_program_cannot_accept_an_invoice_with_another_iban() -> anyhow::Resul
     // Naming the vendor later does not get around it.
     let text_of_other = store.read(|state| state.documents[1].pdf_sha256.clone());
     store.save_text(&org, &text_of_other, &text)?;
-    let request = Request::patch("/api/documents/other")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
-        .body(Body::from(json!({"vendor_id": vendor}).to_string()))?;
-    let status = router.clone().oneshot(request).await?.status();
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let name_vendor = async || {
+        let request = Request::patch("/api/documents/other")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+            .body(Body::from(json!({"vendor_id": vendor}).to_string()))
+            .unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    };
+    assert_eq!(name_vendor().await, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(store.read(|state| state.documents[1].vendor_id.is_none()));
+    // Nor does a question that came after accepting. Its answer no longer accepts the invoice.
+    store.update_documents(|state| {
+        for doc in &mut state.documents {
+            doc.invoice_id = "2026-1234".into();
+            (doc.amount, doc.currency) = (Some(120.0), Some("EUR".into()));
+        }
+        state.documents[1].status = crate::model::DocStatus::Pending;
+        state.documents[1].same_invoice =
+            Some(serde_json::from_value(json!({"with": ["known"], "accepted": true})).unwrap());
+    })?;
+    assert_eq!(name_vendor().await, StatusCode::OK);
+    store.read(|state| {
+        let doc = &state.documents[1];
+        assert_eq!(doc.status, crate::model::DocStatus::Pending);
+        assert!(doc.same_invoice.as_ref().is_none_or(|same| !same.accepted));
+    });
     assert_eq!(accept("known", None).await, StatusCode::OK);
     assert!(by_person(0));
     // A program that accepts it again does not hide that a person did.
