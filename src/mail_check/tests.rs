@@ -286,6 +286,132 @@ fn the_file_name_and_the_subject_only_add_to_the_text() {
     );
 }
 
+/// Accountants send these with names that say more than the text.
+#[test]
+fn a_payroll_document_or_an_accounting_report_is_known_by_its_file_name() {
+    let verdict = |text: &str, file: &str| judge(&read(text), file, "").0;
+    let table = "Muster GmbH\nMax Muster   1.980,55\nSumme   1.980,55\n";
+    for file in [
+        "Auszahlungsjournal_2026_12_1234.pdf",
+        "Lohnset_2026_12_1234.pdf",
+        "112026_Auswertungen .pdf",
+        "Lohnabrechnung_12.pdf",
+        "Gehaltszettel-2026-12.pdf",
+        "Lohn- und Gehaltsabrechnung.pdf",
+        "payslip_2026-12.pdf",
+        "BWA_11_2026.pdf",
+        "Saldenliste 2026-11.pdf",
+        "Gewinn- und Verlustrechnung 2026.pdf",
+        "Kurzfristige Erfolgsrechnung.pdf",
+    ] {
+        assert_eq!(verdict(table, file), Verdict::NotInvoice, "{file}");
+        // A printed invoice number leaves the decision to a person.
+        let numbered = format!("Rechnungsnummer: 12\n{table}");
+        assert_eq!(verdict(&numbered, file), Verdict::Uncertain, "{file}");
+        // The text wins over the name.
+        let invoice = format!("Honorarnote\n{numbered}");
+        assert_eq!(verdict(&invoice, file), Verdict::Invoice, "{file}");
+        let unread = Extraction {
+            unread_pages: 1,
+            ..read(table)
+        };
+        assert_eq!(judge(&unread, file, "").0, Verdict::Uncertain, "{file}");
+    }
+    for file in [
+        "Rechnung_Lohnabrechnung_12.pdf",
+        "Honorarnote Saldenliste 2026-11.pdf",
+        "Steuerberaterrechnung BWA.pdf",
+        "Salden.pdf",
+        "Lohner GmbH 12.pdf",
+        "Auswertungsgerät 12.pdf",
+    ] {
+        assert_eq!(verdict(table, file), Verdict::Uncertain, "{file}");
+    }
+}
+
+/// An accountant's invoice names the same things as the documents it is for.
+#[test]
+fn an_invoice_for_payroll_or_accounting_is_not_hidden() {
+    let verdict = |text: &str, file: &str, subject: &str| judge(&read(text), file, subject).0;
+    let invoice = "Rechnung\nRechnungsnummer: 12\nGesamtbetrag   240,00 EUR\n";
+    // A reminder comes first, whatever else the name says.
+    for (file, subject) in [
+        ("scan.pdf", "Mahnung Lohnabrechnung November 2026"),
+        ("scan.pdf", "Zahlungserinnerung - Lohnabrechnung 11/2026"),
+        ("Mahnung_BWA_11.pdf", ""),
+    ] {
+        assert_eq!(
+            verdict(invoice, file, subject),
+            Verdict::Uncertain,
+            "{file} {subject}"
+        );
+    }
+    // Neither a number with another label nor the lack of a heading hides it.
+    let other = "Kanzlei Muster\nATU12345678\nBelegnummer 2026-118\nGesamtbetrag   240,00 EUR\nIBAN AT61 1904 3002 3457 3201\n";
+    for file in [
+        "RE-2026-118_Lohnabrechnung.pdf",
+        "Honorar_Lohnabrechnung_11_2026.pdf",
+        "Kostennote_BWA_11_2026.pdf",
+    ] {
+        assert_eq!(verdict(other, file, ""), Verdict::Uncertain, "{file}");
+    }
+    // Services in a letterhead are no heading.
+    for services in ["Buchhaltung   Lohnabrechnung   Beratung", "Lohnabrechnung"] {
+        for invoice in [
+            invoice,
+            "ATU12345678\nHonorarnote Nr. 2026-118\nGesamtbetrag   240,00 EUR\n",
+        ] {
+            let text = format!("Kanzlei Muster\n{services}\n{invoice}");
+            assert_eq!(verdict(&text, "", ""), Verdict::Invoice, "{text}");
+        }
+        let text = format!("{services}\n{other}");
+        assert_eq!(verdict(&text, "", ""), Verdict::Uncertain, "{text}");
+    }
+}
+
+/// "Verrechnung" and some reports only end like an invoice. An accountant can also bill for payroll.
+#[test]
+fn words_that_end_like_an_invoice_are_none() {
+    let verdict = |text: &str, file: &str| judge(&read(text), file, "").0;
+    for (title, expected) in [
+        ("Lohnverrechnung November 2026", Verdict::Uncertain),
+        ("Gehaltsverrechnung 11/2026", Verdict::Uncertain),
+        ("Personalverrechnung 11/2026", Verdict::Uncertain),
+        ("Einnahmenüberschussrechnung 2026", Verdict::NotInvoice),
+        ("Einnahmen-Überschuss-Rechnung 2026", Verdict::NotInvoice),
+    ] {
+        let text = format!("Muster GmbH\n{title}\nSumme   1.980,55\n");
+        assert_eq!(verdict(&text, ""), expected, "{title}");
+    }
+    let numbered = "Muster GmbH\nRechnungsnummer: 12\n";
+    assert_eq!(
+        verdict(numbered, "Lohnverrechnung_11.pdf"),
+        Verdict::Uncertain
+    );
+}
+
+/// The title of a report or a payslip is more than the service in a letterhead.
+#[test]
+fn a_dated_title_above_an_invoice_is_no_letterhead() {
+    let verdict = |text: &str, file: &str| judge(&read(text), file, "").0;
+    let table = "Rechnungsnummer   Betrag\n4711   119,00\nRechnung   119,00 S\nSumme   119,00\n";
+    for text in [
+        format!("Muster GmbH\nKontoblatt 4400 November 2026\n{table}"),
+        format!("Muster GmbH\nATU12345678\nBuchungsjournal 11/2026\n{table}"),
+        format!("Muster GmbH   Buchungsjournal   November 2026\n{table}"),
+        "Lohnabrechnung\nMax Muster\n=== page ===\nRechnung\nRechnungsnummer: 12\nGesamtbetrag   240,00 EUR\n".into(),
+    ] {
+        assert_eq!(verdict(&text, "scan.pdf"), Verdict::Uncertain, "{text}");
+    }
+    // An invoice can say that it is for payroll.
+    for text in [
+        "Honorarnote Nr. 2026-118 für Lohnverrechnung November 2026\nGesamtbetrag   240,00 EUR\n",
+        "Lohnabrechnung\nATU12345678\nRechnung 2026-118 für Personalverrechnung November 2026\nGesamtbetrag   240,00 EUR\n",
+    ] {
+        assert_eq!(verdict(text, "Lohnabrechnung_11_2026.pdf"), Verdict::Invoice, "{text}");
+    }
+}
+
 mod intake {
     use super::*;
     use crate::model::{Integration, Vendor};

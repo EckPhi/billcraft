@@ -15,7 +15,7 @@ of that name and nobody filled in other values.
 ## PDFs from emails that are not invoices
 
 An email can also bring terms and conditions, an order confirmation, a quote, a delivery note, a payment
-reminder or an account statement. BillCraft reads the text of every PDF from an email and looks for a heading, an
+reminder, an account statement, or payslips and reports from your accountant. BillCraft reads the text of every PDF from an email and looks for a heading, an
 invoice number, a total, a VAT number and an IBAN, in German and English. The file name and the subject only add to
 that. Nothing leaves your computer for this check. Each PDF gets one of three results, with the reason:
 

@@ -22,6 +22,8 @@ MESSAGES.de = {
   "an account statement": "einen Kontoauszug",
   "a notice about a payment": "eine Mitteilung über eine Zahlung",
   "a pro forma invoice": "eine Proforma-Rechnung",
+  "a payroll document": "ein Dokument zur Lohnverrechnung",
+  "an accounting report": "eine Auswertung der Buchhaltung",
   "another document": "ein anderes Dokument",
 
   // Access and sign-in
@@ -232,6 +234,7 @@ MESSAGES.de = {
   "It prints {0}, and the subject says invoice.": "Es nennt {+0}, und laut Betreff ist es eine Rechnung.",
   "It prints {0}, but no heading says what it is.": "Es nennt {+0}, aber keine Überschrift sagt, was es ist.",
   "The file name suggests {0}, and the PDF prints neither an invoice number nor a total.": "Der Dateiname deutet auf {+0} hin, und die PDF nennt weder eine Rechnungsnummer noch einen Gesamtbetrag.",
+  "The file name suggests {0}.": "Der Dateiname deutet auf {+0} hin.",
   "It prints no invoice heading, no invoice number and no total.": "Es hat keine Überschrift einer Rechnung, keine Rechnungsnummer und keinen Gesamtbetrag.",
   "{0} from the same email shows the same invoice. Keep only one of them.": "{0} aus derselben E-Mail zeigt dieselbe Rechnung. Behalten Sie nur eine davon.",
   "You said that it is an invoice.": "Sie haben gesagt, dass es eine Rechnung ist.",
