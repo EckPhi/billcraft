@@ -37,17 +37,18 @@ async function harness({ latest = shared, running = false, history = [shared], r
   context.toast = () => {};
   const S = vm.runInContext('S', context);
   Object.assign(S, { orgs: [first, second], integrations: [{ id: 'a1' }], state: { role, organization: 'First', orgId: 'a', running }, run: { run: latest, running, live: [] } });
+  const app = {};
   const server = { history, fails: false };
   context.api = async (method, path, body) => {
     calls.push([method, path, body && JSON.parse(JSON.stringify(body))]);
     if (server.fails) throw new Error('offline');
     return path === '/api/runs' ? server.history : {};
   };
-  context.reload = async () => {};
+  context.reload = async (...what) => { calls.push(['reload', ...what]); app.onReload?.(what); };
   context.switchOrg = async (id) => { calls.push(['switch', id]); S.state.organization = 'Second'; };
   context.render();
   await settle();
-  return { context, S, calls, server, page: () => root.children[0], loads: () => calls.filter(([, path]) => path === '/api/runs').length };
+  return Object.assign(app, { context, S, calls, server, page: () => root.children[0], loads: () => calls.filter(([, path]) => path === '/api/runs').length });
 }
 
 test('Collect shows only the selected organization, or all of them', async () => {
@@ -77,6 +78,41 @@ test('a sign-in for another organization shows a notice that starts it there', a
   const post = app.calls.findIndex(([method]) => method === 'POST');
   assert.deepEqual(app.calls[post], ['POST', '/api/run', { mode: 'force', only: ['b1'] }]);
   assert.deepEqual(app.calls[post - 1], ['switch', 'b']);
+});
+
+test('a run that ended between two looks also refreshes the sign-in notice', async () => {
+  const app = await harness({ latest: run('old', 'a', [item('a1', 'Mail')]) });
+  app.onReload = (what) => { if (what.includes('run')) app.S.run = { run: shared, running: false, live: [] }; };
+  app.calls.length = 0;
+  await app.context.poll();
+  assert.ok(app.calls.some(([name, ...what]) => name === 'reload' && what.includes('orgs')));
+});
+
+test('the notice stays with all organizations unless the page lists the integration', async () => {
+  const notice = /Second: Shop needs you to sign in/;
+  const own = await harness({ latest: run('own', 'a', [item('a1', 'Mail')]) });
+  button(own.page(), 'All organizations').attrs.onclick();
+  assert.match(text(own.page()), notice);
+  const listed = await harness();
+  button(listed.page(), 'All organizations').attrs.onclick();
+  assert.doesNotMatch(text(listed.page()), notice);
+});
+
+test('the notice ends once the integration of a running run is signed in', async () => {
+  const show = async (status) => text((await harness({ latest: run('now', 'b', [item('b1', 'Shop', { status })]), running: true })).page());
+  assert.match(await show('sign_in'), /needs you to sign in/);
+  assert.doesNotMatch(await show('collecting'), /needs you to sign in/);
+});
+
+test('an automatic run that only goes on for others counts as done here', async () => {
+  const latest = run('now', '', [item('a1', 'Mail', { status: 'skipped', reason: 'Up to date', new: 0 }), item('b1', 'Shop', { status: 'collecting' })]);
+  const app = await harness({ latest, running: true });
+  const shown = text(app.page());
+  assert.match(shown, /BillCraft is collecting for another organization/);
+  assert.match(shown, /You are up to date/);
+  assert.equal(button(app.page(), 'Stop all'), undefined);
+  button(app.page(), 'All organizations').attrs.onclick();
+  assert.ok(button(app.page(), 'Stop all'));
 });
 
 test('people who are not administrators get no switch and no notice', async () => {

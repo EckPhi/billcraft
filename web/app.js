@@ -918,7 +918,10 @@ function invoiceQuery() {
 function renderInPlace() {
   const scrollers = () => [...document.querySelectorAll(".main,.page,.col-body,.pane")];
   const tops = scrollers().map((el) => el.keptTop ?? el.scrollTop);
+  const logs = () => [...document.querySelectorAll(".log[data-log]")];
+  const logTops = new Map(logs().map((el) => [el.dataset.log, el.scrollTop]));
   render();
+  logs().forEach((el) => { el.scrollTop = logTops.get(el.dataset.log) || 0; });
   scrollers().forEach((el, k) => { if (tops[k]) keepScrollTop(el, tops[k]); });
 }
 /** Scrolls there, also if the page is still too short because a part of it loads later. */
@@ -4215,23 +4218,29 @@ async function startRunIn(org, id) {
   try {
     if (org !== currentOrg) {
       await switchOrg(org, false);
+      render();
       toast(`Switched to ${S.state.organization}`);
     }
     await startRun("force", [id]);
   } catch (e) { fail(e); }
 }
-/** Sign-ins that other organizations wait for. Only administrators can sign in. */
-function otherSignIns() {
+const waitsForSignIn = (it) => it.status === "sign_in" || it.reason === "Needs sign-in";
+/** Sign-ins that other organizations wait for, except those that the page lists anyway. Only administrators can sign in. */
+function otherSignIns(listed) {
   if (!can("admin")) return null;
-  const waiting = S.run?.running ? (S.run.run?.items || []).filter((it) => it.status === "sign_in").map((it) => it.integration_id) : [];
-  const rows = S.orgs.filter((org) => org.id !== currentOrg).flatMap((org) => (org.collectors || [])
-    .filter((entry) => entry.needs_sign_in || waiting.includes(entry.id))
-    .map((entry) => h("div", { class: "row" }, h("span", {}, h("b", {}, org.name), `: ${entry.name} needs you to sign in.`), h("span", { class: "spacer" }),
-      waiting.includes(entry.id) ? h("button", { class: "btn sm", onclick: () => { S.ui.collectAll = true; S.ui.liveFor = entry.id; render(); } }, "Sign in")
-        : S.run?.running ? null : h("button", { class: "btn sm", title: `Switches to ${org.name}`, onclick: () => startRunIn(org.id, entry.id) }, "Sign in"))));
+  const active = S.run?.running ? S.run.run?.items || [] : [];
+  const rows = S.orgs.filter((org) => org.id !== currentOrg).flatMap((org) => (org.collectors || []).flatMap((entry) => {
+    // The organizations only know how the run before this one ended.
+    const now = active.find((it) => it.integration_id === entry.id && it.status !== "queued");
+    if (!(now ? waitsForSignIn(now) : entry.needs_sign_in) || listed.some((it) => it.integration_id === entry.id && waitsForSignIn(it))) return [];
+    return [h("div", { class: "row" }, h("span", {}, h("b", {}, org.name), `: ${entry.name} needs you to sign in.`), h("span", { class: "spacer" }),
+      now?.status === "sign_in" ? h("button", { class: "btn sm", onclick: () => { S.ui.collectAll = true; S.ui.liveFor = entry.id; render(); } }, "Sign in")
+        : S.run?.running ? null : h("button", { class: "btn sm", title: `Switches to ${org.name}`, onclick: () => startRunIn(org.id, entry.id) }, "Sign in"))];
+  }));
   return rows.length ? h("div", { class: "notice", role: "group", "aria-label": "Sign-ins for other organizations", style: "display:grid;gap:8px" }, rows) : null;
 }
 
+const isFinished = (it) => !["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(it.status);
 function collectPage() {
   loadEarlierRuns();
   collectShown = collectFacts();
@@ -4239,10 +4248,12 @@ function collectPage() {
   const choice = can("admin") && S.orgs.length > 1;
   const all = choice && S.ui.collectAll;
   const part = all ? (run) => run : runOfOrg;
-  const current = data.running ? part(data.run) : null;
+  const own = part(data.run);
+  // An automatic run can go on for other organizations when this one is done.
+  const current = data.running && own && (all || own.org_id || !own.items.every(isFinished)) ? own : null;
   const running = !!current;
   const earlier = earlierRuns.list?.map(part).filter(Boolean);
-  const run = current || part(data.run) || earlier?.[0];
+  const run = own || earlier?.[0];
   const main = h("main", { class: "main" });
   const scope = (value, label) => h("button", { class: all === value ? "on" : "", "aria-pressed": String(all === value), onclick: () => { S.ui.collectAll = value; render(); $(".collect-scope .on")?.focus(); } }, label);
   main.append(pageHead("Collect", !can("admin") ? "Collects new invoices in the background. If an integration needs a sign-in, an administrator has to do it." : running ? "Sign-ins show up here when an integration needs you. You can leave this view, collecting continues." : "Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background.",
@@ -4250,7 +4261,7 @@ function collectPage() {
     running && (can("admin") || can("editor") && run.org_id) ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast("Stopping…"); } }, "Stop all") : null));
   const body = h("div", { class: "page-body" });
   main.append(body);
-  if (!all) body.append(...[otherSignIns()].filter(Boolean));
+  body.append(...[otherSignIns(all ? run?.items || [] : [])].filter(Boolean));
   if (data.running && !running) {
     const other = S.orgs.find((org) => org.id === data.run?.org_id);
     body.append(h("p", { class: "notice", role: "status" }, `BillCraft is collecting for ${other ? other.name : "another organization"}. You can start here when it is done.`));
@@ -4269,7 +4280,7 @@ function collectPage() {
   }
   if (!run) { body.append(h("div", { class: "muted" }, earlierRuns.failed ? "The earlier runs could not be loaded" : "Never run")); return main; }
   const items = run.items || [];
-  const finished = items.filter((i) => !["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(i.status)).length;
+  const finished = items.filter(isFinished).length;
   const newCount = items.reduce((a, i) => a + i.new, 0);
   const headline = run.mode === "options" ? (running ? "Loading choices" : items[0]?.status === "done" ? items[0].reason || "Choices loaded" : "Loading choices: " + (items[0]?.reason || items[0]?.status || "not finished")) : run.mode === "sign-in" ? (running ? "Testing the sign-in" : items.every((i) => i.status === "done") ? "Sign-in works" : "Sign-in test: " + (items[0]?.reason || "not finished")) : running ? `Collecting from ${items.filter((i) => i.status !== "skipped").length} integrations` : newCount ? `${newCount} new ${newCount === 1 ? "invoice" : "invoices"} collected` : items.some((i) => i.status === "failed" || i.reason === "Needs sign-in") ? "Needs your attention" : "You are up to date";
   body.append(h("div", { class: "card" },
@@ -4299,7 +4310,7 @@ const openLogs = new Set();
 function runItem(it, hasLive, running, all) {
   const [dot] = STATUS_TEXT[it.status] || [""];
   const shown = openLogs.has(it.integration_id);
-  const logBox = h("div", { class: "log mono", style: (shown ? "" : "display:none;") + "margin-top:-4px;margin-bottom:8px" }, (it.log || []).join("\n") || "Nothing yet");
+  const logBox = h("div", { class: "log mono", "data-log": it.integration_id, style: (shown ? "" : "display:none;") + "margin-top:-4px;margin-bottom:8px" }, (it.log || []).join("\n") || "Nothing yet");
   // An integration that was deleted since then has no organization, and nothing to start.
   const org = S.integrations.some((i) => i.id === it.integration_id) ? currentOrg : S.orgs.find((o) => o.collectors?.some((i) => i.id === it.integration_id))?.id;
   return h("div", {},
@@ -9063,7 +9074,7 @@ function integrationPage(id) {
             h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), "Start")))),
     runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, "Choose")) : null,
     live ? liveView(i.id, runItemNow) : null,
-    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, "Run log"), h("div", { class: "log mono" }, (runItemNow.log || []).join("\n") || "Nothing yet")) : null), { headActions: bar });
+    runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, "Run log"), h("div", { class: "log mono", "data-log": i.id }, (runItemNow.log || []).join("\n") || "Nothing yet")) : null), { headActions: bar });
 }
 
 // ---------- login & start ----------
@@ -9130,10 +9141,13 @@ async function poll() {
   if (loginVisible) return;
   try {
     const wasRunning = S.state?.running;
+    const before = S.run;
     await reload("state", "run");
     const [a, section] = parts();
-    let changed = wasRunning !== S.state.running;
-    if (wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); toast("Collecting finished"); }
+    // A whole run can pass between two looks, for example while the computer sleeps.
+    const missed = !wasRunning && !S.state.running && before && before.run?.id !== S.run?.run?.id;
+    let changed = missed || wasRunning !== S.state.running;
+    if (missed || wasRunning && !S.state.running) { await reload("docs", "integrations", "vendors", "orgs", "tags"); if (wasRunning) toast("Collecting finished"); }
     else if (S.state.running) await reload("docs", "integrations");
     else if (a === "inbox") await refreshMailChecks();
     else if ((!a || a === "invoices") && !S.ui.selected && invoiceResults?.accepted !== S.state.counts?.invoices) {
