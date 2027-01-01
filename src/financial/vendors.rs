@@ -129,7 +129,7 @@ impl Linked {
         let decide = |detail: &Detail| {
             detail.step == Step::Conflict
                 || detail.name_taken
-                || detail.step == Step::FromErp && detail.field == Field::Bank
+                || detail.step == Step::FromErp && detail.field.is_bank()
         };
         let remote = row.remote.as_ref();
         let condition = match remote {
@@ -161,7 +161,7 @@ impl Linked {
     /// Why a person has to look at it in BillCraft. A start is not urgent, and concerns many at once.
     fn attention(&self) -> Option<&'static str> {
         let unsent = matches!(self.problem, Some(Problem::NotAllowed | Problem::Refused));
-        let by_hand = |detail: &Detail| detail.by_hand && detail.field != Field::Bank;
+        let by_hand = |detail: &Detail| detail.by_hand && !detail.field.is_bank();
         Some(match self.condition {
             Condition::Shared => "Several vendors are linked to the same ERP vendor",
             Condition::Missing => "The linked ERP vendor no longer exists",
@@ -542,15 +542,18 @@ pub struct Loose {
 
 /// What a vendor can have in common with one on the other side. The VAT ID says more than the IBAN.
 fn keys(vendor: &Unlinked) -> impl Iterator<Item = (Reason, String)> + '_ {
-    vendor.details.iter().filter_map(|(field, value)| {
-        let (reason, key) = match field {
-            Field::VatId => (Reason::VatId, plan::letters(value)),
+    let all = vendor
+        .details
+        .iter()
+        .flat_map(|(field, value)| match field {
+            Field::VatId => vec![(Reason::VatId, plan::letters(value))],
             // The same account can have a BIC on only one side, and a BIC alone is no account.
-            Field::Bank => (Reason::Iban, plan::split(value).0.to_owned()),
-            _ => return None,
-        };
-        (!key.is_empty()).then_some((reason, key))
-    })
+            field if field.is_bank() => plan::split_all(value)
+                .map(|(iban, _)| (Reason::Iban, iban.to_owned()))
+                .collect(),
+            _ => vec![],
+        });
+    all.filter(|(_, key)| !key.is_empty())
 }
 
 /// Adds the suggestions to both lists.
@@ -730,7 +733,7 @@ async fn create_from(
         ..Default::default()
     };
     for (field, value) in &remote.values {
-        if *field == Field::Bank && !bank {
+        if field.is_bank() && !bank {
             continue;
         }
         // An IBAN that is not valid stays in the ERP, and then waits for a decision.

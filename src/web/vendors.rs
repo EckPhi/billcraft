@@ -1,8 +1,9 @@
 use super::*;
+use crate::financial::MAX_OTHER_ACCOUNTS;
 use crate::iban_check::Comparison;
 use crate::mail_check::{remembered::check_again, Verdict};
 use crate::missing_invoices::Rhythm;
-use crate::model::RegisterSource;
+use crate::model::{BankAccount, RegisterSource};
 use crate::price_notice::PriceNotice;
 
 pub(super) mod merge;
@@ -40,6 +41,7 @@ pub(super) struct VendorInput {
     vat_id: Option<String>,
     iban: Option<String>,
     bic: Option<String>,
+    other_accounts: Option<Vec<BankAccount>>,
     domains: Option<Vec<String>>,
     sender_addresses: Option<Vec<String>>,
     rhythm: Option<Rhythm>,
@@ -80,6 +82,26 @@ impl VendorInput {
                 crate::payment::normalize("iban", &iban).ok_or_else(|| bad("Enter a valid IBAN"))?
             };
         }
+        if let Some(accounts) = self.other_accounts {
+            if accounts.len() > MAX_OTHER_ACCOUNTS {
+                return Err(bad(format!(
+                    "A vendor can have up to {MAX_OTHER_ACCOUNTS} other bank accounts"
+                )));
+            }
+            vendor.profile.other_accounts = accounts
+                .into_iter()
+                .map(|BankAccount { iban, bic }| {
+                    let valid = crate::payment::normalize("iban", &iban)
+                        .ok_or_else(|| bad(format!("{} is not a valid IBAN", iban.trim())))?;
+                    let bic = bic.trim().to_ascii_uppercase();
+                    if !bic.is_empty() && crate::payment::normalize("bic", &bic).is_none() {
+                        return Err(bad(format!("{bic} is not a valid BIC")));
+                    }
+                    Ok(BankAccount { iban: valid, bic })
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        vendor.profile.settle_accounts();
         if let Some(domains) = self.domains {
             vendor.domains = domains
                 .iter()
@@ -280,7 +302,7 @@ pub(super) async fn edit(
                         match input.acceptance {
                             Some(Acceptance::AutoAccepted) => {
                                 let found = ibans.get(&doc.id).and_then(Option::as_deref);
-                                let iban = crate::iban_check::compare(&vendor.profile.iban, found);
+                                let iban = crate::iban_check::compare(&vendor.profile, found);
                                 let check = doc.email.as_ref().and_then(|e| e.check.as_ref());
                                 let invoice = doc.email.is_none()
                                     || check.is_some_and(|c| c.verdict == Verdict::Invoice);

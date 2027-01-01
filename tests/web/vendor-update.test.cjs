@@ -5,6 +5,7 @@ const vm = require('node:vm');
 
 const AT = 'AT611904300234573201';
 const DE = 'DE89370400440532013000';
+const GB = 'GB82WEST12345698765432';
 
 function harness(vendor) {
   const requests = [];
@@ -20,7 +21,6 @@ function harness(vendor) {
   let updates = 0;
   const ctx = vm.createContext({
     S, h, currentOrg: 'org', toast() {}, paymentSource() {}, fail(error) { throw error; },
-    sel: (value, options, attrs) => h('select', { ...attrs, value }, options.map(([v, label]) => h('option', { value: v }, label))),
     confirmBox(title, body, label, confirm) { confirmations.push({ title, body, label, confirm }); },
     async api(method, path, body) { requests.push({ method, path, body: JSON.parse(JSON.stringify(body)) }); },
   });
@@ -34,7 +34,6 @@ function harness(vendor) {
     show: (values, accounts = []) => notice.show(values, accounts, 'org'),
     box: (label) => nodes().find((node) => node.type === 'checkbox' && node['aria-label'] === label),
     tick(label) { const box = this.box(label); box.checked = true; box.onchange(); },
-    select: () => nodes().find((node) => node.tag === 'select'),
     button: () => nodes().find((node) => text(node) === 'Update vendor' && node.tag === 'button'),
   };
 }
@@ -48,7 +47,7 @@ test('missing details are ticked and one click adds them', async () => {
   assert.equal(app.button().disabled, false);
   await app.button().onclick();
   assert.deepEqual(app.requests, [{ method: 'PATCH', path: '/api/vendors/v1', body: {
-    iban: AT, bic: 'BKAUATWW', contact_email: 'rechnung@muster.at', expected: { iban: '', bic: '', contact_email: '' },
+    iban: AT, bic: 'BKAUATWW', contact_email: 'rechnung@muster.at', expected: { contact_email: '', iban: '', bic: '', other_accounts: [] },
   } }]);
   assert.equal(app.updates(), 1);
 });
@@ -63,31 +62,57 @@ test('different details are not ticked, and nothing can be saved without a choic
   assert.deepEqual(app.requests[0].body, { contact_email: 'rechnung@muster.at', expected: { contact_email: 'office@muster.at' } });
 });
 
-test('another IBAN needs a second confirmation with both IBANs', async () => {
+test('another IBAN is added next to the saved one after a second confirmation', async () => {
   const app = harness({ iban: AT, bic: 'BKAUATWW' });
-  app.show({}, [account(DE)]);
+  app.show({}, [account(DE, { bic: 'COBADEFF' })]);
   assert.match(app.text(), /another IBAN than the one saved for Muster GmbH/);
-  app.tick('Replace IBAN');
+  assert.equal(app.button().disabled, true);
+  app.tick('Add IBAN');
+  await app.button().onclick();
+  assert.equal(app.requests.length, 0);
+  const [confirmation] = app.confirmations;
+  assert.equal(confirmation.title, 'Add another IBAN?');
+  assert.match(confirmation.body.filter(Boolean).map(app.text).join(' '), /AT61 1904 3002 3457 3201.*DE89 3704 0044 0532 0130 00.*Ask the vendor first/);
+  await confirmation.confirm();
+  assert.deepEqual(app.requests[0].body, {
+    other_accounts: [{ iban: DE, bic: 'COBADEFF' }], expected: { iban: AT, bic: 'BKAUATWW', other_accounts: [] } });
+});
+
+test('another IBAN can replace the main one', async () => {
+  const app = harness({ iban: AT, bic: 'BKAUATWW', other_accounts: [{ iban: GB, bic: '' }] });
+  app.show({}, [account(DE)]);
+  assert.match(app.text(), /another IBAN than those saved for Muster GmbH/);
+  app.tick('Add IBAN');
+  app.box('Replace the main IBAN').onchange({ target: { checked: true } });
   await app.button().onclick();
   assert.equal(app.requests.length, 0);
   const [confirmation] = app.confirmations;
   assert.match(confirmation.body.filter(Boolean).map(app.text).join(' '), /AT61 1904 3002 3457 3201.*DE89 3704 0044 0532 0130 00.*Ask the vendor first/);
   await confirmation.confirm();
-  assert.deepEqual(app.requests[0].body, { iban: DE, bic: '', expected: { iban: AT, bic: 'BKAUATWW' } });
+  assert.deepEqual(app.requests[0].body, { iban: DE, bic: '', expected: { iban: AT, bic: 'BKAUATWW', other_accounts: [{ iban: GB, bic: '' }] } });
 });
 
-test('the saved IBAN among several is fine, and one of several has to be chosen', async () => {
+test('a saved IBAN among several is fine, and the others can be added', async () => {
   const saved = harness({ iban: 'AT61 1904 3002 3457 3201', bic: 'BKAUATWW' });
+  saved.show({}, [account(AT), account(DE, { labeled: false })]);
+  assert.equal(saved.text(), '', 'the other one can be the customer\'s own');
+  saved.show({}, [account(DE), account(AT)]);
+  assert.doesNotMatch(saved.text(), /another IBAN than/);
+  assert.equal(saved.button().disabled, true);
+  saved.S.vendors = [{ ...saved.S.vendors[0], other_accounts: [{ iban: DE, bic: '' }] }];
   saved.show({}, [account(DE), account(AT)]);
   assert.equal(saved.text(), '');
+  saved.show({}, [account(DE)]);
+  assert.equal(saved.text(), '', 'every saved IBAN counts');
 
   const app = harness({});
   app.show({}, [account(DE), account(AT)]);
   assert.equal(app.button().disabled, true);
-  app.select().onchange({ target: { value: AT } });
-  assert.equal(app.button().disabled, false);
+  app.tick('Add IBAN DE89 3704 0044 0532 0130 00');
+  app.tick('Add IBAN AT61 1904 3002 3457 3201');
   await app.button().onclick();
-  assert.equal(app.requests[0].body.iban, AT);
+  const { iban, other_accounts } = app.requests[0].body;
+  assert.deepEqual([iban, other_accounts], [DE, [{ iban: AT, bic: '' }]], 'the first one is the main one');
 });
 
 test('an IBAN that can be the customer\'s own is not ticked', () => {
@@ -104,14 +129,14 @@ test('a tick only counts for the values that were on screen', () => {
   assert.equal(app.box('Add IBAN').checked, true);
   app.show({ contact_email: 'b@muster.at' }, [account(AT), account(DE)]);
   assert.equal(app.box('Replace Email').checked, false);
-  assert.equal(app.box('Add IBAN').checked, false);
+  assert.equal(app.box('Add IBAN AT61 1904 3002 3457 3201').checked, false);
   assert.equal(app.button().disabled, true);
   app.show({ contact_email: 'b@muster.at' }, [account(AT, { labeled: false })]);
   assert.equal(app.box('Add IBAN').checked, false);
   app.show({ contact_email: 'b@muster.at' }, [account(AT)]);
   app.S.vendors = [{ ...app.S.vendors[0], iban: DE }];
   app.show({ contact_email: 'b@muster.at' }, [account(AT)]);
-  assert.equal(app.box('Replace IBAN').checked, false);
+  assert.equal(app.box('Add IBAN').checked, false);
 });
 
 test('nothing is shown without a vendor or a difference, and it disappears after the update', () => {

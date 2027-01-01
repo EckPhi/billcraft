@@ -527,8 +527,63 @@ pub struct VendorProfile {
     pub postal_address: String,
     pub tax_id: String,
     pub vat_id: String,
+    /// The main bank account.
     pub iban: String,
     pub bic: String,
+    /// More bank accounts that a person confirmed. They never contain the main one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_accounts: Vec<BankAccount>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct BankAccount {
+    pub iban: String,
+    pub bic: String,
+}
+
+impl VendorProfile {
+    /// The IBANs of all accounts, the main one first.
+    pub fn ibans(&self) -> impl Iterator<Item = &str> {
+        let others = self.other_accounts.iter().map(|account| &*account.iban);
+        let all = std::iter::once(&*self.iban).chain(others);
+        all.filter(|iban| !iban.is_empty())
+    }
+
+    /// Adds an account that the vendor does not have yet.
+    pub fn add_account(&mut self, account: BankAccount) {
+        self.other_accounts.push(account);
+        self.settle_accounts();
+    }
+
+    /// Replaces the main account. If the new one was already known, both stay and only change places.
+    pub fn set_main_account(&mut self, iban: String, bic: String) {
+        let before = BankAccount {
+            iban: std::mem::replace(&mut self.iban, iban),
+            bic: std::mem::replace(&mut self.bic, bic),
+        };
+        let mut others = self.other_accounts.iter();
+        if let Some(known) = others.find(|known| known.iban == self.iban).cloned() {
+            if self.bic.is_empty() {
+                self.bic = known.bic;
+            }
+            self.other_accounts.insert(0, before);
+        }
+        self.settle_accounts();
+    }
+
+    /// Keeps each account once. Without a main account, the first other one takes its place.
+    pub fn settle_accounts(&mut self) {
+        let mut known = std::collections::HashSet::new();
+        self.other_accounts
+            .retain(|account| !account.iban.is_empty() && known.insert(account.iban.clone()));
+        if self.iban.is_empty() && !self.other_accounts.is_empty() {
+            let first = self.other_accounts.remove(0);
+            (self.iban, self.bic) = (first.iban, first.bic);
+        }
+        let main = &self.iban;
+        self.other_accounts.retain(|account| account.iban != *main);
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]

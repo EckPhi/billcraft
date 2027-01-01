@@ -1924,10 +1924,10 @@ function docPane(d, extra, review, sourceLabel) {
     const reviewedAccounts = Boolean(rows) && ibansOf(rows).join() !== ibansOf(suggested).join();
     const read = new Set(ibansOf([...invoiceBankAccounts({ ...paymentEvidence, invoice_details: null }), ...(paymentEvidence.found_ibans || [])]));
     const found = reviewedAccounts ? [] : paymentEvidence.found_ibans || [];
-    const saved = S.vendors.find((vendor) => vendor.id === d.vendor_id)?.iban;
-    // People pay what the page shows, so the saved IBAN in the e-invoice data alone hides nothing.
+    const vendor = S.vendors.find((vendor) => vendor.id === d.vendor_id);
+    // People pay what the page shows, so a saved IBAN in the e-invoice data alone hides nothing.
     const onPage = found.filter(({ page }) => page).map(({ iban }) => iban);
-    const onlyInData = (iban) => otherIban({ iban: saved }, onPage) && plainIban(iban) === plainIban(saved);
+    const onlyInData = (iban) => otherIban(vendor, onPage) && vendorIbans(vendor).includes(plainIban(iban));
     const labeled = (edits || invoiceBankAccounts(paymentEvidence))
       .filter((account) => reviewedAccounts || !onlyInData(account.iban))
       .map((account) => ({ ...account, labeled: !paymentEvidence.collection || !read.has(plainIban(account.iban)) }));
@@ -3812,7 +3812,7 @@ function mailCheckNote(d) {
   if (check?.verdict === "uncertain") return h("span", { class: "small" }, "Not sure if it is an invoice. ", check.reason, check.remembered ? ` ${check.remembered}` : null);
   if (notAnInvoice(d)) return h("span", { class: "small" }, check.reason);
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);
-  const iban = otherIban(vendor, check?.ibans) ? `Shows another IBAN than the one saved for ${vendor.name}.` : null;
+  const iban = otherIban(vendor, check?.ibans) ? `Shows another IBAN than ${vendorIbans(vendor).length > 1 ? "those" : "the one"} saved for ${vendor.name}.` : null;
   return iban || check?.remembered ? h("span", { class: "small" }, [check?.remembered, iban].filter(Boolean).join(" ")) : null;
 }
 
@@ -3999,8 +3999,8 @@ function inboxPage() {
           ? ". 1 PDF stays in the Inbox, because it is not clear that it is an invoice"
           : `. ${result.waiting} PDFs stay in the Inbox, because it is not clear that they are invoices`;
         const held = !result?.other_iban ? "" : result.other_iban === 1
-          ? ". 1 invoice stays in the Inbox, because its IBAN is not the saved one"
-          : `. ${result.other_iban} invoices stay in the Inbox, because their IBAN is not the saved one`;
+          ? ". 1 invoice stays in the Inbox, because its IBAN is not saved for the vendor"
+          : `. ${result.other_iban} invoices stay in the Inbox, because their IBAN is not saved for the vendor`;
         const twice = !result?.same_invoice ? "" : result.same_invoice === 1
           ? ". 1 invoice stays in the Inbox, because it may have arrived twice"
           : `. ${result.same_invoice} invoices stay in the Inbox, because they may have arrived twice`;
@@ -5391,7 +5391,7 @@ function erpSync(erp, picker, next) {
 }
 
 // ---------- vendors that are the same in the ERP ----------
-const ERP_VENDOR_FIELDS = { name: "Name", postal_address: "Address", vat_id: "VAT ID", tax_id: "Tax ID", contact_email: "Email", website: "Website", bank: "Bank details" };
+const ERP_VENDOR_FIELDS = { name: "Name", postal_address: "Address", vat_id: "VAT ID", tax_id: "Tax ID", contact_email: "Email", website: "Website", bank: "Bank details", other_banks: "Other bank accounts" };
 const ERP_VENDOR_TROUBLE = {
   shared: "Several BillCraft vendors are linked to this ERP vendor, so none of them is synced. Merge the vendors, or change a link.",
   missing: "This vendor no longer exists in the ERP. BillCraft deletes nothing. Link another ERP vendor or remove the link.",
@@ -5403,25 +5403,28 @@ const ERP_VENDOR_PROBLEMS = {
   failed: "The ERP gave no usable answer. BillCraft tries again by itself.",
 };
 const ERP_VENDOR_REASONS = { vat_id: "same VAT ID", iban: "same IBAN" };
-// Bank details arrive as “IBAN BIC”.
+const isBankField = (field) => ["bank", "other_banks"].includes(field);
+// Bank details arrive as “IBAN BIC”, and several accounts with a comma between them.
 function erpVendorValue(field, value) {
   if (!value.trim()) return "empty";
-  if (field !== "bank") return value;
-  const [iban, bic] = value.split(" ");
-  return [iban && printIban(iban), bic].filter(Boolean).join(" · ");
+  if (!isBankField(field)) return value;
+  return value.split(", ").map((account) => {
+    const [iban, bic] = account.split(" ");
+    return [iban && printIban(iban), bic].filter(Boolean).join(" · ");
+  }).join(", ");
 }
 
 // What happens with a detail that differs.
 function erpVendorDetail(detail) {
   const { field: name, step } = detail;
   const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue(name, value));
-  const by_hand = { bank: "A person in the ERP has to confirm it there.",
+  const by_hand = { bank: "A person in the ERP has to confirm it there.", other_banks: "A person in the ERP has to confirm it there.",
     postal_address: "BillCraft cannot tell its parts apart, so enter it in the ERP or write it here as street, postal code and town." };
   const text = detail.name_taken ? `BillCraft has ${here}, and the ERP has ${there}. Another vendor here already has that name. Merge the two, or rename one of them.` : {
     to_erp: () => detail.by_hand
       ? `${there} → ${here}. ${by_hand[name] || "It is too long for the ERP."}`
       : `${there} → ${here} in the ERP`,
-    from_erp: () => name === "bank" ? `${here} → ${there}, after a confirmation` : `${here} → ${there} in BillCraft`,
+    from_erp: () => isBankField(name) ? `${here} → ${there}, after a confirmation` : `${here} → ${there} in BillCraft`,
     conflict: () => `BillCraft has ${here}, and the ERP has ${there}`,
   }[step]();
   return h("li", {}, `${ERP_VENDOR_FIELDS[name]}: ${text}`);
@@ -5456,13 +5459,13 @@ function erpVendors() {
   const decide = (row, detail, side) => run(() => api("POST", "/api/erp-vendors/decide",
     { revision: last.revision, vendor: row.vendor, field: detail.field, use: side, billcraft: detail.billcraft, erp: detail.erp }), "Saved");
   const choose = (row, detail, side) => {
-    if (detail.field !== "bank") return decide(row, detail, side);
-    const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue("bank", value));
+    if (!isBankField(detail.field)) return decide(row, detail, side);
+    const [here, there] = [detail.billcraft, detail.erp].map((value) => erpVendorValue(detail.field, value));
     confirmBox(`Bank details of ${row.name}`, side === "erp"
       ? `Replace ${here} with ${there} in BillCraft? Check a new account with the supplier first, not with a number from the invoice or email.`
       : `Keep ${here}? A person in the ERP then has to confirm that it replaces ${there} there.`, side === "erp" ? "Replace bank details" : "Keep BillCraft's", () => decide(row, detail, side));
   };
-  const open = (detail) => detail.step === "conflict" || detail.name_taken || detail.step === "from_erp" && detail.field === "bank";
+  const open = (detail) => detail.step === "conflict" || detail.name_taken || detail.step === "from_erp" && isBankField(detail.field);
   const title = (row) => h("div", {}, h("b", {}, row.name), " ", row.url && row.condition !== "missing" ? h("a", { href: row.url, target: "_blank", rel: "noreferrer" }, "Open in ERP") : null,
     h("span", { class: "muted small" }, ` · ${[row.label !== row.name && row.label, row.record !== row.label && row.record].filter(Boolean).join(" · ") || "ERP vendor"}`));
   const edited = (row) => row.changed_at ? h("div", { class: "d" }, `Last changed in the ERP ${fmtTime(row.changed_at * 1000)}${row.changed_by ? ` by ${row.changed_by}` : ""}`) : null;
@@ -7385,8 +7388,17 @@ const VENDOR_COMPARE = {
 const VENDOR_LABELS = { contact_email: "Email", website: "Website", postal_address: "Address", tax_id: "Tax ID", vat_id: "VAT ID" };
 const plainIban = (value) => String(value ?? "").replace(/\s/g, "").toUpperCase();
 const printIban = (value) => plainIban(value).replace(/(.{4})(?=.)/g, "$1 ");
-const otherIban = (vendor, ibans) => Boolean(vendor?.iban && ibans?.length)
-  && !ibans.some((iban) => plainIban(iban) === plainIban(vendor.iban));
+const vendorIbans = (vendor) => [vendor?.iban, ...(vendor?.other_accounts || []).map(({ iban }) => iban)].filter(Boolean).map(plainIban);
+const otherIban = (vendor, ibans) => {
+  const saved = vendorIbans(vendor);
+  return Boolean(saved.length && ibans?.length) && !ibans.some((iban) => saved.includes(plainIban(iban)));
+};
+// One account on a line: the IBAN, and the BIC if it is known.
+const accountLine = ({ iban, bic }) => [printIban(iban), bic].filter(Boolean).join(" ");
+const accountOf = (line) => {
+  const [, iban, bic] = line.trim().match(/^(.*?)(?:\s+([a-z]{6}[a-z0-9]{2}(?:[a-z0-9]{3})?))?$/i);
+  return { iban: plainIban(iban), bic: (bic || "").toUpperCase() };
+};
 
 // What the invoice says about the seller that the vendor does not have, or has in another way.
 // `values` has the invoice's details by vendor field, `accounts` its bank accounts, and `evidence` the
@@ -7403,10 +7415,16 @@ function vendorDifferences(vendor, values, accounts, evidence = {}) {
     const iban = plainIban(account.iban);
     if (iban && !known.get(iban)?.bic) known.set(iban, { ...known.get(iban), ...account, iban });
   }
-  const choices = [...known.values()];
-  const same = known.get(plainIban(vendor.iban));
-  if (same?.bic && !vendor.bic) rows.unshift({ key: "bic", label: "BIC", saved: "", value: same.bic });
-  if (choices.length && !same) rows.unshift({ key: "iban", label: "IBAN", saved: vendor.iban || "", choices });
+  const main = known.get(plainIban(vendor.iban));
+  if (main?.bic && !vendor.bic) rows.unshift({ key: "bic", label: "BIC", saved: "", value: main.bic });
+  const saved = vendorIbans(vendor);
+  const unknown = [...known.values()].filter(({ iban }) => !saved.includes(iban));
+  // Next to a saved IBAN, others only count if the invoice clearly shows them as the vendor's.
+  const other = otherIban(vendor, [...known.keys()]);
+  const offered = saved.length && !other ? unknown.filter(({ labeled }) => labeled) : unknown;
+  const single = offered.length === 1 && offered[0].labeled;
+  rows.unshift(...offered.map((account) => ({ key: `iban ${account.iban}`, label: "IBAN", saved: "", account, evidence: account.evidence,
+    value: [printIban(account.iban), account.payee].filter(Boolean).join(" · "), other, sure: single && !saved.length })));
   return rows;
 }
 
@@ -7415,10 +7433,10 @@ function vendorUpdateNotice(doc, update) {
   const element = h("div");
   // A tick only counts for the values that the person saw.
   const ticks = new Map();
-  const seen = (row) => JSON.stringify([row.saved, row.value, row.choices?.map(({ iban, bic, labeled }) => [iban, bic, labeled])]);
+  const seen = (row) => JSON.stringify([row.saved, row.value, row.account?.bic, row.account?.labeled, row.sure]);
   const ticked = { get: (row) => ticks.get(row.key)?.seen === seen(row) ? ticks.get(row.key).on : undefined,
     set: (row, on) => ticks.set(row.key, { seen: seen(row), on }) };
-  let chosenIban = "";
+  let replace = false;
   let shown;
   const show = (values, accounts, org, evidence) => {
     const vendor = S.vendors.find((item) => item.id === doc.vendor_id);
@@ -7428,70 +7446,64 @@ function vendorUpdateNotice(doc, update) {
     if (next === shown) return;
     shown = next;
     if (!rows.length) return element.replaceChildren();
-    const bank = rows.find((row) => row.key === "iban");
-    if (bank && ticked.get(bank) === undefined) chosenIban = bank.choices.length === 1 ? bank.choices[0].iban : "";
-    const ownIban = bank && !bank.choices.some((choice) => choice.labeled) ? "Check that the IBAN on the invoice is the vendor's and not your own." : null;
+    replace = false;
+    const banks = rows.filter((row) => row.account);
+    const other = banks.some((row) => row.other);
+    const savedIbans = vendorIbans(vendor);
+    const ownIban = banks.length && !banks.some((row) => row.account.labeled) ? "Check that the IBAN on the invoice is the vendor's and not your own." : null;
     const button = h("button", { type: "button", class: "btn sm primary" }, "Update vendor");
     const refresh = () => { button.disabled = !rows.some((row) => ticked.get(row)); };
     const line = (row) => {
-      // A person has to choose what replaces a saved value, and which of several accounts to save.
+      // A person has to choose what replaces a saved value, and which accounts to add if there are several.
       // An account without a label can belong to the customer, for example for a direct debit.
-      if (ticked.get(row) === undefined) ticked.set(row, !row.saved && (row.key !== "iban" || row.choices.length === 1 && row.choices[0].labeled));
-      const box = h("input", { type: "checkbox", checked: ticked.get(row), disabled: row.key === "iban" && !chosenIban,
-        "aria-label": `${row.saved ? "Replace" : "Add"} ${row.label}`,
+      if (ticked.get(row) === undefined) ticked.set(row, row.account ? row.sure : !row.saved);
+      const box = h("input", { type: "checkbox", checked: ticked.get(row),
+        "aria-label": `${row.saved ? "Replace" : "Add"} ${row.label}${banks.length > 1 && row.account ? ` ${printIban(row.account.iban)}` : ""}`,
         onchange: () => { ticked.set(row, box.checked); refresh(); } });
-      let value = row.value;
-      const pageButton = () => {
-        const place = row.key === "iban" ? row.choices.find((item) => item.iban === chosenIban)?.evidence : row.evidence;
-        return place ? [h("button", { type: "button", class: "btn sm", "aria-label": `Source for ${row.label}, page ${place.page}`,
-          "data-reads": true, onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`)] : [];
-      };
-      const page = h("span", {}, pageButton());
-      if (row.key === "iban") {
-        const name = (choice) => [printIban(choice.iban), choice.payee].filter(Boolean).join(" · ");
-        value = row.choices.length === 1 ? name(row.choices[0])
-          : sel(chosenIban, [["", "Choose an IBAN…"], ...row.choices.map((choice) => [choice.iban, name(choice)])], { "aria-label": "IBAN from the invoice", onchange: (event) => {
-            chosenIban = event.target.value;
-            box.disabled = !chosenIban;
-            box.checked = Boolean(chosenIban);
-            ticked.set(row, box.checked);
-            page.replaceChildren(...pageButton());
-            refresh();
-          } });
-      }
+      const place = row.evidence;
+      const page = h("span", {}, place ? h("button", { type: "button", class: "btn sm", "aria-label": `Source for ${row.label}, page ${place.page}`,
+        "data-reads": true, onclick: () => paymentSource(doc, place, org, null, "Invoice source") }, `Page ${place.page}`) : null);
       return h("div", { class: "vendor-difference" }, box, h("b", {}, row.label),
-        h("div", {}, h("span", { class: "muted" }, row.saved ? (row.key === "iban" ? printIban(row.saved) : row.saved) : "empty", " → "), value), page);
+        h("div", {}, row.account && savedIbans.length ? h("span", { class: "muted" }, "new: ") : h("span", { class: "muted" }, row.saved || "empty", " → "), row.value), page);
     };
     const save = async () => {
       const chosen = rows.filter((row) => ticked.get(row));
-      const payload = Object.fromEntries(chosen.map((row) => [row.key, row.key === "iban" ? chosenIban : row.value]));
-      const expected = Object.fromEntries(chosen.map((row) => [row.key, vendor[row.key] || ""]));
-      if (payload.iban) {
+      const details = chosen.filter((row) => !row.account);
+      const payload = Object.fromEntries(details.map((row) => [row.key, row.value]));
+      const expected = Object.fromEntries(details.map((row) => [row.key, vendor[row.key] || ""]));
+      const added = chosen.filter((row) => row.account).map(({ account }) => ({ iban: account.iban, bic: account.bic || "" }));
+      if (added.length) {
+        Object.assign(expected, { iban: vendor.iban || "", bic: vendor.bic || "", other_accounts: vendor.other_accounts || [] });
         // The old BIC belongs to the old account.
-        payload.bic = bank.choices.find((choice) => choice.iban === chosenIban).bic || "";
-        expected.bic = vendor.bic || "";
+        if (!vendor.iban || replace) Object.assign(payload, added.shift());
+        if (added.length) payload.other_accounts = [...expected.other_accounts, ...added];
       }
       if (currentOrg !== org) throw new Error("The organization changed. Open the invoice again.");
       await update(() => api("PATCH", `/api/vendors/${vendor.id}`, { ...payload, expected }));
       toast(`${vendor.name} updated`);
     };
     button.onclick = async () => {
-      if (bank?.saved && ticked.get(bank)) {
-        return confirmBox("Replace the saved IBAN?", [
-          h("span", { style: "display:block" }, `Saved for ${vendor.name}: ${printIban(bank.saved)}`),
-          h("span", { style: "display:block" }, `On this invoice: ${printIban(chosenIban)}`),
+      const added = banks.filter((row) => ticked.get(row)).map((row) => printIban(row.account.iban));
+      if (savedIbans.length && added.length) {
+        return confirmBox(replace ? "Replace the saved IBAN?" : "Add another IBAN?", [
+          h("span", { style: "display:block" }, `Saved for ${vendor.name}: ${savedIbans.map(printIban).join(", ")}`),
+          h("span", { style: "display:block" }, `New from this invoice: ${added.join(", ")}`),
+          h("span", { style: "display:block;margin-top:10px" }, replace ? `${printIban(vendor.iban)} is removed, so invoices that show only this IBAN wait for your review.`
+            : "The saved IBAN stays. Invoices with any of these IBANs then count as known."),
           h("span", { style: "display:block;margin-top:10px" }, "Criminals send invoices with their own IBAN. Ask the vendor first, with a phone number or address that you already know and not one from this invoice."),
           ownIban ? h("span", { style: "display:block;margin-top:10px" }, ownIban) : null,
-        ], "Replace IBAN", save);
+        ], replace ? "Replace IBAN" : "Add IBAN", save);
       }
       button.disabled = true;
       try { await save(); } catch (error) { fail(error); } finally { refresh(); }
     };
     element.replaceChildren(h("div", { class: "notice vendor-update" },
-      bank?.saved ? h("p", {}, h("b", {}, `This invoice shows another IBAN than the one saved for ${vendor.name}.`), " Check with the vendor before you pay.") : null,
+      other ? h("p", {}, h("b", {}, `This invoice shows another IBAN than ${savedIbans.length > 1 ? "those" : "the one"} saved for ${vendor.name}.`), " Check with the vendor before you pay.") : null,
       vendor.vat_id && rows.some((row) => row.key === "vat_id") ? h("p", {}, `The VAT ID is different. Check that ${vendor.name} is the right vendor.`) : null,
       h("p", {}, `Details on this invoice that are missing or different for ${vendor.name}:`),
       rows.map(line),
+      other ? h("label", { class: "small vendor-replace" }, h("input", { type: "checkbox", "aria-label": "Replace the main IBAN",
+        onchange: (event) => { replace = event.target.checked; } }), ` The vendor no longer uses ${printIban(vendor.iban)}, so replace it`) : null,
       ownIban ? h("p", { class: "small" }, ownIban) : null,
       h("div", { class: "row" }, button)));
     refresh();
@@ -7509,8 +7521,15 @@ function vendorBankAccountOptions(accounts, inputs, invoice) {
         h("div", { class: "small muted" }, account.source)),
       account.evidence ? h("button", { "data-reads": true, class: "btn sm", onclick: () => paymentSource(invoice.doc, account.evidence, invoice.org, null, "Invoice account source") }, "Page " + account.evidence.page) : null,
       h("button", { class: "btn sm", onclick: () => {
-        inputs.iban.value = account.iban;
-        inputs.bic.value = account.bic || "";
+        // The first one becomes the main account.
+        const known = [accountOf(inputs.iban.value), ...inputs.other_accounts.value.split("\n").map(accountOf)].map(({ iban }) => iban);
+        if (known.includes(plainIban(account.iban))) return;
+        if (inputs.iban.value.trim()) {
+          inputs.other_accounts.value = [inputs.other_accounts.value.trim(), accountLine(account)].filter(Boolean).join("\n");
+        } else {
+          inputs.iban.value = account.iban;
+          inputs.bic.value = account.bic || "";
+        }
       } }, "Copy account"))));
 }
 
@@ -8200,14 +8219,15 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   const data = vendor || detected?.fields || {};
   const labels = {
     name: "Vendor name", contact_email: "Contact email", website: "Website",
-    postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID", iban: "IBAN", bic: "BIC / SWIFT",
+    postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID", iban: "IBAN", bic: "BIC / SWIFT", other_accounts: "Other bank accounts",
     other_names: "Other names", sender_addresses: "Exact sender addresses", domains: "Email domains",
   };
   const rhythm = vendor ? sel(vendor.rhythm || "automatic", RHYTHMS, { "aria-label": "Regular invoices" }) : null;
   const inputs = Object.fromEntries(Object.entries(labels).map(([key, label]) => {
-    const value = Array.isArray(data[key]) ? data[key].join("\n") : data[key] || "";
+    const list = key === "other_accounts" ? data[key]?.map(accountLine) : data[key];
+    const value = Array.isArray(list) ? list.join("\n") : list || "";
     const attrs = { "aria-label": label };
-    return [key, ["postal_address", "other_names", "sender_addresses", "domains"].includes(key)
+    return [key, ["postal_address", "other_accounts", "other_names", "sender_addresses", "domains"].includes(key)
       ? h("textarea", { ...attrs, rows: 2, value })
       : inp(value, { ...attrs, type: key === "contact_email" ? "email" : "text" })];
   }));
@@ -8220,6 +8240,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     const payload = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
     payload.sender_addresses = addresses();
     payload.other_names = payload.other_names.split("\n").map((value) => value.trim()).filter(Boolean);
+    payload.other_accounts = payload.other_accounts.split("\n").filter((line) => line.trim()).map(accountOf);
     payload.domains = payload.domains.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
     return payload;
   };
@@ -8236,6 +8257,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     inputField("postal_address"),
     register.beside.postal_address,
     h("div", { class: "grid2" }, inputField("tax_id"), inputField("vat_id"), inputField("iban"), inputField("bic")),
+    inputField("other_accounts", "If the vendor has more accounts, use one line for each: the IBAN, and the BIC if you know it. Invoices with one of these IBANs count as known."),
     detected ? vendorBankAccountOptions(detected.accounts, inputs, detected) : null,
     vendor ? inputField("other_names", "Use one name per line. New invoices with one of these names belong to this vendor.") : null,
     inputField("sender_addresses", "Use one address per line. Exact addresses take priority over domain rules."),
@@ -8260,7 +8282,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
       if (vendor) {
         // The rest can have changed since the form was opened, for example in the ERP.
         const changed = Object.keys(opened).filter((key) => JSON.stringify(payload[key]) !== JSON.stringify(opened[key]));
-        const bank = ["iban", "bic"];
+        const bank = ["iban", "bic", "other_accounts"];
         const sent = changed.some((key) => bank.includes(key)) ? [...new Set([...changed, ...bank])] : changed;
         for (const key of Object.keys(opened)) if (!sent.includes(key)) delete payload[key];
         payload.expected = Object.fromEntries(sent.map((key) => [key, vendor[key] || (Array.isArray(opened[key]) ? [] : "")]));
@@ -8285,16 +8307,18 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
 }
 
 const MERGE_LABELS = { name: "Name", contact_email: "Contact email", website: "Website", postal_address: "Postal address", tax_id: "Tax ID", vat_id: "VAT ID",
-  bank: "Bank details", acceptance: "Email invoices", rhythm: "Regular invoices", price_notice: "Much higher invoices" };
+  bank: "Main bank account", acceptance: "Email invoices", rhythm: "Regular invoices", price_notice: "Much higher invoices" };
 const ACCEPTANCE_LABELS = { manual_review: "Manual review", auto_accepted: "Auto accepted", ignored: "Ignored" };
 
 // What a merge does apart from the details that the person chooses.
 function mergeSummary({ keep, duplicate, invoices, pending, rules, disabled_rules: disabled, completes_mapping: completes }) {
   const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
   const addresses = [...(duplicate.sender_addresses || []), ...(duplicate.domains || [])];
+  const ibans = new Set([keep, duplicate].flatMap(vendorIbans));
   return [
     `${count(invoices, "invoice moves", "invoices move")} to ${keep.name}.${pending ? ` ${count(pending, "of them is", "of them are")} in the Inbox and will wait there for your review.` : ""}`,
     addresses.length ? `Emails from ${addresses.join(", ")} will belong to it, too.` : null,
+    ibans.size > 1 ? `All ${ibans.size} IBANs stay saved: ${[...ibans].map(printIban).join(", ")}. Remove one that is no longer valid under Edit afterwards.` : null,
     rules.length ? `These tagging rules move: ${rules.join(", ")}.` : null,
     disabled.length ? `These tagging rules test for both vendors and will be turned off: ${disabled.join(", ")}.` : null,
     completes ? "Only one of the vendors has an ERP vendor. It will count for all invoices, so accepted invoices that waited for one can be sent to the ERP." : null,

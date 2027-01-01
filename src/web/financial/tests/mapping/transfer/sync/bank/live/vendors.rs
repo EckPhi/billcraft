@@ -28,6 +28,8 @@ fn values() -> VendorValues {
         website: text(""),
         iban: text(IBAN),
         bic: text(""),
+        // Like an adapter that only knows the primary account.
+        other_accounts: None,
     }
 }
 
@@ -414,6 +416,60 @@ async fn bank_details_wait_for_a_person_on_the_receiving_side() {
         world.decides(&row, "bank", "erp").await,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn other_accounts_wait_for_a_person_on_the_receiving_side() {
+    use crate::financial::contract::VendorAccount;
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    let account = |iban: &str, bic: &str| VendorAccount {
+        iban: iban.into(),
+        bic: bic.into(),
+    };
+    // An adapter that only knows the primary account says nothing about others.
+    let other = json!({"other_accounts": [{"iban": OTHER_IBAN, "bic": "COBADEFF"}]});
+    world.saves(&id, other).await;
+    world.synced(&id, "synced").await;
+    world.edits("V1", |vendor| vendor.values.other_accounts = Some(vec![]));
+    let row = world.synced(&id, "waiting").await;
+    let detail_of = |row: &Value| detail(row, "other_banks").clone();
+    let waits = detail_of(&row);
+    assert_eq!(
+        (&waits["billcraft"], &waits["step"], &waits["by_hand"]),
+        (
+            &json!(format!("{OTHER_IBAN} COBADEFF")),
+            &json!("to_erp"),
+            &json!(true)
+        )
+    );
+    world.settles().await;
+    assert_eq!(world.writes(), 0);
+    world.edits("V1", |vendor| {
+        vendor.values.other_accounts = Some(vec![account(OTHER_IBAN, "")])
+    });
+    world.synced(&id, "synced").await;
+
+    // A new one from the ERP does not count before a person in BillCraft says so.
+    const THIRD: &str = "GB82WEST12345698765432";
+    world.edits("V1", |vendor| {
+        vendor.values.other_accounts = Some(vec![account(THIRD, ""), account(OTHER_IBAN, "")])
+    });
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(detail_of(&row)["erp"], format!("{OTHER_IBAN}, {THIRD}"));
+    assert_eq!(world.own(&id).profile.ibans().count(), 2);
+    // The payment code only asks about the main account.
+    world.invoice("waits", &[]);
+    world.confirm_account("waits");
+    assert!(world.code("waits").await["image"].is_string());
+    assert_eq!(
+        world.decides(&row, "other_banks", "erp").await,
+        StatusCode::OK
+    );
+    world.synced(&id, "synced").await;
+    let own = world.own(&id).profile;
+    assert!(own.ibans().eq([IBAN, OTHER_IBAN, THIRD]));
+    assert_eq!(world.writes(), 0);
 }
 
 #[tokio::test]

@@ -193,6 +193,16 @@ pub struct VendorValues {
     pub iban: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bic: Option<String>,
+    /// All bank accounts but the primary one. Like that one, never part of an update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_accounts: Option<Vec<VendorAccount>>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAccount {
+    pub iban: String,
+    pub bic: String,
 }
 
 impl VendorValues {
@@ -216,7 +226,9 @@ impl VendorValues {
             &self.iban,
             &self.bic,
         ];
-        others.into_iter().flatten().chain(address)
+        let accounts = self.other_accounts.iter().flatten();
+        let accounts = accounts.flat_map(|account| [&account.iban, &account.bic]);
+        others.into_iter().flatten().chain(address).chain(accounts)
     }
 }
 

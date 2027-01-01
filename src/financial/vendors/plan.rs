@@ -2,9 +2,9 @@
 //! reads or changes anything.
 use super::address;
 use crate::financial::contract::{PostalAddress, VendorValues};
-use crate::model::Vendor;
+use crate::model::{BankAccount, Vendor};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -17,6 +17,8 @@ pub enum Field {
     Website,
     /// IBAN and BIC, because one without the other can be another account.
     Bank,
+    /// All other accounts, each as `IBAN BIC`, sorted and separated by a comma and a space.
+    OtherBanks,
 }
 
 /// On one line, without control characters.
@@ -41,12 +43,24 @@ fn bank(iban: &str, bic: &str) -> String {
     }
 }
 
+/// The same text for the same accounts. Where the ERP page shows it, the ERP modules build it, too.
+fn banks<'a>(accounts: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let mut all: Vec<_> = accounts.map(|(iban, bic)| bank(iban, bic)).collect();
+    all.sort_unstable();
+    all.join(", ")
+}
+
+pub(super) fn split_all(banks: &str) -> impl Iterator<Item = (&str, &str)> {
+    let all = banks.split(", ").filter(|bank| !bank.is_empty());
+    all.map(split)
+}
+
 pub(super) fn split(bank: &str) -> (&str, &str) {
     bank.split_once(' ').unwrap_or((bank, ""))
 }
 
 impl Field {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Name,
         Self::PostalAddress,
         Self::VatId,
@@ -54,7 +68,13 @@ impl Field {
         Self::ContactEmail,
         Self::Website,
         Self::Bank,
+        Self::OtherBanks,
     ];
+
+    /// Bank details never change on either side before a person there has confirmed them.
+    pub fn is_bank(self) -> bool {
+        matches!(self, Self::Bank | Self::OtherBanks)
+    }
 
     /// The value in BillCraft, exactly as it is saved.
     pub fn of(self, vendor: &Vendor) -> String {
@@ -67,6 +87,10 @@ impl Field {
             Self::ContactEmail => &profile.contact_email,
             Self::Website => &profile.website,
             Self::Bank => return bank(&profile.iban, &profile.bic),
+            Self::OtherBanks => {
+                let others = profile.other_accounts.iter();
+                return banks(others.map(|account| (&*account.iban, &*account.bic)));
+            }
         }
         .clone()
     }
@@ -80,6 +104,10 @@ impl Field {
             Self::Bank => {
                 let iban = values.iban.as_deref()?;
                 return Some(bank(iban, values.bic.as_deref().unwrap_or_default()));
+            }
+            Self::OtherBanks => {
+                let others = values.other_accounts.as_ref()?.iter();
+                return Some(banks(others.map(|account| (&*account.iban, &*account.bic))));
             }
             Self::VatId => &values.vat_id,
             Self::TaxId => &values.tax_id,
@@ -114,6 +142,15 @@ impl Field {
                     && (plain(bic) == plain(other_bic)
                         || !iban.is_empty() && (bic.is_empty() || other_bic.is_empty()))
             }
+            // The BIC of another account changes nothing, because payments are matched by the IBAN.
+            Self::OtherBanks => {
+                let ibans = |text| {
+                    split_all(text)
+                        .map(|(iban, _)| iban)
+                        .collect::<BTreeSet<_>>()
+                };
+                ibans(a) == ibans(b)
+            }
         }
     }
 
@@ -121,7 +158,7 @@ impl Field {
     pub fn can_send(self, value: &str) -> bool {
         match self {
             _ if value.len() > crate::financial::MAX_VENDOR_VALUE => false,
-            Self::Bank => false,
+            Self::Bank | Self::OtherBanks => false,
             Self::PostalAddress => value.trim().is_empty() || address::parts(value).is_some(),
             _ => true,
         }
@@ -148,7 +185,7 @@ impl Field {
             Self::TaxId => update.tax_id = text,
             Self::ContactEmail => update.email = text,
             Self::Website => update.website = text,
-            Self::Bank => {}
+            Self::Bank | Self::OtherBanks => {}
         }
     }
 
@@ -174,8 +211,18 @@ impl Field {
                 if valid.is_none() && !iban.is_empty() {
                     return false;
                 }
-                profile.iban = valid.unwrap_or_default();
-                profile.bic = bic.to_owned();
+                profile.set_main_account(valid.unwrap_or_default(), bic.to_owned());
+                return true;
+            }
+            Self::OtherBanks => {
+                // An ERP can also have accounts without an IBAN. They stay there.
+                let valid = split_all(value).filter_map(|(iban, bic)| {
+                    let iban = crate::payment::normalize("iban", iban)?;
+                    let bic = bic.to_owned();
+                    Some(BankAccount { iban, bic })
+                });
+                profile.other_accounts = valid.collect();
+                profile.settle_accounts();
                 return true;
             }
             Self::PostalAddress => &mut profile.postal_address,
@@ -275,6 +322,28 @@ mod tests {
         assert!(!Field::Bank.take("AT00", &mut vendor));
         assert!(Field::Bank.take(&with, &mut vendor));
         assert_eq!(Field::Bank.of(&vendor), with);
+    }
+
+    #[test]
+    fn other_accounts_are_compared_as_a_set() {
+        const A: &str = "AT611904300234573201";
+        const B: &str = "DE89370400440532013000";
+        let mut vendor = Vendor::new("org", "Acme");
+        assert!(Field::Bank.take(A, &mut vendor));
+        assert!(Field::OtherBanks.take(&format!("{B} COBADEFF, 12345, {A}"), &mut vendor));
+        assert_eq!(Field::OtherBanks.of(&vendor), format!("{B} COBADEFF"));
+        assert!(Field::OtherBanks.same(B, &format!("{B} COBADEFF")));
+        assert!(Field::OtherBanks.same(&format!("{A}, {B}"), &format!("{B}, {A} BKAUATWW")));
+        assert!(!Field::OtherBanks.same(A, &format!("{A}, {B}")));
+        // Another known account becomes the main one, and the previous one stays known.
+        assert!(Field::Bank.take(B, &mut vendor));
+        assert_eq!(Field::Bank.of(&vendor), format!("{B} COBADEFF"));
+        assert_eq!(Field::OtherBanks.of(&vendor), A);
+        // An unknown one replaces it.
+        assert!(Field::Bank.take("GB82WEST12345698765432", &mut vendor));
+        assert_eq!(Field::OtherBanks.of(&vendor), A);
+        assert!(Field::OtherBanks.take("", &mut vendor));
+        assert_eq!(vendor.profile.ibans().count(), 1);
     }
 
     #[test]

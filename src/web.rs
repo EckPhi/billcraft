@@ -5551,6 +5551,27 @@ mod tag_tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{vendor}");
         assert_eq!(vendor["iban"], "AT611904300234573201");
+        let path = format!("/api/vendors/{}", vendor["id"].as_str().unwrap());
+        let accounts = |ibans: &[&str]| {
+            let accounts = ibans.iter().map(|iban| json!({"iban": iban, "bic": ""}));
+            json!({"other_accounts": accounts.collect::<Vec<_>>()})
+        };
+        let (status, wrong) = call(&router, "PATCH", &path, &org, accounts(&["AT00"])).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+        let more = [
+            "DE89 3704 0044 0532 0130 00",
+            "de89370400440532013000",
+            "AT611904300234573201",
+        ];
+        let (status, _) = call(&router, "PATCH", &path, &org, accounts(&more)).await;
+        assert_eq!(status, StatusCode::OK);
+        let saved = store.read(|state| state.vendors[0].profile.other_accounts.clone());
+        assert_eq!(
+            saved.len(),
+            1,
+            "each account once, and the main one not again"
+        );
+        assert_eq!(saved[0].iban, "DE89370400440532013000");
         assert_eq!(vendor["sender_addresses"], json!(["bills@example.com"]));
         assert_eq!(vendor["acceptance"], "manual_review");
         let (status, _) = call(

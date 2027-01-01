@@ -82,8 +82,8 @@ test('an invoice with another IBAN says so until the vendor has it', async () =>
   app.ctx.api = async () => ({ ok: true, accepted: 0, waiting: 0, other_iban: 1 });
   app.openMenu();
   await app.click('Enable Auto Accept');
-  assert.match(app.notices.at(-1), /1 invoice stays in the Inbox, because its IBAN is not the saved one/);
-  app.S.vendors[0].iban = 'DE89370400440532013000';
+  assert.match(app.notices.at(-1), /1 invoice stays in the Inbox, because its IBAN is not saved for the vendor/);
+  app.S.vendors[0].other_accounts = [{ iban: 'DE89370400440532013000', bic: '' }];
   app.ctx.render();
   assert.doesNotMatch(app.rows()[0], /IBAN/);
 });
