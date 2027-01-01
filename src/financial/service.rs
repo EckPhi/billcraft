@@ -501,6 +501,7 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
             Some(other) if input.enabled && !copies => {
                 leave(&tx, &other.id)?;
                 super::live::pause(&tx, &other.id)?;
+                storage::forget_expiry(&tx, &other.id)?;
                 storage::switch(&tx, org, &record)?;
             }
             _ => storage::save(&tx, org, &record)?,

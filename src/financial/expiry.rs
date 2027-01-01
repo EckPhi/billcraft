@@ -33,7 +33,7 @@ pub(crate) fn ending(
     for record in storage::used(db, org)? {
         let expiry = storage::expiry(db, &record.id)?;
         if let Some(expires_at) = expiry.and_then(|expiry| expiry.expires_at) {
-            if expires_at - WARNING <= now {
+            if expires_at <= now + WARNING {
                 found.push(Ending {
                     name: service::plugin_name(state, &record.package),
                     connection: record.id,

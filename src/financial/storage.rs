@@ -298,6 +298,9 @@ pub struct Expiry {
     pub checked_at: DateTime<Utc>,
 }
 
+/// The end of the year 9999.
+const LAST_DAY: i64 = 253_402_300_799;
+
 pub fn expiry(db: &Connection, id: &str) -> rusqlite::Result<Option<Expiry>> {
     let at = |seconds| DateTime::from_timestamp(seconds, 0);
     db.query_row(
@@ -319,7 +322,10 @@ pub fn set_expiry(db: &Connection, id: &str, expiry: &Expiry) -> rusqlite::Resul
          VALUES (?1, ?2, ?3)",
         params![
             id,
-            expiry.expires_at.map(|at| at.timestamp()),
+            // A date that no calendar shows would stop the open issues.
+            expiry
+                .expires_at
+                .map(|at| at.timestamp().clamp(0, LAST_DAY)),
             expiry.checked_at.timestamp()
         ],
     )?;

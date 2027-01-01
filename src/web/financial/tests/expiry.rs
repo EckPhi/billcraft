@@ -131,3 +131,39 @@ async fn a_connection_that_a_person_turned_off_needs_no_warning() {
     check_due(&fixture.store, &mut HashMap::new(), Utc::now()).await;
     assert_eq!(fixture.key_issues(Utc::now()).len(), 1);
 }
+
+#[tokio::test]
+async fn a_switch_to_another_erp_ends_the_warning() {
+    let erp = Erp::answering(200).await;
+    let fixture = connected(Some(Utc::now() + Duration::days(5)), &erp).await;
+    fixture.test().await;
+    assert_eq!(fixture.key_issues(Utc::now()).len(), 1);
+    fixture.add_other_erp(&erp.origin).await;
+    let first = fixture.overview().await["connection"]["id"].clone();
+    assert_eq!(fixture.turn_on("other-erp", first).await.0, StatusCode::OK);
+    // Without the other one, the first is the main ERP again, but still off.
+    let other = fixture.revision().await;
+    let (_, left) = fixture.call("DELETE", PATH, other).await;
+    assert_eq!(left["connection"]["package"], "mock-erp");
+    assert_eq!(left["connection"]["status"], "disabled");
+    assert!(fixture.key_issues(Utc::now()).is_empty());
+}
+
+#[tokio::test]
+async fn an_impossible_date_does_not_stop_the_open_issues() {
+    let erp = Erp::answering(200).await;
+    for at in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
+        let fixture = connected(None, &erp).await;
+        let id = fixture.overview().await["connection"]["id"].clone();
+        let expiry = crate::financial::storage::Expiry {
+            expires_at: Some(at),
+            checked_at: Utc::now(),
+        };
+        {
+            let db = fixture.store.db.lock().unwrap();
+            crate::financial::storage::set_expiry(&db, id.as_str().unwrap(), &expiry).unwrap();
+        }
+        let warned = fixture.key_issues(Utc::now()).len();
+        assert_eq!(warned, usize::from(at < Utc::now()));
+    }
+}
