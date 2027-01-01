@@ -49,9 +49,13 @@ const SCOPES: &[(&str, Role)] = &[
     ("organizations:change", Role::Admin),
     ("integrations:read", Role::Admin),
     ("integrations:change", Role::Admin),
+    (DEVELOP_PLUGINS, Role::Admin),
     ("server:read", Role::Admin),
     ("backups:create", Role::Admin),
 ];
+
+/// The tools at `/mcp`. They work in all organizations, because these share the plugins.
+const DEVELOP_PLUGINS: &str = "plugins:develop";
 
 /// Scopes that only work while the server lets programs manage settings.
 pub fn manages_settings(scope: &str) -> bool {
@@ -154,6 +158,10 @@ impl Store {
         })?;
         let scopes = serde_json::to_string(&input.scopes)?;
         let all = input.org_id.is_none();
+        ensure!(
+            all || !input.scopes.iter().any(|scope| scope == DEVELOP_PLUGINS),
+            "All organizations share the plugins. Choose all organizations for a key for plugin development"
+        );
         let org = input.org_id.as_deref().unwrap_or_default();
         // Hold the state, so that the organization does not disappear. State comes before database.
         self.read(|state| {
@@ -260,6 +268,35 @@ impl Store {
             };
             Ok(found.filter(exists))
         })
+    }
+
+    /// Why this key may not use the tools for plugin development, or `None` if it may.
+    pub fn refuses_plugin_development(&self, token: &str) -> Result<Option<&'static str>> {
+        let key = self.authenticate_api(token)?;
+        let Some(key) = key.filter(|key| key.has(DEVELOP_PLUGINS) && key.all_organizations) else {
+            return Ok(Some(
+                "This needs a key with the permission Plugin development (MCP)",
+            ));
+        };
+        let owner = key.owner.as_deref().map(|id| self.person(id)).transpose()?;
+        let Some(owner) = owner.flatten() else {
+            return Ok(Some("The person who owns this key no longer has access"));
+        };
+        if !permits(&owner, DEVELOP_PLUGINS) {
+            return Ok(Some("Only the key of an administrator can develop plugins"));
+        }
+        if !self.is_secured_administrator(&owner.id)? {
+            return Ok(Some(
+                "The person who owns this key has to set up a passkey or codes first",
+            ));
+        }
+        if !self.read(|state| state.settings.programs_manage_settings) {
+            return Ok(Some(
+                "Programs may not manage settings on this server. An administrator can allow it under Settings, Server",
+            ));
+        }
+        self.key_used(&key.id)?;
+        Ok(None)
     }
 
     /// Notes that a key was used, at most once a minute.

@@ -324,6 +324,7 @@ fn router_with_rescue(
         .route("/api/state", get(state))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/settings/mail-test", post(test_mail_server))
+        .route("/api/settings/mcp-token", delete(forget_mcp_token))
         .route("/api/backup", get(download_backup))
         .route("/api/backup/restore", post(restore_backup))
         .route(
@@ -1424,6 +1425,12 @@ async fn put_settings(State(web): S, Json(mut input): Json<Map<String, Value>>) 
         ));
     }
     mcp.apply(saved, prepared);
+    ok()
+}
+
+async fn forget_mcp_token(State(web): S) -> ApiResult {
+    let mut mcp = web.app.mcp.lock().await;
+    mcp.forget_token(&web.app).map_err(storage_failure)?;
     ok()
 }
 

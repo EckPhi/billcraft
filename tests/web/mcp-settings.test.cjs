@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const forms = require('./forms.cjs');
 
-function harness(settings = {}, href = 'http://localhost:8080/') {
+function harness(settings = {}, href = 'http://localhost:8080/', state = {}) {
   const nodes = [], calls = [], errors = [];
   const h = (tag, attrs = {}, ...children) => {
     const node = { tag, ...attrs, children, value: attrs.value ?? '', append(...added) { children.push(...added); } };
@@ -13,7 +13,7 @@ function harness(settings = {}, href = 'http://localhost:8080/') {
   };
   const context = vm.createContext({ ...require('./language.cjs'),
     URL, location: { href }, currentOrg: 'org',
-    S: { settings: { schedule: { enabled: false, every_hours: 24, mode: 'smart' }, smtp: {}, ...settings }, state: {} },
+    S: { settings: { schedule: { enabled: false, every_hours: 24, mode: 'smart' }, smtp: {}, ...settings }, state },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value) => ({ value }),
     rowItem: (...args) => args, icon: () => null, pdfTextSummary: () => '', apiCredentialsSettings: () => null,
     api: async (method, path, body) => calls.push({ method, path, body: JSON.parse(JSON.stringify(body)) }),
@@ -55,6 +55,17 @@ test('MCP client URL follows the public web origin and reverse proxy prefix', ()
   const config = JSON.parse(app.nodes.find(n => n.tag === 'textarea').value);
   assert.equal(config.mcpServers['billcraft-plugins'].url, 'https://bills.example/apps/billcraft/mcp');
   assert.equal(config.mcpServers['billcraft-plugins'].headers.Authorization, 'Bearer private');
+});
+
+test('people use their own key for MCP and can remove the shared token', () => {
+  const mcp = { running: true, url: '/mcp', token: 'private' };
+  const find = (app) => [JSON.parse(app.nodes.find(n => n.tag === 'textarea').value), app.nodes.some(n => n.value === 'private'), app.nodes.some(n => n.tag === 'button' && n.children.includes('Remove'))];
+  const person = { person: { id: 'me' } };
+  const [config, ...shared] = find(harness({ mcp_enabled: true, mcp }, undefined, person));
+  assert.equal(config.mcpServers['billcraft-plugins'].headers.Authorization, 'Bearer YOUR_KEY');
+  assert.deepEqual(shared, [true, true]);
+  assert.deepEqual(find(harness({ mcp_enabled: true, mcp: { ...mcp, token: null } }, undefined, person)).slice(1), [false, false]);
+  assert.deepEqual(find(harness({ mcp_enabled: true, mcp })).slice(1), [true, false], 'without people there are no keys');
 });
 
 test('a new mail password is sent together with the server that the page shows', async () => {

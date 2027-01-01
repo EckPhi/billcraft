@@ -291,6 +291,7 @@ organization, or in all that you see, including new ones. You can change its per
 | Organizations: Read | `organizations:read` | Read the settings of organizations, such as the time zone |
 | Organizations: Change | `organizations:change` | Change these settings, and add organizations if the key works in all of them |
 | Backups: Create | `backups:create` | Start a [backup](#creating-a-backup) on the server and see whether it worked. It cannot be read or restored |
+| Plugin development (MCP) | `plugins:develop` | Use the [MCP tools for plugins](plugin-mcp.md), which also control the browser that collects. Only for a key that works in all organizations. It reaches signed-in pages and plugins that use saved passwords |
 | Server settings: Read | `server:read` | Read the [server settings](#viewing-the-server-settings) without passwords |
 
 - **Never more than its owner.** Every request checks the role, the rights and the organizations of the person again.

@@ -537,3 +537,65 @@ async fn a_key_manages_integrations_without_their_passwords() {
     }
     assert_eq!(send(&key, "DELETE", &path, Value::Null).await.0, OK);
 }
+
+#[tokio::test]
+async fn a_key_develops_plugins_only_with_its_permission() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
+    allow_settings(&server, true);
+    let token = server.app.store.dir.join("mcp-token");
+    // The shared token of an earlier version.
+    let shared = "a".repeat(64);
+    std::fs::write(&token, &shared).unwrap();
+    server.app.store.update(|s| s.settings.mcp_enabled = true);
+    crate::mcp::initialize(server.app.clone()).await.unwrap();
+    let scopes = ["plugins:develop"];
+    let input = json!({"label": "Robot", "org_id": "first", "scopes": scopes});
+    let refused = server.send(&admin, "POST", "/api/account/keys", None, input);
+    assert_eq!(refused.await.status, StatusCode::BAD_REQUEST);
+    let (_, key) = create(&server, &admin, Value::Null, &scopes).await;
+    let (_, other) = create(
+        &server,
+        &admin,
+        Value::Null,
+        &["read", "integrations:change"],
+    )
+    .await;
+    let ping = async |key: &str| {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+        call(&server, key, "POST", "/mcp", "", body).await.0
+    };
+    const REFUSED: StatusCode = StatusCode::UNAUTHORIZED;
+    assert_eq!(ping(&key).await, OK);
+    assert_eq!(ping(&other).await, REFUSED);
+    assert_eq!(ping(&shared).await, OK);
+    let keys = server.get(&admin, "/api/account/keys").await.body;
+    assert!(keys[0]["last_used_at"].is_string());
+
+    // A server with people gets no new shared token.
+    let path = "/api/settings/mcp-token";
+    let by_key = call(&server, &key, "DELETE", path, "first", Value::Null).await;
+    assert_eq!(by_key.0, FORBIDDEN);
+    let removed = server.send(&admin, "DELETE", path, None, Value::Null);
+    assert_eq!(removed.await.status, OK);
+    assert_eq!(ping(&shared).await, REFUSED);
+    assert_eq!(ping(&key).await, OK);
+    assert!(!token.exists());
+    let shown = server.get(&admin, "/api/settings").await.body;
+    assert_eq!(
+        shown["mcp"],
+        json!({"running": true, "url": "/mcp", "token": null})
+    );
+
+    allow_settings(&server, false);
+    assert_eq!(ping(&key).await, REFUSED);
+    allow_settings(&server, true);
+    server.add("Other", "admin", &[]);
+    server.sign_in_secured("Other").await;
+    let input = json!({"name": "Admin", "role": "editor", "organizations": ["first"]});
+    let input = serde_json::from_value(input).unwrap();
+    let store = &server.app.store;
+    store.save_person(Some(&id), &input, true).unwrap();
+    assert_eq!(ping(&key).await, REFUSED);
+}
