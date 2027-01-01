@@ -745,7 +745,7 @@ test('a slow catalog does not hold back saved answers, and no answer from before
   const app = harness();
   await app.settle();
   const answers = [];
-  app.context.api = () => new Promise((resolve) => answers.push((name) => resolve({ updates: [], steps: [{ name }], blocked: [] })));
+  app.context.api = () => new Promise((resolve) => answers.push((name) => resolve({ updates: [], steps: [{ id: 'erp', kind: 'erp', version: '2', organization: { id: 'org', name: 'My Company' }, name }], blocked: [] })));
   const shown = () => vm.runInContext('pendingPlugins.steps[0]?.name', app.context);
   const load = app.context.loadPendingPlugins;
   load(); load();
