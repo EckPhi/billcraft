@@ -8,7 +8,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Size;
 use ratatui_image::protocol::Protocol;
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -54,7 +54,8 @@ pub enum Message {
     Status(String, &'static str, Answered<Value>),
     Answered(&'static str, Answered<()>),
     Compared(String, Answered<Value>),
-    Transfer(String, Option<Value>),
+    /// Nothing, if the credential may not see it.
+    Transfer(String, Answered<Option<Value>>),
     Opened(Answered<()>),
 }
 
@@ -92,7 +93,8 @@ pub enum Dialog {
         /// BillCraft read values that nobody saved yet.
         unsaved: bool,
     },
-    Transfer,
+    /// How far this accepted document is.
+    Transfer(String),
     Type(String),
     Same {
         id: String,
@@ -170,7 +172,8 @@ pub struct App {
     pub scroll: u16,
     pub vendors: Option<Vec<String>>,
     pub dialog: Option<Dialog>,
-    pub transfer: Option<Transfer>,
+    /// The documents that were accepted lately.
+    pub transfers: Vec<Transfer>,
     pub notice: Option<(String, Tone, Instant)>,
     /// The last ignored document, which `u` brings back.
     ignored: Option<String>,
@@ -179,6 +182,12 @@ pub struct App {
     pub loading: bool,
     pub frame: usize,
     pub quit: bool,
+    /// Another load is needed, because something changed while one was running.
+    again: bool,
+    /// The document that `page` and `scroll` belong to.
+    page_of: Option<String>,
+    /// Documents whose text BillCraft did not read yet.
+    unread: HashSet<String>,
     due: Option<Instant>,
     refreshed: Instant,
 }
@@ -210,13 +219,16 @@ impl App {
             scroll: 0,
             vendors: None,
             dialog: None,
-            transfer: None,
+            transfers: Vec::new(),
             notice: None,
             ignored: None,
             busy: 0,
             loading: true,
             frame: 0,
             quit: false,
+            again: false,
+            page_of: None,
+            unread: HashSet::new(),
             due: None,
             refreshed: Instant::now(),
         }
@@ -326,6 +338,10 @@ impl App {
             .collect()
     }
 
+    pub fn transfer(&self, id: &str) -> Option<&Transfer> {
+        self.transfers.iter().find(|transfer| transfer.id == id)
+    }
+
     fn name(&self, id: &str) -> String {
         let vendor = self.doc(id).map(|doc| text_of(&doc["vendor"]));
         match vendor {
@@ -341,7 +357,8 @@ impl App {
             !self.shown.contains_key(&id)
                 || match self.text_view() {
                     true => !self.texts.contains_key(&id),
-                    false => self.picture_for(&id).is_none(),
+                    // A narrow terminal has no place for it.
+                    false => self.room.is_some() && self.picture_for(&id).is_none(),
                 }
         });
         let compares = matches!(self.dialog, Some(Dialog::Same { found: None, .. }));
@@ -349,10 +366,7 @@ impl App {
             || self.busy > 0
             || waits
             || compares
-            || self
-                .transfer
-                .as_ref()
-                .is_some_and(|transfer| !transfer.done)
+            || self.transfers.iter().any(|transfer| !transfer.done)
     }
 
     /// The finished picture of the open page, also in an earlier size until the next one is ready.
@@ -365,6 +379,7 @@ impl App {
 
     pub fn tick(&mut self, now: Instant) -> Vec<Job> {
         let mut jobs = Vec::new();
+        self.follow();
         if self.due.is_some_and(|due| now >= due) {
             self.due = None;
             jobs.extend(self.details());
@@ -396,6 +411,8 @@ impl App {
         self.refreshed = Instant::now();
         let free = !self.loading;
         self.loading = true;
+        // The answer that is on its way may not know the change yet.
+        self.again = !free;
         free.then_some(Job::Load)
     }
 
@@ -406,6 +423,17 @@ impl App {
             tone,
             Instant::now() + Duration::from_secs(seconds),
         ));
+    }
+
+    /// Another document starts with its first page.
+    fn follow(&mut self) {
+        let id = self.document();
+        if id != self.page_of {
+            self.page_of = id;
+            self.page = 1;
+            self.scroll = 0;
+            self.due = Some(Instant::now() + REST);
+        }
     }
 
     /// What is missing of the selected document.
@@ -452,10 +480,6 @@ impl App {
 
     fn select(&mut self, at: usize) {
         let id = self.rows().get(at).map(|row| text_of(&row["id"]));
-        if id != self.row().map(|row| text_of(&row["id"])) {
-            self.page = 1;
-            self.scroll = 0;
-        }
         self.selected[self.tab as usize] = id;
         self.due = Some(Instant::now() + REST);
     }
@@ -476,8 +500,6 @@ impl App {
         self.shown.remove(id);
         if here {
             self.selected[self.tab as usize] = None;
-            self.page = 1;
-            self.scroll = 0;
             self.step_to(at);
         }
     }
@@ -499,6 +521,12 @@ impl App {
     // ---------- answers ----------
 
     pub fn message(&mut self, message: Message) -> Vec<Job> {
+        let jobs = self.react(message);
+        self.follow();
+        jobs
+    }
+
+    fn react(&mut self, message: Message) -> Vec<Job> {
         match message {
             Message::Key(key) => {
                 return if key.kind == KeyEventKind::Release {
@@ -509,11 +537,23 @@ impl App {
             }
             Message::Resized => {}
             Message::Closed => self.quit = true,
+            Message::Loaded(_) if self.again => {
+                self.again = false;
+                return vec![Job::Load];
+            }
             Message::Loaded(Ok((docs, issues))) => {
                 let at = self.position();
                 self.loading = false;
                 self.loaded = true;
-                self.offline = None;
+                if self.offline.take().is_some() {
+                    self.no_page.clear();
+                }
+                // What failed gets another try.
+                self.shown.retain(|_, shown| shown["error"].is_null());
+                let read = |text: &Answered<Value>| {
+                    text.as_ref().is_ok_and(|value| value["text"].is_string())
+                };
+                self.texts.retain(|_, text| read(text));
                 // A document that changed elsewhere is loaded again.
                 for doc in &docs {
                     let id = text_of(&doc["id"]);
@@ -531,7 +571,6 @@ impl App {
                     self.selected[self.tab as usize] = before;
                     self.due = Some(Instant::now());
                 } else {
-                    self.page = 1;
                     self.step_to(at.unwrap_or(0));
                 }
             }
@@ -547,6 +586,14 @@ impl App {
                 self.shown.insert(id, shown);
             }
             Message::Text(id, text) => {
+                let read = text.as_ref().is_ok_and(|value| value["text"].is_string());
+                if !read {
+                    self.unread.insert(id.clone());
+                } else if self.unread.remove(&id) {
+                    // Only a document that was read has pages to show.
+                    self.no_page.remove(&id);
+                    self.due = Some(Instant::now());
+                }
                 self.texts.insert(id, text);
             }
             Message::Page(id, number, Ok((image, of))) => {
@@ -569,8 +616,9 @@ impl App {
                 if number == 1 {
                     self.no_page.insert(id, error);
                     self.due = Some(Instant::now());
-                } else {
+                } else if self.document() == Some(id) && self.page == number {
                     self.page = number - 1;
+                    self.due = Some(Instant::now());
                     self.say(error, Tone::Bad);
                 }
             }
@@ -714,59 +762,64 @@ impl App {
 
     fn accepted(&mut self, id: String, result: Answered<Value>) -> Vec<Job> {
         self.busy = self.busy.saturating_sub(1);
-        let refused = |app: &mut Self, text: String| {
-            app.transfer = None;
-            if matches!(app.dialog, Some(Dialog::Transfer)) {
-                app.dialog = None;
-            }
-            app.say(text, Tone::Bad);
-        };
-        match result {
-            Err(error) => refused(self, error),
+        let name = self.name(&id);
+        let refused = match &result {
+            Err(error) => Some(error.clone()),
             Ok(answer) if answer["changed"] == 0 => {
                 let twice = answer["same_invoice"].as_array();
-                let text = if twice.is_some_and(|list| !list.is_empty()) {
-                    "It stays in the Inbox, because another document may be the same invoice. Press ? to answer"
+                Some(if twice.is_some_and(|list| !list.is_empty()) {
+                    "It stays in the Inbox, because another document may be the same invoice. Press ? to answer".into()
                 } else {
-                    "It was not accepted"
-                };
-                refused(self, text.into());
-                return self.reload().into_iter().collect();
+                    "It was not accepted".into()
+                })
             }
-            Ok(_) => {
-                self.leave(&id, "accepted");
-                if let Some(transfer) = self.transfer.as_mut().filter(|now| now.id == id) {
-                    transfer.accepted = true;
-                }
-                let mut jobs = vec![Job::Transfer(id, Duration::from_secs(LOOKS[0]))];
-                jobs.extend(self.reload());
-                return jobs;
+            Ok(_) => None,
+        };
+        if let Some(text) = refused {
+            self.transfers.retain(|transfer| transfer.id != id);
+            if matches!(&self.dialog, Some(Dialog::Transfer(open)) if *open == id) {
+                self.dialog = None;
             }
+            self.say(format!("{name}: {text}"), Tone::Bad);
+            // It can be accepted even so, if only the answer got lost.
+            return self.reload().into_iter().collect();
         }
-        Vec::new()
+        self.leave(&id, "accepted");
+        if let Some(transfer) = self.transfers.iter_mut().find(|now| now.id == id) {
+            transfer.accepted = true;
+        }
+        let mut jobs = vec![Job::Transfer(id, Duration::from_secs(LOOKS[0]))];
+        jobs.extend(self.reload());
+        jobs
     }
 
-    /// The state in the ERPs, or nothing if it cannot be read.
-    fn moved(&mut self, id: &str, state: Option<Value>) -> Vec<Job> {
-        let Some(transfer) = self.transfer.as_mut().filter(|now| now.id == id) else {
+    fn moved(&mut self, id: &str, state: Answered<Option<Value>>) -> Vec<Job> {
+        let Some(transfer) = self.transfers.iter_mut().find(|now| now.id == id) else {
             return Vec::new();
         };
         transfer.asked += 1;
-        let erps = state.as_ref().and_then(|state| state["erps"].as_array());
-        let patient = transfer.asked < PATIENCE;
-        transfer.erps = erps
-            .into_iter()
-            .flatten()
-            .map(|erp| (text_of(&erp["erp"]), step(erp, patient)))
-            .collect();
-        let running = transfer.erps.iter().any(|(_, step)| *step == Step::Running);
+        let running = match state {
+            // The connection can come back.
+            Err(_) => true,
+            Ok(state) => {
+                let erps = state.as_ref().and_then(|state| state["erps"].as_array());
+                let patient = transfer.asked < PATIENCE;
+                transfer.erps = erps
+                    .into_iter()
+                    .flatten()
+                    .map(|erp| (text_of(&erp["erp"]), step(erp, patient)))
+                    .collect();
+                let mut steps = transfer.erps.iter();
+                steps.any(|(_, step)| *step == Step::Running)
+            }
+        };
         if running && transfer.asked < LOOKS.len() {
             let wait = Duration::from_secs(LOOKS[transfer.asked]);
             return vec![Job::Transfer(id.into(), wait)];
         }
         transfer.done = true;
         // With the dialog closed, only the result counts.
-        if !matches!(self.dialog, Some(Dialog::Transfer)) {
+        if !matches!(&self.dialog, Some(Dialog::Transfer(open)) if open == id) {
             let failed = transfer.erps.iter().find_map(|(erp, step)| match step {
                 Step::Failed(error) => Some(format!("{}, {erp}: {error}", transfer.name)),
                 _ => None,
@@ -794,6 +847,8 @@ impl App {
     fn key(&mut self, key: KeyEvent) -> Vec<Job> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if control && key.code == KeyCode::Char('c') {
+            // The second time, it does not wait for anything.
+            self.busy = if self.quit { 0 } else { self.busy };
             self.quit = true;
             return Vec::new();
         }
@@ -835,8 +890,6 @@ impl App {
                     Tab::Inbox => Tab::Questions,
                     Tab::Questions => Tab::Inbox,
                 };
-                self.page = 1;
-                self.scroll = 0;
                 self.step_to(self.position().unwrap_or(0));
             }
             KeyCode::Char('/') => self.filtering = true,
@@ -871,7 +924,7 @@ impl App {
             }
             KeyCode::Enter if self.tab == Tab::Questions => return self.ask(),
             KeyCode::Char('?') => return self.ask(),
-            KeyCode::Char('e') | KeyCode::Enter => return self.edit(),
+            KeyCode::Char('e') | KeyCode::Enter => return self.edit(self.document()),
             KeyCode::Char('a') if self.tab == Tab::Inbox => self.confirm(),
             KeyCode::Char('i') if self.tab == Tab::Inbox => {
                 if let Some(id) = self.document() {
@@ -884,9 +937,9 @@ impl App {
         Vec::new()
     }
 
-    /// The details of the selected document, or nothing with a notice.
-    fn ready(&mut self) -> Option<(String, Value)> {
-        let id = self.document()?;
+    /// The document with its details, or nothing with a notice.
+    fn ready(&mut self, id: Option<String>) -> Option<(String, Value)> {
+        let id = id?;
         match self.shown.get(&id) {
             Some(shown) if shown["error"].is_null() => return Some((id, shown.clone())),
             Some(shown) => self.say(text_of(&shown["error"]), Tone::Bad),
@@ -895,8 +948,8 @@ impl App {
         None
     }
 
-    fn edit(&mut self) -> Vec<Job> {
-        let Some((id, shown)) = self.ready() else {
+    fn edit(&mut self, id: Option<String>) -> Vec<Job> {
+        let Some((id, shown)) = self.ready(id) else {
             return Vec::new();
         };
         self.dialog = Some(Dialog::Edit(Form::new(&id, &shown)));
@@ -907,7 +960,7 @@ impl App {
     }
 
     fn confirm(&mut self) {
-        let Some((id, shown)) = self.ready() else {
+        let Some((id, shown)) = self.ready(self.document()) else {
             return;
         };
         let doc = &shown["invoice"];
@@ -985,7 +1038,7 @@ impl App {
         let cancel = key.code == KeyCode::Esc;
         match dialog {
             // Any key goes on with the work, while the transfer runs.
-            Dialog::Help | Dialog::Transfer => {}
+            Dialog::Help | Dialog::Transfer(_) => {}
             Dialog::Edit(mut form) => {
                 if form.saving {
                     self.dialog = Some(Dialog::Edit(form));
@@ -1013,7 +1066,7 @@ impl App {
                 }
                 // Enter alone must not accept an incomplete invoice.
                 KeyCode::Char('y') => return self.accept(id, true),
-                KeyCode::Char('e') => return self.edit(),
+                KeyCode::Char('e') => return self.edit(Some(id)),
                 KeyCode::Char('n') | KeyCode::Esc => {}
                 _ => {
                     self.dialog = Some(Dialog::Accept {
@@ -1090,7 +1143,9 @@ impl App {
                         return self.answer(id, answer, "Marked as known");
                     }
                     KeyCode::Char('2') => reason = Some(Input::default()),
-                    KeyCode::Char('e') if issue["document"].is_string() => return self.edit(),
+                    KeyCode::Char('e') if issue["document"].is_string() => {
+                        return self.edit(Some(text_of(&issue["document"])));
+                    }
                     _ => {}
                 }
                 if !cancel {
@@ -1103,7 +1158,8 @@ impl App {
 
     fn accept(&mut self, id: String, incomplete: bool) -> Vec<Job> {
         self.busy += 1;
-        self.transfer = Some(Transfer {
+        self.transfers.retain(|now| !now.done && now.id != id);
+        self.transfers.push(Transfer {
             name: self.name(&id),
             id: id.clone(),
             accepted: false,
@@ -1111,7 +1167,7 @@ impl App {
             asked: 0,
             done: false,
         });
-        self.dialog = Some(Dialog::Transfer);
+        self.dialog = Some(Dialog::Transfer(id.clone()));
         vec![Job::Accept(id, incomplete)]
     }
 
@@ -1271,7 +1327,7 @@ pub mod tests {
         assert_eq!(selected(&app), "two");
         press(&mut app, KeyCode::Char(' '));
         assert!(app.dialog.is_none());
-        let state = |name: &str| Some(json!({"erps": [{"erp": "Odoo", "state": name}]}));
+        let state = |name: &str| Ok(Some(json!({"erps": [{"erp": "Odoo", "state": name}]})));
         let jobs = app.message(Message::Transfer("one".into(), state("sending")));
         assert!(matches!(&jobs[..], [Job::Transfer(..)]));
         assert!(app.moving());
@@ -1292,15 +1348,15 @@ pub mod tests {
         start(&mut app);
         let waiting = json!({"erps": [{"erp": "Odoo", "state": "not_sent"}]});
         for more in [1, 1, 0] {
-            let jobs = app.message(Message::Transfer("one".into(), Some(waiting.clone())));
+            let jobs = app.message(Message::Transfer("one".into(), Ok(Some(waiting.clone()))));
             assert_eq!(jobs.len(), more);
         }
-        assert_eq!(app.transfer.as_ref().unwrap().erps[0].1, Step::Skipped);
+        assert_eq!(app.transfers[0].erps[0].1, Step::Skipped);
         start(&mut app);
         let stopped = json!({"erps": [{"erp": "Odoo", "state": "stopped", "transfer": {"error": "No account"}}]});
-        app.message(Message::Transfer("one".into(), Some(stopped)));
+        app.message(Message::Transfer("one".into(), Ok(Some(stopped))));
         let step = Step::Failed("No account".into());
-        assert_eq!(app.transfer.as_ref().unwrap().erps[0].1, step);
+        assert_eq!(app.transfers[0].erps[0].1, step);
     }
 
     #[test]
@@ -1323,7 +1379,7 @@ pub mod tests {
             press(&mut app, KeyCode::Char('a'));
             press(&mut app, KeyCode::Char('y'));
             app.message(Message::Accepted("one".into(), answer));
-            assert!(app.dialog.is_none() && app.transfer.is_none());
+            assert!(app.dialog.is_none() && app.transfers.is_empty());
             assert_eq!(app.notice.as_ref().unwrap().1, Tone::Bad);
             assert_eq!((selected(&app), app.busy), ("one".into(), 0));
         }
@@ -1479,6 +1535,67 @@ pub mod tests {
         press(&mut app, KeyCode::Right);
         press(&mut app, KeyCode::Right);
         assert_eq!(app.page, 2);
+    }
+
+    #[test]
+    fn a_change_during_a_load_is_not_undone_by_its_answer() {
+        let mut app = app();
+        let old = app.docs.clone();
+        press(&mut app, KeyCode::Char('r'));
+        press(&mut app, KeyCode::Char('i'));
+        let jobs = app.message(Message::Status(
+            "one".into(),
+            "ignored",
+            Ok(json!({"changed": 1})),
+        ));
+        assert!(jobs.is_empty());
+        let jobs = app.message(Message::Loaded(Ok((old, Vec::new()))));
+        assert!(matches!(&jobs[..], [Job::Load]));
+        assert_eq!((app.rows().len(), app.loading), (2, true));
+    }
+
+    #[test]
+    fn another_document_starts_with_its_first_page() {
+        let mut app = app();
+        app.page = 3;
+        press(&mut app, KeyCode::Char('/'));
+        letters(&mut app, "pap");
+        assert_eq!((selected(&app), app.page), ("three".into(), 1));
+        // The answer for a page of another document changes nothing.
+        app.message(Message::Page("one".into(), 5, Err("Unknown page".into())));
+        assert_eq!(app.page, 1);
+        assert!(app.notice.is_none());
+    }
+
+    #[test]
+    fn two_accepted_invoices_do_not_hide_each_other() {
+        let mut app = app();
+        app.accept("one".into(), false);
+        app.accept("two".into(), false);
+        app.message(Message::Accepted("one".into(), Err("Other IBAN".into())));
+        assert_eq!(app.notice.as_ref().unwrap().0, "Acme: Other IBAN");
+        assert!(matches!(&app.dialog, Some(Dialog::Transfer(id)) if id == "two"));
+        app.message(Message::Accepted("two".into(), Ok(json!({"changed": 1}))));
+        // A lost connection is not the end of the transfer.
+        let jobs = app.message(Message::Transfer("two".into(), Err("No answer".into())));
+        assert!(matches!(&jobs[..], [Job::Transfer(..)]));
+        press(&mut app, KeyCode::Esc);
+        let state = json!({"erps": [{"erp": "Odoo", "state": "stopped"}]});
+        app.message(Message::Transfer("two".into(), Ok(Some(state))));
+        assert_eq!(app.notice.as_ref().unwrap().0, "Water Works, Odoo: stopped");
+    }
+
+    #[test]
+    fn a_text_that_is_read_later_brings_the_picture_back() {
+        let mut app = app();
+        let unread = json!({"status": "pending", "text": null});
+        app.message(Message::Page("one".into(), 1, Err("Unknown".into())));
+        app.message(Message::Text("one".into(), Ok(unread)));
+        app.message(Message::Loaded(Ok((app.docs.clone(), Vec::new()))));
+        let jobs = app.tick(Instant::now() + REST);
+        assert!(matches!(&jobs[..], [Job::Text(id)] if id == "one"));
+        app.message(Message::Text("one".into(), Ok(json!({"text": "Invoice"}))));
+        assert!(!app.text_view());
     }
 
     #[test]

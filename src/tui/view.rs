@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use serde_json::Value;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 pub struct Look {
     pub theme: Theme,
@@ -81,17 +81,19 @@ pub fn draw(frame: &mut Frame, app: &App, look: &Look) -> Option<Size> {
 
 /// Shortens a text to this width.
 pub fn cut(text: &str, width: usize) -> String {
+    // The terminal never gets control characters, so they must not count.
+    let text: String = text.chars().filter(|letter| !letter.is_control()).collect();
     if text.width() <= width {
-        return text.to_owned();
+        return text;
     }
     let mut short = String::new();
-    let mut used = 1;
     for letter in text.chars() {
-        used += letter.width().unwrap_or(0);
-        if used > width {
+        short.push(letter);
+        // Some letters change the width of the one before, so only the whole text counts.
+        if short.width() + 1 > width {
+            short.pop();
             break;
         }
-        short.push(letter);
     }
     if width > 0 {
         short.push('…');
@@ -270,7 +272,7 @@ impl Painter<'_, '_> {
             (Some(Dialog::Accept { .. }), _) => {
                 &[("y", "accept"), ("e", "edit"), ("esc", "cancel")]
             }
-            (Some(Dialog::Help | Dialog::Transfer), _) => &[("any key", "go on")],
+            (Some(Dialog::Help | Dialog::Transfer(_)), _) => &[("any key", "go on")],
             (Some(_), _) => &[("esc", "later")],
             (None, Tab::Inbox) => &[
                 ("↑↓", "select"),
@@ -875,7 +877,7 @@ impl Painter<'_, '_> {
                 lines.push(self.choice("esc", "cancel"));
                 ("Accept", t.green, lines)
             }
-            Dialog::Transfer => match &app.transfer {
+            Dialog::Transfer(id) => match app.transfer(id) {
                 Some(transfer) => ("Accept", t.green, self.transfer(transfer)),
                 None => return,
             },
@@ -1070,7 +1072,7 @@ impl Painter<'_, '_> {
             let color = if a == b { t.text } else { t.amber };
             let cell = |text: &str| {
                 let text = cut(text, 20);
-                let space = " ".repeat(21 - text.width());
+                let space = " ".repeat(21_usize.saturating_sub(text.width()));
                 Span::styled(format!("{text}{space}"), Style::new().fg(color))
             };
             let label = Span::styled(format!("{name:<11}"), t.dim());
@@ -1167,13 +1169,15 @@ impl Painter<'_, '_> {
             }
             // A long text moves along with the cursor.
             let letters: Vec<_> = value.chars().collect();
-            let before: String = letters[..field.input.cursor].iter().collect();
             let mut start = 0;
-            let mut left = before.width();
-            while here && left > room {
-                left -= letters[start].width().unwrap_or(0);
+            let width = |start: usize| -> usize {
+                let before: String = letters[start..field.input.cursor].iter().collect();
+                before.width()
+            };
+            while here && start < field.input.cursor && width(start) > room {
                 start += 1;
             }
+            let left = width(start);
             let text: String = letters[start..].iter().collect();
             let text = if here { text } else { cut(&text, room) };
             if !text.is_empty() {
@@ -1335,7 +1339,11 @@ mod tests {
     #[test]
     fn every_dialog_fits_into_every_size() {
         let mut app = app();
-        let compared = json!({"document": {"id": "three", "vendor": "Paper & Co with a long name", "total": 1.5},
+        // Names of files can contain anything.
+        let odd = "❤️❤️ Rechnung\t2026\t12\tMuster GmbH long.pdf".repeat(3);
+        let note = json!({"vendor": odd, "type": "invoice", "note": "❤️\n".repeat(80)});
+        shown(&mut app, "one", json!({ "invoice": note }));
+        let compared = json!({"document": {"id": "three", "vendor": "Paper & Co with a long name", "file": odd, "total": 1.5},
             "others": [{"id": "one"}]});
         shown(&mut app, "two", json!({"missing": ["total"]}));
         let sizes = [(1, 1), (10, 5), (40, 12), (80, 24), (200, 60)];
@@ -1345,7 +1353,7 @@ mod tests {
             }
         };
         check(&app);
-        for keys in ["h", "e", "a", "ay", "jj?", "p", "/acme"] {
+        for keys in ["h", "e", "ekk", "a", "ay", "jj?", "p", "/acme"] {
             for letter in keys.chars() {
                 press(&mut app, KeyCode::Char(letter));
                 check(&app);

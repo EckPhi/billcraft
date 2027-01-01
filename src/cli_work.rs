@@ -296,7 +296,7 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Work>> {
 }
 
 /// IDs become part of an address.
-fn plain(byte: u8) -> bool {
+pub fn plain(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }
 

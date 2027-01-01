@@ -196,7 +196,7 @@ fn execute(raw: &[String]) -> Result<Output> {
     let client = classify(client(&profile, credential_file), ErrorKind::Config)?;
     let rt = tokio::runtime::Runtime::new()?;
     if let Operation::Terminal(options) = operation {
-        rt.block_on(terminal(client, name, options))?;
+        rt.block_on(terminal(client, name, profile.credential_env, options))?;
         return Ok(Output {
             value: json!({"ok": true}),
             text: String::new(),
@@ -264,12 +264,17 @@ struct Look {
 }
 
 #[cfg(unix)]
-async fn terminal(client: ApiClient, name: String, look: Look) -> Result<()> {
-    crate::tui::run(client, name, look).await
+async fn terminal(
+    client: ApiClient,
+    name: String,
+    credential: Option<String>,
+    look: Look,
+) -> Result<()> {
+    crate::tui::run(client, name, credential, look).await
 }
 
 #[cfg(not(unix))]
-async fn terminal(_: ApiClient, _: String, _: Look) -> Result<()> {
+async fn terminal(_: ApiClient, _: String, _: Option<String>, _: Look) -> Result<()> {
     fail(
         ErrorKind::Usage,
         "The terminal interface is not available on Windows yet",

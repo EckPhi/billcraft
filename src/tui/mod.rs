@@ -19,10 +19,12 @@ use ratatui_image::protocol::{iterm2::Iterm2, Protocol};
 use ratatui_image::{FilterType, Resize};
 use serde_json::Value;
 use std::io::{Cursor, IsTerminal};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 /// How the terminal interface looks.
@@ -53,6 +55,8 @@ impl Options {
 
 /// The time between two frames of an animation.
 const FRAME: Duration = Duration::from_millis(80);
+/// How long quitting waits for a change that is on its way.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 fn text_of(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
@@ -63,7 +67,14 @@ fn amount_text(amount: f64) -> String {
 }
 
 /// Runs until the person quits. `name` stands in the title bar.
-pub async fn run(client: ApiClient, name: String, options: Options) -> Result<()> {
+///
+/// `credential` is the variable with the credential, if the profile names one.
+pub async fn run(
+    client: ApiClient,
+    name: String,
+    credential: Option<String>,
+    options: Options,
+) -> Result<()> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return fail(ErrorKind::Usage, "`billcraft tui` needs a terminal");
     }
@@ -85,7 +96,7 @@ pub async fn run(client: ApiClient, name: String, options: Options) -> Result<()
 
     // This also puts the terminal back in order if BillCraft stops with an error.
     let mut terminal = ratatui::try_init().context("Could not open the terminal")?;
-    let result = drive(&mut terminal, client, name, &options, &look).await;
+    let result = drive(&mut terminal, client, name, credential, &options, &look).await;
     ratatui::restore();
     result
 }
@@ -94,6 +105,7 @@ async fn drive(
     terminal: &mut ratatui::DefaultTerminal,
     client: ApiClient,
     name: String,
+    credential: Option<String>,
     options: &Options,
     look: &view::Look,
 ) -> Result<()> {
@@ -102,26 +114,42 @@ async fn drive(
     let pictures = picker.protocol_type() != ProtocolType::Halfblocks;
     let mut app = App::new(name, !options.no_animations, pictures);
     let (sender, mut messages) = unbounded_channel();
-    let files = tempfile::tempdir().context("Could not create a temporary folder")?;
+    // Other people on this computer must not read the invoices.
+    let files = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .context("Could not create a temporary folder")?;
     let worker = Worker {
         client: Arc::new(client),
         picker,
         sender: sender.clone(),
         folder: files.path().to_owned(),
+        credential,
     };
+    // Without these, the PDFs would stay behind when the window is closed.
+    let mut closed = signal(SignalKind::hangup())?;
+    let mut stopped = signal(SignalKind::terminate())?;
     let _keys = Keys::read(sender);
     worker.start(app.start());
 
     let mut frames = tokio::time::interval(FRAME);
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut changed = true;
-    while !app.quit {
+    let mut leaving = None;
+    loop {
+        if app.quit {
+            // A change that is on its way is finished first, but not for ever.
+            let since = *leaving.get_or_insert_with(Instant::now);
+            if app.busy == 0 || since.elapsed() > PATIENCE {
+                return Ok(());
+            }
+        }
+        worker.start(app.tick(Instant::now()));
         if changed {
             let mut room = None;
             terminal.draw(|frame| room = view::draw(frame, &app, look))?;
             app.room = room;
         }
-        worker.start(app.tick(Instant::now()));
         changed = tokio::select! {
             Some(message) = messages.recv() => {
                 worker.start(app.message(message));
@@ -130,6 +158,14 @@ async fn drive(
                     worker.start(app.message(message));
                 }
                 true
+            }
+            _ = closed.recv() => {
+                app.quit = true;
+                false
+            }
+            _ = stopped.recv() => {
+                app.quit = true;
+                false
             }
             _ = frames.tick() => {
                 let moving = app.moving();
@@ -141,7 +177,6 @@ async fn drive(
             }
         };
     }
-    Ok(())
 }
 
 /// Reads the keys on a thread of its own, because that blocks.
@@ -201,6 +236,7 @@ struct Worker {
     sender: UnboundedSender<Message>,
     /// For PDFs that another program shows. It is deleted at the end.
     folder: PathBuf,
+    credential: Option<String>,
 }
 
 impl Worker {
@@ -210,15 +246,22 @@ impl Worker {
             let sender = self.sender.clone();
             let picker = self.picker.clone();
             let folder = self.folder.clone();
+            let credential = self.credential.clone();
             tokio::spawn(async move {
-                let message = work(&client, picker, folder, job).await;
+                let message = match job {
+                    Job::Open(id) => {
+                        let opened = open(&client, &id, folder, credential).await;
+                        Message::Opened(said(opened))
+                    }
+                    job => work(&client, picker, job).await,
+                };
                 let _ = sender.send(message);
             });
         }
     }
 }
 
-async fn work(client: &ApiClient, picker: Picker, folder: PathBuf, job: Job) -> Message {
+async fn work(client: &ApiClient, picker: Picker, job: Job) -> Message {
     match job {
         Job::Load => Message::Loaded(said(load(client).await)),
         Job::Show(id) => {
@@ -292,12 +335,16 @@ async fn work(client: &ApiClient, picker: Picker, folder: PathBuf, job: Job) -> 
         }
         Job::Transfer(id, wait) => {
             tokio::time::sleep(wait).await;
-            // A credential without the erp scope cannot see it.
-            let states = command(client, Work::ErpStatus(vec![id.clone()])).await;
-            let state = states.ok().map(|mut states| states["invoices"][0].take());
+            let states = cli_work::run(client, Work::ErpStatus(vec![id.clone()])).await;
+            let state = match states {
+                Ok(mut states) => Ok(Some(states.value["invoices"][0].take())),
+                // A credential without the erp scope cannot see it.
+                Err(error) if kind_of(&error) == ErrorKind::Auth => Ok(None),
+                Err(error) => Err(error.to_string()),
+            };
             Message::Transfer(id, state)
         }
-        Job::Open(id) => Message::Opened(said(open(client, &id, folder).await)),
+        Job::Open(_) => unreachable!("the worker opens files itself"),
     }
 }
 
@@ -329,15 +376,29 @@ async fn load(client: &ApiClient) -> Result<(Vec<Value>, Vec<Value>)> {
         Err(error) if kind_of(&error) == ErrorKind::Auth => Vec::new(),
         Err(error) => return Err(error),
     };
-    Ok((list(docs?, "invoices"), issues))
+    let mut docs = list(docs?, "invoices");
+    // IDs become part of addresses and file names.
+    let plain = |id: &Value| {
+        id.as_str()
+            .is_some_and(|id| id.bytes().all(cli_work::plain))
+    };
+    docs.retain(|doc| plain(&doc["id"]));
+    let issues = issues.into_iter();
+    let issues = issues.filter(|issue| issue["document"].is_null() || plain(&issue["document"]));
+    Ok((docs, issues.collect()))
 }
 
 async fn page(client: &ApiClient, id: &str, number: u32) -> Result<(Arc<DynamicImage>, u32)> {
     let mut tries = 0;
     let (bytes, pages) = loop {
         match client.page(id, number).await {
-            // Two pages are drawn at once, and somebody else may be looking at theirs.
-            Err(error) if error.to_string().contains("HTTP 429") && tries < 10 => {
+            // Two pages are drawn at once, and somebody else may be looking at theirs. The
+            // connection can also be lost for a moment.
+            Err(error)
+                if tries < 10
+                    && (error.to_string().contains("HTTP 429")
+                        || kind_of(&error) == ErrorKind::Network) =>
+            {
                 tries += 1;
                 tokio::time::sleep(Duration::from_millis(400)).await;
             }
@@ -433,19 +494,31 @@ fn draw_mark(image: &mut image::RgbImage, region: &[f64; 4], scale: u32) {
 }
 
 /// Shows the PDF in the program that the computer uses for PDFs.
-async fn open(client: &ApiClient, id: &str, folder: PathBuf) -> Result<()> {
+async fn open(
+    client: &ApiClient,
+    id: &str,
+    folder: PathBuf,
+    credential: Option<String>,
+) -> Result<()> {
     let path = folder.join(format!("{id}.pdf"));
     if !path.exists() {
         let bytes = client.download(&format!("/api/documents/{id}/pdf")).await?;
-        tokio::fs::write(&path, bytes).await?;
+        // Nobody can open a file that is only half there.
+        let part = tempfile::NamedTempFile::new_in(&folder)?;
+        tokio::fs::write(part.path(), bytes).await?;
+        part.persist(&path)?;
     }
     let program = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    let status = tokio::process::Command::new(program)
-        .without_secrets()
+    let mut command = tokio::process::Command::new(program);
+    command.without_secrets();
+    if let Some(credential) = credential {
+        command.env_remove(credential);
+    }
+    let status = command
         .arg(&path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

@@ -251,9 +251,10 @@ impl Form {
             let value = field.input.text.trim().to_owned();
             match field.name {
                 "vendor" => {
+                    anyhow::ensure!(!value.is_empty(), "Enter a vendor");
                     let same = |name: &String| name.to_lowercase() == value.to_lowercase();
                     let exists = known.is_none_or(|known| known.iter().any(same));
-                    if !exists && !value.is_empty() && asked.as_ref() != Some(&value) {
+                    if !exists && asked.as_ref() != Some(&value) {
                         self.new_vendor = Some(value.clone());
                         anyhow::bail!(
                             "{value} is a new vendor. Press Enter again to create it, or correct the name"
