@@ -77,6 +77,7 @@ test('the default account stands on top, and the person can change the list', as
   assert.deepEqual(await sent((form) => { form.press('Edit DE89 3704 0044 0532 0130 00'); type(form, GB, 'WESTGB22'); form.press('Done'); }), { ...at, other_accounts: [added] });
   assert.deepEqual(await sent((form) => { form.press('Edit DE89 3704 0044 0532 0130 00'); type(form, GB); form.press('Cancel'); }), {});
   assert.deepEqual(await sent((form) => { form.press('Add IBAN'); type(form, GB); }, vendorWithout), { iban: GB, bic: '', other_accounts: [] }, 'the first one is the default');
+  assert.deepEqual(await sent((form) => { form.press('Add IBAN'); type(form, GB); }, { ...vendorWithout, bic: 'WESTGB22' }), { ...added, other_accounts: [] }, 'a BIC without an IBAN stays');
 });
 
 test('a wrong or repeated IBAN stays in its fields and is not saved', async () => {

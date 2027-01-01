@@ -672,6 +672,7 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .vendor-account-editor label { display: grid; gap: 3px; }
 .vendor-account-problem { color: var(--red); align-self: center; }
 .vendor-account-add { margin: 6px 0; }
+.vendor-account-add[hidden] { display: none; }
 @media (max-width: 600px) { .vendor-account-editor { grid-template-columns: minmax(0, 1fr); } }
 .register-source { display: grid; gap: 4px; justify-items: start; overflow-wrap: anywhere; }
 .merge-choice { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }

@@ -7515,15 +7515,21 @@ function vendorAccounts(vendor) {
         if (!settle()) return;
         accounts = [account, ...accounts.filter((other) => other !== account)];
         draw();
-        add.focus();
+        focus();
       } }, "Make default") : null,
       h("button", { type: "button", class: "icon-btn", title: "Edit", "aria-label": `Edit ${named(account)}`, onclick: () => edit(account) }, icon("pencil")),
       h("button", { type: "button", class: "icon-btn", title: "Delete", "aria-label": `Delete ${named(account)}`, onclick: () => {
         accounts = accounts.filter((other) => other !== account);
         draw();
-        add.focus();
+        focus();
       } }, icon("trash"))));
   };
+  // A BIC that was saved without an IBAN belongs to the first one that comes.
+  const append = (account) => {
+    const loose = accounts.find((other) => !other.iban)?.bic;
+    accounts = [...accounts.filter((other) => other.iban), { ...account, bic: account.bic || loose || "" }];
+  };
+  const focus = () => (editor ? editor.iban : add).focus();
   const draw = () => {
     const rows = accounts.map(row);
     if (editor && !editor.account) rows.push(editor.element);
@@ -7542,7 +7548,7 @@ function vendorAccounts(vendor) {
       if (bic && !validBic(bic)) throw new Error(`${bic} is not a valid BIC. Correct it, or leave it empty.`);
       if (accounts.some((other) => other !== account && plainIban(other.iban) === iban)) throw new Error(`${printIban(iban)} is already in the list.`);
       if (account) Object.assign(account, { iban, bic });
-      else accounts = [...accounts.filter((other) => other.iban), { iban, bic }];
+      else append({ iban, bic });
     }
     editor = null;
   };
@@ -7556,15 +7562,18 @@ function vendorAccounts(vendor) {
   };
   const edit = (account) => {
     if (!settle()) return;
-    const done = () => { if (settle()) { draw(); add.focus(); } };
+    const done = () => { if (settle()) { draw(); focus(); } };
+    const cancel = () => { editor = null; draw(); focus(); };
     const keys = { onkeydown: (event) => { if (event.key === "Enter") { event.preventDefault(); done(); } } };
+    // Escape would also close the vendor form.
+    const escape = (event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancel(); } };
     const iban = inp(printIban(account?.iban), { "aria-label": "IBAN", autocomplete: "off", ...keys });
     const bic = inp(account?.bic, { "aria-label": "BIC", autocomplete: "off", ...keys });
     const problem = h("div", { class: "small vendor-account-problem", role: "alert" });
-    editor = { account, iban, bic, problem, element: h("div", { class: "vendor-account-editor" },
+    editor = { account, iban, bic, problem, element: h("div", { class: "vendor-account-editor", onkeydown: escape },
       h("label", {}, h("span", { class: "small muted" }, "IBAN"), iban), h("label", {}, h("span", { class: "small muted" }, "BIC (optional)"), bic), problem,
       h("div", { class: "vendor-account-actions" },
-        h("button", { type: "button", class: "btn sm ghost", onclick: () => { editor = null; draw(); add.focus(); } }, "Cancel"),
+        h("button", { type: "button", class: "btn sm ghost", onclick: cancel }, "Cancel"),
         h("button", { type: "button", class: "btn sm primary", onclick: done }, "Done"))) };
     draw();
     iban.focus();
@@ -7575,7 +7584,7 @@ function vendorAccounts(vendor) {
       h("div", { class: "small muted" }, "Invoices with one of these IBANs count as known.")),
     copy({ iban, bic }) {
       if (!settle()) return;
-      if (!accounts.some((account) => plainIban(account.iban) === plainIban(iban))) accounts = [...accounts.filter((account) => account.iban), { iban: plainIban(iban), bic: bic || "" }];
+      if (!accounts.some((account) => plainIban(account.iban) === plainIban(iban))) append({ iban: plainIban(iban), bic });
       draw();
     },
     values() {
