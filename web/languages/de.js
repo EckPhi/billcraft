@@ -1912,6 +1912,8 @@ TRANSLATIONS.de = {
   "These have no effect yet, because programs may not manage settings on this server. An administrator can allow it.": "Diese Rechte wirken noch nicht, weil Programme auf diesem Server keine Einstellungen verwalten dürfen. Ein Administrator kann es erlauben.",
   "Settings this person may change": "Einstellungen, die diese Person ändern darf",
   "Change: create, rename and delete": "Ändern: anlegen, umbenennen und löschen",
+  "Server settings": "Servereinstellungen",
+  "Without passwords": "Ohne Passwörter",
   "ERP mappings and sync": "ERP-Zuordnungen und Abgleich",
   "Change: also send existing invoices and decide about ERP vendors": "Ändern: auch vorhandene Rechnungen senden und über ERP-Lieferanten entscheiden",
   "Change: also their sign-in data, and signing in to websites": "Ändern: auch ihre Zugangsdaten, und die Anmeldung auf Websites",

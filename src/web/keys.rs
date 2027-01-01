@@ -47,7 +47,9 @@ pub(super) fn admit(
     }
     let owner = owner(web, &key)?;
     if let Some(owner) = &owner {
-        if !access::permits(owner, method, path) {
+        key.scopes
+            .retain(|scope| crate::api_auth::permits(owner, scope));
+        if !access::permits(owner, method, path) || !permitted(&key) {
             return Err(err(
                 StatusCode::FORBIDDEN,
                 "The role of the person who owns this key does not permit this",

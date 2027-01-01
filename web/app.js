@@ -6712,6 +6712,8 @@ const KEY_PERMISSIONS = [
   { label: tr("Notices from the ERP"), hint: tr("For the BillCraft page in ERPNext and Odoo"), levels: [[tr("Allowed"), ["notify"], "admin"]] },
   { label: tr("Tags"), hint: tr("Change: create, rename and delete. Keys that read invoices see tags anyway"), settings: true, levels: [[tr("Change"), ["tags:change"], "tags:change"]] },
   { label: tr("Tagging rules"), settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:change"], "rules:change"]] },
+  { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), settings: true, levels: [[tr("Read"), ["mappings:read"], "mappings:read"], [tr("Change"), ["mappings:change"], "mappings:change"]] },
+  { label: tr("Server settings"), hint: tr("Without passwords"), settings: true, levels: [[tr("Read"), ["server:read"], "admin"]] },
 ];
 
 const ALL_ORGANIZATIONS = "*";

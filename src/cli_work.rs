@@ -889,7 +889,7 @@ async fn erps(client: &ApiClient, wanted: Option<&str>) -> Result<Vec<Value>> {
 }
 
 /// The ERP of a command that works with one: the named one, or the main one.
-async fn erp(client: &ApiClient, wanted: Option<&str>) -> Result<Value> {
+pub async fn erp(client: &ApiClient, wanted: Option<&str>) -> Result<Value> {
     let erps = erps(client, wanted).await?;
     match erps.into_iter().next() {
         // Without a main ERP, copies must not take its place unnoticed.
@@ -898,7 +898,7 @@ async fn erp(client: &ApiClient, wanted: Option<&str>) -> Result<Value> {
     }
 }
 
-async fn mapping_list(client: &ApiClient, erp: &Value) -> Result<Value> {
+pub async fn mapping_list(client: &ApiClient, erp: &Value) -> Result<Value> {
     let path = format!("/api/erp-mappings?connection={}", str_of(&erp["id"]));
     get(client, &path).await
 }

@@ -19,7 +19,7 @@ use std::{
 const HELP: &str = "Terminal interface:\n  billcraft tui [--profile NAME] [--theme light|dark] [--plain] [--no-animations]\n                            the Inbox, open questions and PDFs in the terminal (not on Windows)\n\nAutomation:\n  billcraft profile add NAME --url URL --org ID [--credential-env NAME | --credential-file PATH] [--replace]\n  billcraft profile list [--json]\n  billcraft profile default NAME\n  billcraft profile remove NAME\n  billcraft [--profile NAME] status [--json]\n  billcraft [--profile NAME] invoices list [--json]\n  billcraft [--profile NAME] invoices upload PDF [--metadata FILE] [--auto-export] [--json]\n  billcraft [--profile NAME] collect [--mode ready|smart|force] [--only ID,ID] [--json]\n\nDaily work (add --json for programs; the credential needs the scopes read and edit, or read and erp for erp):\n  billcraft invoices list [--status pending|accepted|ignored|all] [--search TEXT]\n                            pending is the Inbox and says why each one waits\n  billcraft invoices show ID              values, source, tags, suggestions, questions, ERP state\n  billcraft invoices text ID              text of the PDF\n  billcraft invoices pdf ID [--output FILE]\n  billcraft invoices set ID [--vendor NAME [--new-vendor]] [--number N] [--date DATE] [--total N] [--net N]\n                            [--taxes RATE:NET:TAX,...] [--currency EUR] [--due DATE] [--service-from DATE]\n                            [--service-through DATE] [--payment transfer|direct_debit|paid]\n                            [--type invoice|refund|other] [--note TEXT] [--tag NAME,NAME] [--remove-tag NAME,NAME]\n  billcraft invoices accept ID... [--incomplete]\n  billcraft invoices ignore ID...\n  billcraft invoices reopen ID...         back to the Inbox\n  billcraft questions list [--all]\n  billcraft questions answer ID --type invoice|refund|other\n  billcraft questions answer ID --same keep-this|keep-other|different --other DOCUMENT\n                                          (keep moves the other one to the trash)\n  billcraft questions answer ID --decision acknowledge|ignore|reopen [--reason TEXT]\n  billcraft vendors list\n  billcraft vendors set NAME_OR_ID [--name NAME] [--email MAIL] [--website URL] [--address TEXT] [--tax-id ID] [--vat-id ID]\n  billcraft tags list\n  billcraft erp list\n  billcraft erp mappings [--erp NAME] [--all]     only what is missing, without --all\n  billcraft erp preview ID... [--erp NAME]        shows a code for each invoice that can be sent\n  billcraft erp send CODE...\n  billcraft erp status [ID...]                   draft, posted, settled or paid in each ERP; all invoices without ID\n  billcraft erp failed [--erp NAME]\n  billcraft erp retry ID [--erp NAME]\n  billcraft erp cancel ID [--erp NAME]\n\nAccepting an invoice also starts the exports and ERP transfers that are set to run automatically.\nDates are YYYY-MM-DD, numbers use a dot.\n\nThe profile selects the server and organization: --profile NAME, else the configured default.\nExport is opt-in: uploads are only exported with --auto-export and complete metadata.\nCredentials: --credential-file PATH, else the profile's own source, else BC_API_TOKEN or BC_API_TOKEN_FILE.\nConfiguration: BC_CLI_CONFIG overrides the CLI profiles file. No token values in arguments.\n\n--json prints one JSON document on stdout ({\"ok\": true, ...} or {\"ok\": false, \"error\": {\"code\", \"message\"}});\ndiagnostics go to stderr. Exit codes: 0 ok, 1 internal, 2 usage or rejected request, 3 configuration\nor credential, 4 authentication or permission, 5 not found, 6 collection already running\nor changed in the meantime,\n7 server unreachable, 8 server error.";
 
 pub fn help() -> String {
-    format!("{HELP}\n\n{}", cli_settings::HELP)
+    format!("{HELP}\n\n{}", cli_settings::help())
 }
 
 /// Options of the remote commands that take a value.
@@ -164,6 +164,7 @@ pub fn run_cli() -> Result<bool> {
                 | "vendors"
                 | "tags"
                 | "rules"
+                | "server"
                 | "erp"
                 | "tui"
         )
@@ -293,6 +294,20 @@ fn execute(raw: &[String]) -> Result<Output> {
         output.text.trim_end()
     );
     Ok(output)
+}
+
+/// Runs a command that manages settings, as tests give it, and returns its fields and its text.
+#[cfg(test)]
+pub(crate) async fn run_settings(client: &ApiClient, words: &[&str]) -> Result<(Value, String)> {
+    let words: Vec<_> = words.iter().map(|word| word.to_string()).collect();
+    let mut args = Args::parse(&words)?;
+    let words = args.words.clone();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let Operation::Settings(settings) = operation(&mut args, &words)? else {
+        bail!("Not about settings");
+    };
+    let output = cli_settings::run(client, settings).await?;
+    Ok((output.value, output.text))
 }
 
 #[cfg(unix)]

@@ -108,7 +108,7 @@ async fn run(
         }
         START => {
             let input: StartInput = serde_json::from_str(input).map_err(|_| WRONG)?;
-            match begin(store, org, revision, &input.vendors)? {
+            match begin(store, org, revision, &input.vendors, super::Viewer::Person)? {
                 0 => Answer::Done,
                 _ => Answer::Refused("changed"),
             }
@@ -124,7 +124,17 @@ async fn run(
         }
         _ => {
             let input: CreateInput = serde_json::from_str(input).map_err(|_| WRONG)?;
-            match create_from(session, store, org, revision, &input, false).await? {
+            match create_from(
+                session,
+                store,
+                org,
+                revision,
+                &input,
+                false,
+                super::Viewer::Person,
+            )
+            .await?
+            {
                 Created::Now => Answer::Done,
                 Created::Linked => Answer::Known,
                 Created::SameName => Answer::Refused("same_name"),

@@ -14,7 +14,7 @@ use crate::financial::service::{
     TrialInput,
 };
 use crate::financial::sync;
-use crate::financial::vendors;
+use crate::financial::vendors::{self, Viewer};
 
 fn reply<T: serde::Serialize>(result: Result<T, Error>) -> ApiResult {
     result.map(|value| Json(json!(value))).map_err(refused)
@@ -36,6 +36,35 @@ pub(super) fn refused(error: Error) -> (StatusCode, Json<Value>) {
                 "ERP connection storage unavailable",
             )
         }
+    }
+}
+
+/// Who asks for vendors of the ERP.
+fn viewer(credential: &Option<Extension<Credential>>) -> Viewer {
+    match credential {
+        Some(_) => Viewer::Program,
+        None => Viewer::Person,
+    }
+}
+
+/// An answer about the vendor sync, without bank details for programs.
+fn reply_to<T: serde::Serialize>(
+    credential: &Option<Extension<Credential>>,
+    result: Result<T, Error>,
+) -> ApiResult {
+    let Json(value) = reply(result)?;
+    Ok(Json(viewer(credential).sees(value)))
+}
+
+/// An answer about invoices in the ERP. Keys for transfers compare all values of an invoice, as in a
+/// preview. Those for mappings do not need its bank details.
+fn reply_about_invoices<T: serde::Serialize>(
+    credential: &Option<Extension<Credential>>,
+    result: Result<T, Error>,
+) -> ApiResult {
+    match credential {
+        Some(key) if key.has("erp") => reply(result),
+        _ => reply_to(credential, result),
     }
 }
 
@@ -177,9 +206,20 @@ pub(super) async fn states(
 pub(super) async fn save_mapping(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<MappingInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    let store = &web.app.store;
+    if credential.is_some()
+        && input.subject == crate::financial::storage::Subject::Vendor
+        && vendors::bank_undecided(store, &org.id, &input.revision, &input.id).map_err(refused)?
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "The linked ERP vendor has other bank details, so only a person can change this link. In the web interface, they can correct a wrong link under ERP Mappings, or decide about the bank details under ERP Vendors",
+        ));
+    }
     reply(mapping::save(&web.app.store, &org.id, input).await)
 }
 
@@ -339,91 +379,119 @@ pub(super) async fn link_action(
 pub(super) async fn sync_overview(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Query(erp): Query<Which>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(sync::overview(
-        &web.app.store,
-        &org.id,
-        erp.connection.as_deref(),
-    ))
+    reply_about_invoices(
+        &credential,
+        sync::overview(&web.app.store, &org.id, erp.connection.as_deref()),
+    )
 }
 
 pub(super) async fn check_links(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<RevisionInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(sync::check_all(&web.app.store, &org.id, input))
+    reply_about_invoices(&credential, sync::check_all(&web.app.store, &org.id, input))
 }
 
 pub(super) async fn start_backfill(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<sync::BackfillInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(sync::start_backfill(&web.app.store, &org.id, input))
+    reply_about_invoices(
+        &credential,
+        sync::start_backfill(&web.app.store, &org.id, input),
+    )
 }
 
 pub(super) async fn send_backfill(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<sync::SendInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(sync::send_backfill(&web.app.store, &org.id, input))
+    reply_about_invoices(
+        &credential,
+        sync::send_backfill(&web.app.store, &org.id, input),
+    )
 }
 
 pub(super) async fn close_backfill(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<sync::CloseInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(sync::close_backfill(&web.app.store, &org.id, input))
+    reply_about_invoices(
+        &credential,
+        sync::close_backfill(&web.app.store, &org.id, input),
+    )
 }
 
-pub(super) async fn vendor_sync(State(web): S, headers: HeaderMap) -> ApiResult {
+pub(super) async fn vendor_sync(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::overview(&web.app.store, &org.id))
+    reply_to(&credential, vendors::overview(&web.app.store, &org.id))
 }
 
 pub(super) async fn start_vendor_sync(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<vendors::StartInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::start(&web.app.store, &org.id, &input))
+    let started = vendors::start(&web.app.store, &org.id, &input, viewer(&credential));
+    reply_to(&credential, started)
 }
 
 pub(super) async fn decide_vendor(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<vendors::DecideInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::decide(&web.app.store, &org.id, &input))
+    if credential.is_some() && input.decision.field.is_bank() {
+        return Err(people_only("bank details of a vendor"));
+    }
+    let decided = vendors::decide(&web.app.store, &org.id, &input);
+    reply_to(&credential, decided)
 }
 
 pub(super) async fn unlinked_vendors(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<RevisionInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::unlinked(&web.app.store, &org.id, &input.revision).await)
+    let found = vendors::unlinked(&web.app.store, &org.id, &input.revision).await;
+    reply_to(&credential, found)
 }
 
 pub(super) async fn create_vendor(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<vendors::NewInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
-    reply(vendors::create(&web.app.store, &org.id, &input).await)
+    let created = vendors::create(&web.app.store, &org.id, &input, viewer(&credential)).await;
+    reply_to(&credential, created)
 }
 
 pub(super) async fn bank_overview(State(web): S, headers: HeaderMap) -> ApiResult {
