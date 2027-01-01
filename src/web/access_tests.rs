@@ -658,3 +658,105 @@ async fn an_editor_manages_the_settings_that_they_have_a_right_to() {
     let changed = server.send(&admin, "PATCH", &path, None, input).await;
     assert_eq!(changed.status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn an_editor_with_the_right_manages_integrations_of_their_organizations() {
+    let server = Server::new(Some("server"));
+    let run = |org: &str| json!({"id": org, "org_id": org, "started_at": "2026-11-17T12:00:00Z", "mode": "smart", "trigger": "manual", "new_documents": 0, "items": [{"integration_id": format!("mail-{org}"), "name": "Mail", "status": "done", "log": ["a line"], "found": 0, "new": 0}]});
+    server.app.store.update(|s| {
+        s.integrations[0].email.as_mut().unwrap().password = "hunter2".into();
+        s.runs = ["second", "first"].map(|org| serde_json::from_value(run(org)).unwrap()).into();
+        let plugin = json!({"id": "shop", "name": "Shop", "file_path": "/private/shop.json", "definition": {"id": "shop", "name": "Shop", "startUrl": "https://shop.example.com/private", "configSchema": {"year": {"title": "Year"}}}, "updated_at": "2026-11-17T12:00:00Z"});
+        s.plugins.push(serde_json::from_value(plugin).unwrap());
+    });
+    server.add_with_rights("Changes", "editor", &["first"], &["integrations:change"]);
+    server.add_with_rights("Reads", "editor", &["first"], &["integrations:read"]);
+    server.add("Editor", "editor", &["first"]);
+    let changes = server.sign_in("Changes").await;
+    let reads = server.sign_in("Reads").await;
+    let editor = server.sign_in("Editor").await;
+
+    for (cookie, shown) in [(&changes, true), (&reads, true), (&editor, false)] {
+        let list = server.get(cookie, "/api/integrations").await.body;
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        assert_eq!(list[0].get("email").is_some(), shown);
+        assert!(!list.to_string().contains("hunter2"));
+        let runs = server.get(cookie, "/api/runs").await.body;
+        assert_eq!(runs.as_array().unwrap().len(), 1);
+        assert_eq!(runs[0]["items"][0].get("log").is_some(), shown);
+        let plugins = server.get(cookie, "/api/plugins").await.body;
+        let mut found = plugins.as_array().unwrap().iter();
+        let shop = found.find(|plugin| plugin["id"] == "shop").unwrap();
+        assert_eq!(shop["definition"].get("configSchema").is_some(), shown);
+        assert!(!plugins.to_string().contains("private"));
+    }
+
+    let (ok, bad) = (StatusCode::OK, StatusCode::BAD_REQUEST);
+    let (no, missing) = (StatusCode::FORBIDDEN, StatusCode::NOT_FOUND);
+    let name = json!({"name": "Post"});
+    let (click, open) = (
+        json!({"kind": "click"}),
+        json!({"kind": "navigate", "text": "file:///"}),
+    );
+    let choice = json!({"prompt": "x", "cancel": true});
+    for (method, path, body, expected) in [
+        ("POST", "/api/integrations", json!({"kind": "email"}), ok),
+        ("PATCH", "/api/integrations/mail-first", name.clone(), ok),
+        ("PATCH", "/api/integrations/mail-second", name, missing),
+        (
+            "DELETE",
+            "/api/integrations/mail-second",
+            Value::Null,
+            missing,
+        ),
+        (
+            "POST",
+            "/api/integrations/mail-second/test-sign-in",
+            Value::Null,
+            missing,
+        ),
+        (
+            "POST",
+            "/api/integrations/mail-second/choose",
+            choice.clone(),
+            missing,
+        ),
+        (
+            "POST",
+            "/api/integrations/mail-first/choose",
+            choice,
+            StatusCode::CONFLICT,
+        ),
+        ("GET", "/api/live/mail-second/screen", Value::Null, missing),
+        (
+            "POST",
+            "/api/live/mail-second/input",
+            click.clone(),
+            missing,
+        ),
+        (
+            "POST",
+            "/api/live/mail-second/signed-in",
+            Value::Null,
+            missing,
+        ),
+        ("POST", "/api/live/mail-first/input", click, bad),
+        ("POST", "/api/live/mail-first/input", open, no),
+        ("POST", "/api/live/mail-first/signed-in", Value::Null, ok),
+        ("GET", "/vnc/ws", Value::Null, no),
+        ("GET", "/vnc/vnc_lite.html", Value::Null, no),
+        ("GET", "/api/plugin-sources", Value::Null, no),
+        ("DELETE", "/api/integrations/mail-first", Value::Null, ok),
+    ] {
+        for cookie in [&reads, &editor] {
+            let answer = server.send(cookie, method, path, None, body.clone()).await;
+            assert_eq!(answer.status, no, "{method} {path}");
+        }
+        let answer = server.send(&changes, method, path, None, body).await;
+        assert_eq!(answer.status, expected, "{method} {path}");
+    }
+    // The selected organization makes no difference for another one.
+    let path = "/api/integrations/mail-second";
+    let other = server.send(&changes, "DELETE", path, Some("second"), Value::Null);
+    assert_eq!(other.await.status, missing);
+}

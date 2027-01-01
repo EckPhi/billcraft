@@ -169,6 +169,20 @@ fn org_of_documents(
     Ok(org)
 }
 
+/// Fails unless the person sees the organization of an integration that runs now, whichever
+/// organization is selected.
+fn check_running(web: &Web, caller: &Caller, id: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    let seen = web.app.store.read(|s| {
+        let mut integrations = s.integrations.iter();
+        integrations.any(|i| i.id == id && caller.sees(&i.org_id))
+    });
+    // Administrators can also reach one that was deleted during its run.
+    if !seen && caller.role() != Role::Admin {
+        return Err(err(StatusCode::NOT_FOUND, "Integration not found"));
+    }
+    Ok(())
+}
+
 /// Fails unless the integration belongs to the organization of the request.
 fn check_integration(
     web: &Web,
@@ -780,6 +794,13 @@ fn people_only(what: &str) -> (StatusCode, Json<Value>) {
         StatusCode::FORBIDDEN,
         format!("Only a person can change {what}, in the web interface"),
     )
+}
+
+/// Whether the sender has a right to settings. Automation never has one here.
+fn has_right(caller: &Option<Extension<Caller>>, right: &str) -> bool {
+    caller
+        .as_ref()
+        .is_some_and(|caller| caller.has_right(right))
 }
 
 /// Whether the sender may change everything. Automation never may.
@@ -3473,8 +3494,8 @@ async fn integrations(
                     json!({"id": i.id, "name": i.name, "kind": i.kind, "org_id": i.org_id})
                 } else {
                     let mut listed = mask_integration(s, i);
-                    if !is_admin(&caller) {
-                        // The account and the settings are for administrators.
+                    if !has_right(&caller, "integrations:read") {
+                        // The account and the settings need a right.
                         keep(
                             &mut listed,
                             &[
@@ -3806,7 +3827,7 @@ async fn integration_run(
             "force",
             "manual",
             Some(vec![id]),
-            is_admin(&caller),
+            has_right(&caller, "integrations:change"),
             Some(org.id),
         )
         .map_err(run_error)?;
@@ -3873,9 +3894,11 @@ struct ChooseBody {
 /// The person answered a running plugin's question (promptOptionSelection): a value, or cancel.
 async fn integration_choose(
     State(web): S,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(b): Json<ChooseBody>,
 ) -> ApiResult {
+    check_running(&web, &caller, &id)?;
     let value = if b.cancel {
         None
     } else {
@@ -3919,6 +3942,7 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
 
 async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value> {
     let admin = is_admin(&caller);
+    let integrations = has_right(&caller, "integrations:read");
     Json(json!(web.app.store.read(|s| s
         .included_plugins
         .iter()
@@ -3943,13 +3967,16 @@ async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value
                 v["conflict"] = json!(conflict);
             }
             v["kind"] = json!(package::catalog_kind(&p.definition, false));
-            if collector {
+            if collector && integrations {
                 v["option_keys"] = json!(crate::plugin::option_keys(
                     &p.definition["getConfigOptions"]
                 ));
             }
             if !admin {
                 // Enough for names and pictures, without where a plugin comes from or how it works.
+                // The form of an integration also needs the settings of its plugin.
+                let settings = integrations && collector;
+                let form = settings.then_some("configSchema");
                 keep(
                     &mut v,
                     &[
@@ -3961,12 +3988,12 @@ async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value
                         "included",
                         "replaced",
                         "kind",
+                        "option_keys",
                     ],
                 );
-                keep(
-                    &mut v["definition"],
-                    &["id", "name", "kind", "translations"],
-                );
+                let shown = ["id", "name", "kind", "translations"];
+                let shown: Vec<_> = shown.into_iter().chain(form).collect();
+                keep(&mut v["definition"], &shown);
             }
             v
         })
@@ -4778,7 +4805,8 @@ async fn run_get(
     headers: HeaderMap,
     caller: Option<Extension<Caller>>,
 ) -> ApiResult {
-    // Everyone but administrators sees the runs of one organization, without their logs.
+    // Everyone but administrators sees the runs of one organization, and their logs only with a
+    // right.
     if !is_admin(&caller) {
         let org = org_of(&web, &headers)?;
         let latest = if caller.is_some() {
@@ -4793,7 +4821,15 @@ async fn run_get(
         };
         return Ok(Json(match latest {
             Some((r, running)) => {
-                json!({"run": safe_run(&r, caller.is_some()), "running": running})
+                let live: Vec<String> = match has_right(&caller, "integrations:change") {
+                    true => {
+                        let live = web.app.live.lock().unwrap();
+                        let own = r.items.iter().map(|item| &item.integration_id);
+                        own.filter(|id| live.contains_key(*id)).cloned().collect()
+                    }
+                    false => vec![],
+                };
+                json!({"run": run_view(&r, &caller), "running": running, "live": live})
             }
             None => json!({"run": null, "running": false}),
         }));
@@ -4843,8 +4879,8 @@ async fn run_start(
     {
         return Err(err(StatusCode::NOT_FOUND, "Integration not found"));
     }
-    // Only administrators see the live browser window to sign in there.
-    let interactive = is_admin(&caller) && mode != "ready";
+    // Others do not see the live browser window to sign in there.
+    let interactive = has_right(&caller, "integrations:change") && mode != "ready";
     let id = web
         .app
         .start_run(&mode, "manual", b.only, interactive, Some(org.id))
@@ -4884,6 +4920,14 @@ fn run_of_org(run: &RunRecord, integrations: &[Integration], org: &str) -> Optio
     run.new_documents = run.items.iter().map(|item| item.new).sum();
     (run.org_id.is_empty() && !run.items.is_empty()).then_some(run)
 }
+/// A run of one organization as the sender may see it.
+fn run_view(run: &RunRecord, caller: &Option<Extension<Caller>>) -> Value {
+    match has_right(caller, "integrations:read") {
+        true => json!(run),
+        false => safe_run(run, caller.is_some()),
+    }
+}
+
 /// A run without its logs. People also see why something needs attention.
 fn safe_run(r: &RunRecord, reasons: bool) -> Value {
     let mut run = json!({"id": r.id, "org_id": r.org_id, "started_at": r.started_at, "finished_at": r.finished_at, "mode": r.mode, "new_documents": r.new_documents,
@@ -4910,15 +4954,20 @@ async fn runs(State(web): S, headers: HeaderMap, caller: Option<Extension<Caller
             Some(_) => run_of_org(run, &s.integrations, &org.id),
             None => (run.org_id == org.id).then(|| run.clone()),
         });
-        json!(runs
-            .map(|run| safe_run(&run, caller.is_some()))
-            .collect::<Vec<_>>())
+        json!(runs.map(|run| run_view(&run, &caller)).collect::<Vec<_>>())
     })))
 }
 
 // ---------- live browser (sign in from the web interface) ----------
 
-async fn live_screen(State(web): S, Path(id): Path<String>) -> Response {
+async fn live_screen(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(refused) = check_running(&web, &caller, &id) {
+        return refused.into_response();
+    }
     let b = web.app.live.lock().unwrap().get(&id).cloned();
     let Some(b) = b else {
         return StatusCode::NOT_FOUND.into_response();
@@ -4948,7 +4997,20 @@ struct InputBody {
     text: String,
 }
 
-async fn live_input(State(web): S, Path(id): Path<String>, Json(b): Json<InputBody>) -> ApiResult {
+async fn live_input(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(b): Json<InputBody>,
+) -> ApiResult {
+    check_running(&web, &caller, &id)?;
+    // Any address would include files of the server and other services in its network.
+    if b.kind == "navigate" && caller.role() != Role::Admin {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only an administrator can open another address in the browser of the server",
+        ));
+    }
     let browser = web.app.live.lock().unwrap().get(&id).cloned();
     let Some(browser) = browser else {
         return Err(bad("This integration isn't running"));
@@ -5012,7 +5074,12 @@ async fn vnc_file(State(web): S, Path(path): Path<String>) -> Response {
     }
 }
 
-async fn live_signed_in(State(web): S, Path(id): Path<String>) -> ApiResult {
+async fn live_signed_in(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> ApiResult {
+    check_running(&web, &caller, &id)?;
     web.app.hint_signed_in(&id);
     ok()
 }

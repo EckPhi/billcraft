@@ -435,7 +435,8 @@ const opens = (page) => can("admin") || Object.hasOwn(PAGE_RIGHTS, page) && PAGE
 /** The address of the first settings page that the person can open, if any. */
 const settingsStart = () => {
   const page = ["general", ...Object.keys(PAGE_RIGHTS)].find(opens);
-  return page && "#/settings/" + page;
+  if (page) return "#/settings/" + page;
+  return may("integrations:read") && S.integrations?.length ? "#/integration/" + S.integrations[0].id : undefined;
 };
 /** The controls of a form. People who may only read can use those with `data-reads`, which only show something. */
 const editable = (...content) => lockedUnless(can("editor"), ...content);
@@ -720,7 +721,7 @@ function render() {
   document.querySelectorAll(".menu").forEach((m) => m.remove());
   let view;
   try {
-    if ((a === "settings" && b !== "vendors" && !opens(b || "general") || a === "orgs" && !may("organizations:read") || a === "integration" && !can("admin"))) view = mainShell(noAccessPage());
+    if ((a === "settings" && b !== "vendors" && !opens(b || "general") || a === "orgs" && !may("organizations:read") || a === "integration" && !may("integrations:read"))) view = mainShell(noAccessPage());
     else if (a === "account") view = mainShell(accountPage());
     else if (a === "orgs") view = orgsPage();
     else if (a === "vendors" || (a === "settings" && b === "vendors")) view = mainShell(vendorsPage());
@@ -842,7 +843,7 @@ function invoiceSourceFilters() {
   return h("div", { class: "source-filters" },
     S.integrations.map((i) => row("integration", i,
       integrationAvatar(i),
-      can("admin") ? h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: tr`Settings for ${i.name}`, "aria-label": tr`Settings for ${i.name}` }, integrationDot(i), icon("gear")) : integrationDot(i))),
+      may("integrations:read") ? h("a", { class: "icon-btn source-settings", href: "#/integration/" + i.id, title: tr`Settings for ${i.name}`, "aria-label": tr`Settings for ${i.name}` }, integrationDot(i), icon("gear")) : integrationDot(i))),
     S.settings?.show_vendor_filters !== false && S.vendors.length ? h("div", { class: "side-head" }, tr("Vendors")) : null,
     S.settings?.show_vendor_filters !== false ? S.vendors.map((v) => row("vendor", v, null, null)) : null,
     S.ui.integration || S.ui.vendor ? h("button", { class: "btn sm ghost", style: "margin:6px 10px", onclick: () => setFilters({ integration: "", vendor: "" }) }, tr("Clear source filters")) : null);
@@ -853,7 +854,7 @@ function mainSidebar() {
   const addBtn = h("button", { class: "icon-btn", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus", "ico"));
   const orgBtn = h("button", { class: "org-switch", onclick: (e) => orgMenu(e.currentTarget) }, h("span", { class: "label" }, S.state?.organization || ""), icon("updown"));
   return h("aside", { class: "side" },
-    settingsStart() ? h("div", { class: "side-top" }, only("admin", addBtn), h("button", { class: "icon-btn", title: tr("Settings"), onclick: () => (location.hash = settingsStart()) }, icon("gear", "ico"))) : null,
+    settingsStart() || may("integrations:change") ? h("div", { class: "side-top" }, may("integrations:change") ? addBtn : null, settingsStart() && h("button", { class: "icon-btn", title: tr("Settings"), onclick: () => (location.hash = settingsStart()) }, icon("gear", "ico"))) : null,
     orgBtn,
     h("nav", { class: "side-nav" },
       sideNavLink("#/invoices", icon("stack"), tr("All Invoices"), (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
@@ -862,9 +863,9 @@ function mainSidebar() {
       sideNavLink("#/vendors", icon("users"), tr("Vendors"), a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
       sideNavLink("#/collect", icon("radar"), tr("Collect"), a === "collect", S.state?.running ? h("span", { class: "badge green" }, tr("Running")) : null),
       missingGroupLinks(a),
-      h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
+      h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), may("integrations:change") ? h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")) : null),
       invoiceSourceFilters(),
-      S.integrations.length || !can("admin") ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, tr("Start syncing your email account, or add a web portal.")),
+      S.integrations.length || !may("integrations:change") ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, tr("Start syncing your email account, or add a web portal.")),
     ),
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), tr("Recently Deleted"), a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
@@ -903,8 +904,8 @@ function addIntegrationMenu(anchor) {
     list.replaceChildren(
       ...rows,
       ...plugins.map((p) => h("div", { class: "mi", onclick: () => { close(); newPluginIntegration(p); } }, avatar(p.name, undefined, p.homepage), h("div", {}, p.name, h("div", { class: "muted small" }, serverText(p.file_path))))),
-      h("hr"),
-      h("div", { class: "mi muted", onclick: () => { close(); S.ui.pluginTab = "official"; location.hash = "#/settings/plugins/collector"; } }, icon("box"), tr("Find more plugins")),
+      ...can("admin") ? [h("hr"),
+        h("div", { class: "mi muted", onclick: () => { close(); S.ui.pluginTab = "official"; location.hash = "#/settings/plugins/collector"; } }, icon("box"), tr("Find more plugins"))] : [],
     );
   };
   search.addEventListener("input", draw);
@@ -1872,7 +1873,7 @@ function invoicePane(d) {
   openViewer?.leave();
   if (!d) {
     return h("section", { class: "pane" }, h("div", { class: "pane-empty" }, h("div", {}, icon("pointer", "big"), h("div", { style: "margin:10px 0 14px" }, tr("Choose an invoice to preview")),
-      only("admin", h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), tr("Add Integration"))))));
+      may("integrations:change") ? h("button", { class: "btn", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"), tr("Add Integration")) : null)));
   }
   const org = currentOrg, key = `${org}:${d.id}`;
   const open = () => { S.ui.editing = d.id; render(); };
@@ -4042,7 +4043,7 @@ function inboxPage() {
   if (!pending.length) {
     const hasEmail = S.integrations.some((i) => i.kind === "email");
     body.append(h("div", { class: "card empty" }, h("h3", {}, tr("Inbox is empty")), h("div", {}, hasEmail ? tr("Run your email integrations to check for new documents.") : tr("Connect an email integration to collect documents from your inbox.")),
-      hasEmail || !can("admin") ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, tr("Add email integration")))));
+      hasEmail || !may("integrations:change") ? null : h("div", { style: "margin-top:12px" }, h("button", { class: "btn primary", onclick: newEmailIntegration }, tr("Add email integration")))));
     return main;
   }
   if (others.length || inboxView.others) {
@@ -4335,7 +4336,7 @@ function issueRow(issue, decide) {
     if (issue.kind === "plugin_missing") return link(tr("Find plugin"), pluginSearchPath(...issue.plugin));
     if (issue.kind === "erp_key") return link(tr("Open ERP connection"), pluginSetupPath(issue.plugin[1]));
     if (issue.kind === "backup") return link(tr("Open backups"), "#/settings/backup");
-    if (issue.kind === "collection") return link(tr("Open integration"), "#/integration/" + issue.integration);
+    if (issue.kind === "collection") return link(tr("Open integration"), "#/integration/" + issue.integration, may("integrations:read"));
     return issue.kind === "bank_data" ? link(tr("Open bank data"), "#/settings/erp-bank") : null;
   };
   const ignore = () => {
@@ -4425,7 +4426,7 @@ function collectPage() {
   const run = own || earlier?.[0];
   const main = h("main", { class: "main" });
   const scope = (value, label) => h("button", { class: all === value ? "on" : "", "aria-pressed": String(all === value), onclick: () => { S.ui.collectAll = value; render(); $(".collect-scope .on")?.focus(); } }, label);
-  main.append(pageHead(tr("Collect"), !can("admin") ? tr("Collects new invoices in the background. If an integration needs a sign-in, an administrator has to do it.") : running ? tr("Sign-ins show up here when an integration needs you. You can leave this view, collecting continues.") : tr("Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background."),
+  main.append(pageHead(tr("Collect"), !may("integrations:change") ? tr("Collects new invoices in the background. If an integration needs a sign-in, an administrator has to do it.") : running ? tr("Sign-ins show up here when an integration needs you. You can leave this view, collecting continues.") : tr("Run all checks each integration, asks you to sign in where needed, and collects new invoices in the background."),
     choice ? h("div", { class: "seg collect-scope", role: "group", "aria-label": tr("Organizations") }, scope(false, S.state.organization), scope(true, tr("All organizations"))) : null,
     running && (can("admin") || can("editor") && run.org_id) ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast(tr("Stopping…")); } }, tr("Stop all")) : null));
   const body = h("div", { class: "page-body" });
@@ -4439,12 +4440,12 @@ function collectPage() {
     if (all) body.append(h("p", { class: "muted small" }, tr`These buttons collect for ${S.state.organization} only.`));
     body.append(h("div", { class: "cards", style: "margin-bottom:16px" },
       modeCard(tr("Run all"), tr("Skips integrations that already collected today."), "smart", true),
-      only("admin", modeCard(tr("Only ready ones"), tr("You won’t be asked to sign in, handy when you are short on time."), "ready")),
+      may("integrations:change") ? modeCard(tr("Only ready ones"), tr("You won’t be asked to sign in, handy when you are short on time."), "ready") : null,
       modeCard(tr("Run every integration"), tr("Runs every integration, even ones that are up to date."), "force")));
   }
   if (!run && !earlier && !earlierRuns.failed) { body.append(h("div", { class: "muted", role: "status" }, tr("Loading…"))); return main; }
   if (!S.integrations.length && !run) {
-    body.append(h("div", { class: "card empty" }, h("h3", {}, can("admin") ? tr("Add your first integration") : tr("No integrations yet")), h("div", {}, can("admin") ? tr("Start syncing your email account, or add a web portal.") : tr("An administrator can add them."))));
+    body.append(h("div", { class: "card empty" }, h("h3", {}, may("integrations:change") ? tr("Add your first integration") : tr("No integrations yet")), h("div", {}, may("integrations:change") ? tr("Start syncing your email account, or add a web portal.") : tr("An administrator can add them."))));
     return main;
   }
   if (!run) { body.append(h("div", { class: "muted" }, earlierRuns.failed ? tr("The earlier runs could not be loaded") : tr("Never run"))); return main; }
@@ -4485,8 +4486,8 @@ function runItem(it, hasLive, running, all) {
   return h("div", {},
     h("div", { class: "run-item" }, h("span", { class: "dot " + dot }), h("div", { style: "flex:1" }, h("b", {}, it.name), all && it.org_name ? h("span", { class: "pill", style: "margin-left:8px" }, it.org_name) : null, h("div", { class: "small muted" }, itemText(it))),
       hasLive ? h("button", { class: "btn sm" + (it.status === "sign_in" ? " primary" : ""), onclick: () => { S.ui.liveFor = it.integration_id; render(); } }, it.status === "sign_in" ? tr("Sign in") : tr("Watch")) : null,
-      it.status === "choosing" && it.prompt ? h("button", { class: "btn sm primary", onclick: () => choiceDialog(it, true) }, tr("Choose")) : null,
-      it.reason === "Needs sign-in" && org && !running && can("admin") ? h("button", { class: "btn sm primary", onclick: () => startRunIn(org, it.integration_id) }, tr("Sign in")) : null,
+      it.status === "choosing" && it.prompt && may("integrations:change") ? h("button", { class: "btn sm primary", onclick: () => choiceDialog(it, true) }, tr("Choose")) : null,
+      it.reason === "Needs sign-in" && org && !running && may("integrations:change") ? h("button", { class: "btn sm primary", onclick: () => startRunIn(org, it.integration_id) }, tr("Sign in")) : null,
       it.status === "failed" && org && !running && can("editor") ? h("button", { class: "btn sm", onclick: () => startRunIn(org, it.integration_id) }, tr("Try again")) : null,
       it.log && h("button", { class: "btn sm ghost", onclick: () => { if (openLogs.has(it.integration_id)) openLogs.delete(it.integration_id); else openLogs.add(it.integration_id); logBox.style.display = openLogs.has(it.integration_id) ? "block" : "none"; } }, tr("Details"))),
     logBox);
@@ -4626,13 +4627,13 @@ function settingsShell(page, arg, extra) {
   const side = h("aside", { class: "side" },
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: tr("Back") }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
-      h("div", { class: "side-head" }, tr("General")),
+      ["general", "tags"].some(opens) && h("div", { class: "side-head" }, tr("General")),
       link("general", "sliders", tr("Settings")), can("admin") && sideNavLink("#/settings/plugins", icon("box"), tr("Plugins"), ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", tr("Tags")), link("export", "upload", tr("Export")), link("notifications", "alert", tr("Notifications")), link("people", "users", tr("People")), link("server", "server", tr("Server")), link("backup", "download", tr("Backup & Restore")),
       may("mappings:read") && h("div", { class: "side-head" }, tr("ERP")),
       link("erp-mappings", "tag", tr("Mappings")), link("erp-sync", "upload", tr("Sync")), link("erp-vendors", "users", tr("Vendors")), link("erp-bank", "building", tr("Bank Data")),
-      can("admin") && [h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
+      may("integrations:read") && [h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), may("integrations:change") && h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
       S.integrations.map((i) => h("a", { href: "#/integration/" + i.id, class: page === "integration" && arg === i.id ? "active" : "" }, integrationAvatar(i), h("span", { class: "label" }, i.name), integrationDot(i))),
-      destinationNav()]),
+      can("admin") && destinationNav()]),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, tr`Version ${S.state?.version || ""}`))));
   const pages = { general: generalSettings, plugins: () => pluginsSettings(arg, extra), plugin: () => pluginSetup(decode(arg || "")), tags: tagsSettings, export: exportSettings, notifications: notificationSettings, erp: erpSettings, "erp-mappings": () => erpPage("erp-mappings", erpMappings, decode(arg || "")), "erp-sync": () => erpPage("erp-sync", erpSync, decode(arg || "")), "erp-vendors": erpVendors, "erp-bank": erpBank, people: peopleSettings, server: serverSettings, backup: backupSettings, integration: () => integrationPage(arg) };
   const setupName = page === "plugin" ? installedPlugin(decode(arg || ""))?.name : null;
@@ -7061,6 +7062,7 @@ const PERSON_RIGHTS = [
   { label: tr("Tagging rules"), name: "rules", levels: [tr("Read"), tr("Change")] },
   { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), name: "mappings", levels: [tr("No access"), tr("Read"), tr("Change")] },
   { label: tr("Organizations"), hint: tr("Change: their settings, and add new ones"), name: "organizations", levels: [tr("No access"), tr("Read"), tr("Change")] },
+  { label: tr("Integrations"), hint: tr("Change: also their sign-in data, and signing in to websites"), name: "integrations", levels: [tr("No access"), tr("Read"), tr("Change")] },
 ];
 const personRight = ({ name, levels }, rights = []) => rights.includes(`${name}:change`) ? levels.length - 1 : rights.includes(`${name}:read`) ? levels.length - 2 : 0;
 const rightPills = (rights) => {
@@ -7079,7 +7081,7 @@ function personDialog(person, saved) {
   const rights = PERSON_RIGHTS.map((right) => ({ ...right, select: sel(String(personRight(right, person?.rights)), right.levels.map((label, level) => [String(level), label]), { "aria-label": right.label }) }));
   const settings = h("div", {}, h("div", { class: "section-title" }, tr("Settings this person may change")),
     h("div", { class: "rows key-permissions" }, rights.map((right) => rowItem(right.label, right.hint, right.select))),
-    h("p", { class: "muted small" }, tr("Only for administrators: people, server settings, backups, plugins, integrations and ERP connections.")),
+    h("p", { class: "muted small" }, tr("Only for administrators: people, server settings, backups, plugins and ERP connections.")),
     h("p", { class: "muted small" }, tr("The keys of this person never get more than this.")));
   const update = () => {
     hint.textContent = ROLE_HINTS[role.value];
@@ -7536,7 +7538,7 @@ const pluginSearchPath = (type, id) => `#/settings/plugins/${type}/${encodeURICo
 function pluginMissing(type, id, effect = "") {
   const name = id ? tr`The plugin ${id}` : tr("This plugin");
   return [h("p", { class: "notice" }, [tr`${name} is not installed.`, effect].filter(Boolean).join(" ")),
-    h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? tr("Find plugin") : tr("Browse plugins"))];
+    !can("admin") ? null : h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? tr("Find plugin") : tr("Browse plugins"))];
 }
 // Without a readable package ID, only the file name can tell which plugin it is.
 const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === type && (p.id ?? p.file.split("/").pop().replace(/\.(json|zip)$/, "")) === id;
@@ -9643,7 +9645,7 @@ function integrationPage(id) {
   const i = S.integrations.find((x) => x.id === id);
   if (!i) return h("div", { class: "content" }, h("div", { class: "card empty" }, tr("Plugin Instance Not Loaded")));
   const tab = S.ui.integTab === (i.kind === "test" ? "config" : "results") ? "autofill" : S.ui.integTab;
-  const plugin = S.plugins.find((p) => p.id === i.plugin_id);
+  const plugin = S.plugins.find((p) => p.id === i.plugin_id), changes = may("integrations:change");
   const runItemNow = S.run?.run?.items?.find((x) => x.integration_id === i.id);
   const runningThis = S.run?.running && runItemNow && ["queued", "checking", "sign_in", "options", "choosing", "collecting"].includes(runItemNow.status);
   const lr = i.last_run || {};
@@ -9659,18 +9661,18 @@ function integrationPage(id) {
         rowItem(tr("Part of Run all"), tr("Run all and automatic collecting start this integration when it is its turn."), inRun),
         i.kind === "plugin" ? rowItem(tr("Fresh browser for every run"), tr("Off (recommended): the browser keeps its cookies, so the site remembers the sign-in and collecting can run on its own at night. On: every run starts signed out; that needs the saved password (and one-time code secret) or you signing in each time."),
           h("input", { type: "checkbox", role: "switch", checked: !!i.fresh_session, "aria-label": tr("Fresh browser for every run"), onchange: async (e) => { await api("PATCH", `/api/integrations/${i.id}`, { fresh_session: e.target.checked }); toast(tr("Saved")); await reload("integrations"); } })) : null,
-        rowItem(tr("Show invoices"), tr("Only this integration's invoices in the invoice list."), h("button", { class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, tr("Open ↗"))),
+        rowItem(tr("Show invoices"), tr("Only this integration's invoices in the invoice list."), h("button", { "data-reads": true, class: "btn sm", onclick: () => goToInvoices({ integration: i.id, vendor: "" }) }, tr("Open ↗"))),
         i.kind === "plugin" ? rowItem(tr("Clear saved cookies"), tr("The browser forgets all cookies and the sign-in for this integration; the next run starts signed out."), h("button", { class: "btn sm", onclick: () => confirmBox(tr("Clear saved cookies"), tr("Forget this integration's cookies and sign-in? The next run starts signed out."), tr("Clear cookies"), async () => { await api("POST", `/api/integrations/${i.id}/forget-session`); toast(tr("Cookies cleared")); }) }, tr("Clear cookies"))) : null,
         i.kind === "email" ? rowItem(tr("Read emails again"), tr("The next run also reads emails that BillCraft has already seen. Use it to find invoices that were skipped."), h("button", { class: "btn sm", onclick: () => readMailsAgain(i) }, tr("Read again"))) : null,
         test ? rowItem(tr("Delete test invoices"), tr("All invoices that this integration made, and vendors that have no others."), h("button", { class: "btn sm danger", disabled: runningThis, onclick: () => confirmBox(tr("Delete test invoices"), tr("Delete all invoices of this integration for good? They do not go to Recently Deleted. Copies that were already exported or sent to the ERP stay there."), tr("Delete"), async () => { const { deleted } = await api("DELETE", `/api/integrations/${i.id}/test-invoices`); testComparisons.delete(i.id); toast(trn(deleted, "{0} test invoice deleted", "{0} test invoices deleted", deleted)); await reload("docs", "vendors", "state", "orgs"); render(); }) }, tr("Delete"))) : null,
         rowItem(tr("Remove integration"), test ? tr("Its invoices stay, but can no longer be exported. Delete them first if you do not need them.") : tr("Its invoices stay."), h("button", { class: "btn sm danger", onclick: () => confirmBox(tr("Remove integration"), tr`Remove ${i.name}? Its invoices stay.`, tr("Remove"), async () => { await api("DELETE", `/api/integrations/${i.id}`); await reload("integrations", "state"); location.hash = "#/invoices"; }) }, tr("Remove")))),
-      plugin ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), tr("Plugin steps")), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, tr("Edit plugin"))) : null);
+      plugin && can("admin") ? h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("code"), tr("Plugin steps")), h("pre", { class: "log mono", style: "max-height:420px" }, JSON.stringify(plugin.definition, null, 2)), h("button", { class: "btn sm", onclick: () => editPlugin(plugin.definition, plugin) }, tr("Edit plugin"))) : null);
   } else if (tab === "results") {
     tabBody = testInvoiceResults(i);
   } else {
     tabBody = h("div", { class: "card", style: "background:var(--muted)" }, els);
   }
-  const bar = ["advanced", "results"].includes(tab) ? null : saveBar(tabBody, { save, changed: tracked(collect), kept: keptTest(i.id, i.email), ...mailbox });
+  const bar = !changes || ["advanced", "results"].includes(tab) ? null : saveBar(tabBody, { save, changed: tracked(collect), kept: keptTest(i.id, i.email), ...mailbox });
   if (bar?.testRow) tabBody.append(bar.testRow);
   // A run uses the saved settings.
   const whenSaved = (action) => () => bar?.changed() ? toast(tr("Save your changes first."), true) : action();
@@ -9680,20 +9682,20 @@ function integrationPage(id) {
   const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Choices loaded") : tr`Loading choices: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Sign-in works") : tr`Sign-in test: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${serverText(lr.message)}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? serverText(lr.message) || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
   const live = (S.run?.live || []).includes(i.id);
   return Object.assign(h("div", { class: "content", style: "max-width:900px" },
-    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, tr("The settings stay, but nothing is collected until you install it."))) : null,
+    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, can("admin") ? tr("The settings stay, but nothing is collected until you install it.") : tr("The settings stay, but nothing is collected until an administrator installs it."))) : null,
     h("div", { class: "card", style: "padding:0;overflow:hidden" },
       h("div", { class: "row", style: "padding:18px 20px 6px" }, integrationAvatar(i, "avatar"),
-        h("b", { style: "font-size:17px;cursor:pointer", title: tr("Rename"), onclick: () => { const n = inp(i.name); modal(tr("Rename"), [field(tr("Name"), n)], [{ label: tr("Save"), class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", icon("pencil")),
+        h("b", !changes ? { style: "font-size:17px" } : { style: "font-size:17px;cursor:pointer", title: tr("Rename"), onclick: () => { const n = inp(i.name); modal(tr("Rename"), [field(tr("Name"), n)], [{ label: tr("Save"), class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", changes && icon("pencil")),
         plugin?.homepage ? h("a", { class: "muted small", href: plugin.homepage, target: "_blank" }, plugin.homepage.replace(/^https?:\/\//, "")) : null),
       h("div", { class: "tabs", style: "padding:0 16px;margin-bottom:0" }, tabs.map(([k, ic, l]) => h("button", { class: tab === k ? "active" : "", onclick: () => { S.ui.integTab = k; render(); } }, l))),
-      h("div", { style: "padding:18px 20px" }, tabBody),
+      h("div", { style: "padding:18px 20px" }, lockedUnless(changes, tabBody)),
       h("div", { class: "row", style: "padding:14px 20px;border-top:1px solid var(--border)" },
         h("span", { class: "dot " + (runningThis ? "green pulse" : lr.status === "failed" ? "red" : ["needs_sign_in", "needs_choice"].includes(lr.status) ? "amber" : "") }), h("span", {}, statusText), h("span", { class: "spacer" }),
-        runningThis ? h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast(tr("Stopping…")); } }, tr("Stop Run"))
+        runningThis ? (can("admin") || S.run?.run?.org_id) && h("button", { class: "btn", onclick: async () => { await api("POST", "/api/run/stop"); toast(tr("Stopping…")); } }, tr("Stop Run"))
           : h("div", { class: "row" },
-            test ? null : h("button", { class: "btn", disabled: S.state.running || !!missing, title: tr("Open the site and sign in, without collecting"), onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), tr("Test sign-in")),
+            test || !changes ? null : h("button", { class: "btn", disabled: S.state.running || !!missing, title: tr("Open the site and sign in, without collecting"), onclick: whenSaved(() => testSignIn(i.id)) }, icon("key"), tr("Test sign-in")),
             h("button", { class: "btn primary", disabled: S.state.running || !!missing, onclick: whenSaved(() => startRun("force", [i.id])) }, icon("play"), tr("Start"))))),
-    runningThis && runItemNow.status === "choosing" && runItemNow.prompt ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, tr("Choose"))) : null,
+    runningThis && runItemNow.status === "choosing" && runItemNow.prompt && changes ? h("div", { class: "card row", style: "margin-top:12px" }, h("span", {}, itemText(runItemNow)), h("span", { class: "spacer" }), h("button", { class: "btn primary", onclick: () => choiceDialog(runItemNow, true) }, tr("Choose"))) : null,
     live ? liveView(i.id, runItemNow) : null,
     runItemNow && (runningThis || runItemNow.log?.length) ? h("div", {}, h("div", { class: "section-title" }, tr("Run log")), h("div", { class: "log mono", "data-log": i.id }, (runItemNow.log || []).map(serverText).join("\n") || tr("Nothing yet"))) : null), { headActions: bar });
 }
@@ -9836,7 +9838,7 @@ async function poll() {
     if ($(".side-destinations")) await refreshDestinations();
     showNewerRelease();
     if (loginVisible) return;
-    const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt);
+    const prompts = (S.run?.run?.items || []).filter((it) => it.status === "choosing" && it.prompt && may("integrations:change"));
     // A question that is over (answered elsewhere, run stopped) closes its dialog.
     document.querySelectorAll(".modal-back[data-prompt]").forEach((b) => { if (!prompts.some((it) => it.prompt.id === b.dataset.prompt)) { b.dataset.done = "1"; b.remove(); } });
     prompts.forEach((it) => choiceDialog(it));

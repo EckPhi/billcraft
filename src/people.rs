@@ -32,6 +32,8 @@ pub const RIGHTS: &[&str] = &[
     "mappings:change",
     "organizations:read",
     "organizations:change",
+    "integrations:read",
+    "integrations:change",
 ];
 
 /// Adds what the first version of the table did not have.

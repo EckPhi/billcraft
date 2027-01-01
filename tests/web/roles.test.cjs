@@ -71,6 +71,11 @@ test('a right opens its settings pages, and nothing else', () => {
   assert.equal(run('settingsStart()'), '#/settings/tags');
   assert.equal(run('may("tags:change")'), false);
   assert.deepEqual(opened('editor', ['mappings:read', 'organizations:read']), ['general', 'erp-mappings', 'erp-sync', 'erp-vendors']);
+  // Integrations have pages of their own.
+  assert.deepEqual(opened('editor', ['integrations:read']), []);
+  assert.equal(run('settingsStart()'), undefined);
+  run('S.integrations = [{ id: "mail" }]');
+  assert.equal(run('settingsStart()'), '#/integration/mail');
   assert.deepEqual(opened('admin', []), pages);
   assert.equal(run('settingsStart()'), '#/settings/general');
 });
