@@ -158,6 +158,7 @@ test('a plugin brings its own texts, but cannot change those of BillCraft', () =
   assert.equal(serverText('Paperless: Sent without the tags A, B'), 'Paperless: Ohne die Schlagwörter A, B gesendet');
   assert.equal(serverText('Lost A'), 'Lost A');
   assert.notEqual(serverText('Unknown organization'), 'Falsch');
+  assert.equal(pluginText('Terms', { de: { Terms: 'Bedingungen' } }), 'Bedingungen');
   usePluginTexts([]);
   assert.equal(pluginText('API token'), 'API token');
 });
@@ -167,7 +168,7 @@ test('the included plugins have a translation for each text', () => {
     const { pluginText } = load([], code);
     for (const folder of ['exporters/manifests', 'ocr-plugins/manifests']) for (const file of fs.readdirSync(folder)) {
       const plugin = JSON.parse(fs.readFileSync(`${folder}/${file}`, 'utf8'));
-      const texts = [plugin.description, plugin.about, ...[...plugin.fields || [], ...plugin.settings || []].flatMap((field) => [field.label, field.hint])];
+      const texts = [plugin.name === 'Webhook' || plugin.local ? '' : plugin.name, plugin.description, plugin.about, ...[...plugin.fields || [], ...plugin.settings || []].flatMap((field) => [field.label, field.hint])];
       for (const text of texts.filter(Boolean)) assert.notEqual(pluginText(text), text, `${file}: ${text}`);
     }
   }

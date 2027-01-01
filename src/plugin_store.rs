@@ -922,6 +922,9 @@ pub struct TermsReview {
     pub package_revision: String,
     pub terms: crate::supplier::wasm::Terms,
     pub host_capability: Value,
+    /// Of the texts in the package, by language.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub translations: Value,
 }
 
 impl std::fmt::Display for TermsReview {
@@ -956,6 +959,7 @@ fn ensure_terms_confirmed(plugin: &PluginEntry, confirmation: &TermsConfirmation
             package_revision: revision,
             terms,
             host_capability: def["hostCapability"].clone(),
+            translations: def["translations"].clone(),
         }),
     }
 }

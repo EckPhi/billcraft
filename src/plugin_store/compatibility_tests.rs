@@ -18,6 +18,7 @@ fn financial_package(module: &[u8]) -> Value {
     json!({
         "id": "test-financial",
         "name": "Test financial integration",
+        "translations": {"de": {"Test": "Prüfung"}},
         "version": "1.0.0",
         "kind": "financial-integration",
         "schemaVersion": 1,

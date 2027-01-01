@@ -767,11 +767,11 @@ function destinationNav() {
     S.destinations.map(entry));
 }
 function newDestination(definition) {
-  editDestination({ type: definition.id, exporter_id: definition.id, name: definition.name, fields: {} }, true);
+  editDestination({ type: definition.id, exporter_id: definition.id, name: pluginText(definition.name), fields: {} }, true);
 }
 function addDestinationMenu(anchor) {
   const close = popup(anchor, [
-    [...exporterDefinitions().values()].map((definition) => h("button", { class: "mi", onclick: () => { close(); newDestination(definition); } }, avatar(definition.name), definition.name)),
+    [...exporterDefinitions().values()].map((definition) => h("button", { class: "mi", onclick: () => { close(); newDestination(definition); } }, avatar(definition.name), pluginText(definition.name))),
     h("hr"),
     h("button", { class: "mi muted", onclick: () => { close(); location.hash = "#/settings/plugins/exporter"; } }, icon("box"), tr("Find more exporters")),
   ]);
@@ -6473,7 +6473,7 @@ function ocrSetup(id, plugin) {
 
     const keyLabel = account ? tr("Service account (JSON file)") : tr("API key");
     const keyName = account ? tr("service account") : tr("API key");
-    const problem = settings.key_problem;
+    const problem = serverText(settings.key_problem);
     const placeholder = saved ? tr("Saved. Enter a new one to replace it.") : chosen && settings.key_source === "server" ? tr("Provided by the server") : "";
     const key = problem || info.local ? null : account ? h("input", { type: "file", accept: ".json,application/json", "aria-label": keyLabel })
       : h("input", { type: "password", autocomplete: "new-password", "aria-label": keyLabel, placeholder });
@@ -7554,13 +7554,13 @@ function pluginsSettings(type = "", focus = "") {
   const drawPending = () => pending.replaceChildren(...pendingSections((p) => inView(p, isInvoiceCollector) && matches(p.name, p.file_path, p.description)));
   const drawInstalled = () => {
     stateControls.clear();
-    const plugins = S.plugins.filter((p) => inView(p, isInvoiceCollector) && matches(p.name, p.file_path, p.description));
+    const plugins = S.plugins.filter((p) => inView(p, isInvoiceCollector) && matches(p.name, pluginText(p.name), p.file_path, p.description));
     const rows = plugins.map((p) => {
       const state = h("div", { class: "row" });
       drawState(p, state);
       stateControls.set(p, state);
       return h("div", { class: "rowi plugin-row", title: serverText(p.file_path) }, avatar(p.name, "avatar", p.homepage),
-        h("div", { class: "t" }, h("b", {}, p.name),
+        h("div", { class: "t" }, h("b", {}, pluginText(p.name)),
           h("div", { class: "d" }, [pluginKindLabel(p.kind), p.included ? tr("Included with BillCraft") : displayVersion(p.version), p.is_modified ? tr("Locally edited") : "", p.definition?.adapter ? tr("Legacy provider") : ""].filter(Boolean).join(" · ")),
           p.conflict ? h("div", { class: "plugin-incompatible" }, serverText(p.conflict)) : null),
         h("div", { class: "row plugin-actions" }, state, p.included ? null : pluginMenu(p)));
@@ -8111,7 +8111,7 @@ function supplierTermsDialog(provider, label, accept, { note, pending, returnFoc
   const { terms } = provider;
   const confirmed = checkbox(tr("I have read the terms, and they permit our setup and use"), false);
   modal(tr`Service terms for ${provider.name}`, [
-    h("p", { class: "terms-notice", dir: "auto" }, pluginText(terms.notice)),
+    h("p", { class: "terms-notice", dir: "auto" }, pluginText(terms.notice, provider.translations)),
     h("p", {}, trParts`Terms: ${supplierTermsLink(terms, terms.url)}`),
     h("p", { class: "small muted" }, tr`Last checked by the package author on ${fmtDate(terms.checkedOn)}. The terms may have changed since then.`),
     h("p", {}, tr("Destinations that receive data:")),
@@ -8982,7 +8982,7 @@ function exportSettings() {
   }
   for (const id of ids) {
     const definition = definitions.get(id);
-    const title = definition?.name || id;
+    const title = pluginText(definition?.name) || id;
     const mine = S.destinations.filter((d) => d.exporter_id === id);
     box.append(h("div", { class: "rows" },
       h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition ? pluginText(definition.description) : tr("This exporter is not installed. New invoices wait until you install it."))),

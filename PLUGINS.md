@@ -424,10 +424,11 @@ It works for every kind of plugin and covers the description, the `about` text, 
 service terms, labels, titles, hints and choices of settings, and the messages that a module returns.
 In a message, `{0}`, `{1}` and so on stand for values. Use the same ones in the translation.
 [`{+0}` and `{#0}`](docs/translations.md#messages-from-the-server) work too. A text without a
-translation appears in English. The name of a plugin is the same in every language, and so are its
-messages in notifications, in the log and on the command line.
+translation appears in English. The name of a plugin is usually the same in every language. Its messages in
+notifications, in the log and on the command line are in English.
 
-Earlier versions of BillCraft ignore the field, so it needs no `minBillCraftVersion`.
+Earlier versions of BillCraft ignore the field. Only a `financial-integration` with it needs
+`minBillCraftVersion` `2.17.0` or later.
 
 ### Financial integration packages
 

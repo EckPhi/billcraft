@@ -57,9 +57,12 @@ function usePluginTexts(plugins) {
     }
   }
 }
-/** A label, hint or description from the definition of a plugin in the chosen language. */
-function pluginText(text) {
-  const own = [pluginTexts, MESSAGES[language] || {}].find((texts) => Object.hasOwn(texts, text));
+/**
+ * A label, hint or description from the definition of a plugin in the chosen language. `translations`
+ * are those of a package that is not installed yet.
+ */
+function pluginText(text, translations) {
+  const own = [translations?.[language] || {}, pluginTexts, MESSAGES[language] || {}].find((texts) => Object.hasOwn(texts, text));
   return own ? own[text] : text;
 }
 // Texts with values, as patterns. The one with the most words of its own comes first.
