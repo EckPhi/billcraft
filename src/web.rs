@@ -1285,8 +1285,13 @@ async fn orgs(State(web): S, Extension(caller): Extension<Caller>) -> Json<Value
                         && d.deleted_at.is_none()
                         && d.status == DocStatus::Accepted)
                     .count());
-                v["integrations"] =
-                    json!(s.integrations.iter().filter(|i| i.org_id == o.id).count());
+                let own = s.integrations.iter().filter(|i| i.org_id == o.id);
+                v["integrations"] = json!(own.clone().count());
+                // The Collect page tells administrators about sign-ins for other organizations.
+                if caller.role() == Role::Admin {
+                    let collectors = own.map(|i| json!({"id": i.id, "name": i.name, "needs_sign_in": i.last_run.status == "needs_sign_in"}));
+                    v["collectors"] = json!(collectors.collect::<Vec<_>>());
+                }
                 v
             })
             .collect::<Vec<_>>())

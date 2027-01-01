@@ -470,7 +470,7 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 @media (max-width: 800px) {
   .shell, .shell.three { grid-template-columns: 1fr; height: auto; }
   .side { border-right: 0; border-bottom: 1px solid var(--border); }
-  .page-head:has(.save-bar), .modal footer:has(.save-note) { flex-wrap: wrap; }
+  .page-head:has(.save-bar), .page-head:has(.collect-scope), .modal footer:has(.save-note) { flex-wrap: wrap; }
   .save-bar { flex-wrap: wrap; margin-left: auto; } .save-note:not(:empty) { flex-basis: 100%; max-width: none; text-align: right; }
   .rowi .secret { width: 100%; }
   .rowi { flex-wrap: wrap; } .rowi input[type=text], .rowi input[type=email], .rowi input[type=password], .rowi select { width: 100%; }

@@ -60,6 +60,8 @@ dialog, so websites such as Amazon can offer their other sign-in methods.
 
 Several organizations: use the organization switcher at the top of the sidebar, or
 **Manage organizations**. Each one has its own invoices, vendors, integrations, tags and exports.
+**Collect** shows the runs of the selected organization. Administrators can switch to **All organizations**
+there, and get a notice when an integration of another organization needs a sign-in.
 
 ## People and roles
 
