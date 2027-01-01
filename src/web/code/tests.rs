@@ -146,6 +146,19 @@ async fn an_account_that_is_not_the_vendors_gets_no_code() {
         (&body["problems"], &body["notes"]),
         (&json!([]), &json!([]))
     );
+    // Each saved account of the vendor will do.
+    save("DE89370400440532013000");
+    fixture.store.update(|state| {
+        let account = crate::model::BankAccount {
+            iban: IBAN.into(),
+            bic: String::new(),
+        };
+        state.vendors[0].profile.add_account(account);
+    });
+    assert_eq!(fixture.code().await["problems"], json!([]));
+    fixture
+        .store
+        .update(|state| state.vendors[0].profile.other_accounts.clear());
     save("");
     assert_eq!(fixture.code().await["problems"], json!([]));
 }

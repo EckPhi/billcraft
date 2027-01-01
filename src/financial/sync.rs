@@ -20,6 +20,9 @@ const RETRY: i64 = 5;
 const OUTAGE: i64 = 30;
 /// Changes that nothing announces, such as a finished text extraction, are noticed this late.
 const RESCAN: Duration = Duration::from_secs(60);
+/// The pause after a scan, as a multiple of its duration. One scan that the system held up
+/// for half a second must not use up the time limits of the tests.
+const REST: u32 = if cfg!(test) { 1 } else { 20 };
 const BACKFILL_BATCH: u32 = 5;
 
 /// Looks for invoices that an unattended sync should send. It runs after changes, and takes at most
@@ -61,7 +64,7 @@ impl Scan {
             }
         }
         self.finished = Instant::now();
-        self.next = self.finished + (start.elapsed() * 20).max(Duration::from_millis(200));
+        self.next = self.finished + (start.elapsed() * REST).max(Duration::from_millis(200));
     }
 }
 
