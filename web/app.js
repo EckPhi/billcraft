@@ -1814,7 +1814,13 @@ async function deleteInvoice(d) {
   render();
 }
 
-/** An accepted invoice as it is saved. Everything that can be changed is in a window, see invoiceWindow. */
+/** Whether somebody closed the invoice without saving their changes. */
+function unsavedInvoice(d) {
+  const key = `${currentOrg}:${d.id}`;
+  return S.ui.inboxInvoiceDrafts.has(key) || Object.keys(paymentDrafts.get(key)?.changes || {}).length > 0;
+}
+
+/** An accepted invoice as it is saved. Everything that can be changed is in a window, see showInvoiceWindow. */
 function invoicePane(d) {
   // The server stops reading a scan that nobody looks at.
   openViewer?.leave();
@@ -1825,7 +1831,6 @@ function invoicePane(d) {
   const org = currentOrg, key = `${org}:${d.id}`;
   const open = () => { S.ui.editing = d.id; render(); };
   const draft = S.ui.inboxInvoiceDrafts.get(key);
-  const unsaved = draft || Object.keys(paymentDrafts.get(key)?.changes || {}).length;
   // An answer saves the type. An unsaved older choice must not undo it.
   const beforeAnswer = () => (type) => { if (type && draft?.values.type) draft.values.type = type; };
   const vendorUpdate = vendorUpdateNotice(d, async (send) => {
@@ -1869,7 +1874,7 @@ function invoicePane(d) {
           h("button", { class: "btn sm", onclick: () => exportDialog([d.id]) }, "Export")]),
         h("button", { class: "btn sm primary invoice-edit", onclick: open }, can("editor") ? "Edit" : "All details"))),
     h("div", { class: "invoice-notices" }, editable(
-      unsaved ? h("div", { class: "notice" }, h("p", {}, "You changed this invoice, but did not save it."), h("div", { class: "row" },
+      unsavedInvoice(d) ? h("div", { class: "notice" }, h("p", {}, "You changed this invoice, but did not save it."), h("div", { class: "row" },
         h("button", { class: "btn sm", onclick: open }, "Continue"),
         h("button", { class: "btn sm", onclick: () => { S.ui.inboxInvoiceDrafts.delete(key); paymentDrafts.delete(key); render(); } }, "Discard changes"))) : null,
       typeCheckNote(d, beforeAnswer), sameInvoiceNote(d, beforeAnswer), priceNotice(d), vendorUpdate.element)),
@@ -1892,25 +1897,54 @@ function invoicePayment(data) {
   return h("span", {}, PAYMENT_METHODS[method] ? `${PAYMENT_METHODS[method]} · ` : "", account);
 }
 
-/** Shows the window to edit the invoice S.ui.editing, or removes it. It is outside of the page, so that it stays while the list loads. */
+/** For a page without the app, such as the sign-in. An open window would cover it. Its changes are kept, and the next page opens it again. */
+function showInsteadOfPage(view) {
+  $(".invoice-window")?.remove();
+  $("#root").inert = false;
+  $("#root").replaceChildren(view);
+}
+
+/** Opens, updates or removes the window for the invoice S.ui.editing. It is outside of the page, so that it stays while the list loads. */
 function drawInvoiceWindow(onInvoices) {
-  const old = $(".invoice-window");
-  const loading = onInvoices && S.ui.editing && !invoiceResults?.data && !invoiceResults?.error;
-  if (old && loading) return;
-  const d = onInvoices && S.ui.editing ? invoiceResults?.data?.docs.find((doc) => doc.id === S.ui.editing) : null;
-  const oldPane = old && $(".pane", old);
-  const top = oldPane ? reviewScroller(oldPane).inboxScrollTarget ?? reviewScroller(oldPane).scrollTop : 0;
-  const focused = old?.contains(document.activeElement);
-  old?.remove();
-  $("#root").inert = Boolean(d);
-  if (!d) {
-    if (!loading) S.ui.editing = null;
-    if (old) $(".invoice-edit")?.focus({ preventScroll: true });
+  const id = onInvoices ? S.ui.editing : null;
+  if (!id) {
+    S.ui.editing = null;
+    closeInvoiceWindow();
     return;
   }
+  const request = invoiceResults;
+  if (!request?.data && !request?.error) return;
+  const listed = request.data?.docs.find((doc) => doc.id === id);
+  if (listed) return showInvoiceWindow(listed);
+  // A new tag or vendor can take the invoice out of a filtered list. Its window stays open.
+  const org = currentOrg;
+  api("POST", "/api/invoices", { ids: [id] }).then(({ docs }) => {
+    if (org !== currentOrg || S.ui.editing !== id || invoiceResults !== request || loginVisible) return;
+    if (docs[0]) return showInvoiceWindow(docs[0], true);
+    S.ui.editing = null;
+    closeInvoiceWindow();
+    toast("This invoice is no longer under All Invoices", true);
+  }).catch(fail);
+}
+
+function closeInvoiceWindow() {
+  const open = $(".invoice-window");
+  $("#root").inert = false;
+  if (!open) return;
+  open.remove();
+  $(".invoice-edit")?.focus({ preventScroll: true });
+}
+
+function showInvoiceWindow(d, unlisted = false) {
+  const old = $(".invoice-window");
+  const scroller = old && reviewScroller($(".pane", old));
+  const top = scroller ? scroller.inboxScrollTarget ?? scroller.scrollTop : 0;
+  const focused = old?.contains(document.activeElement);
   const review = {};
   const close = () => {
     if (!review.retainDraft()) return;
+    // The view of the invoice says this too, but another invoice is behind the window now.
+    if (unlisted && unsavedInvoice(d)) toast(`${d.vendor || "Unknown Vendor"} ${d.invoice_id || ""} has changes that are not saved, and the filters hide it now.`, true);
     S.ui.editing = null;
     render();
   };
@@ -1919,8 +1953,10 @@ function drawInvoiceWindow(onInvoices) {
   const element = h("div", { class: "invoice-window", onmousedown: (event) => { if (event.target === element) close(); },
     onkeydown: (event) => { if (event.key === "Escape" && !event.defaultPrevented) close(); } },
     h("div", { class: "invoice-window-box", role: "dialog", "aria-modal": "true", "aria-label": `Details of ${d.vendor || "Unknown Vendor"} ${d.invoice_id || ""}`.trim(), tabindex: -1 }, pane));
+  old?.remove();
   document.body.append(element);
-  if (old && top > 0) restoreInboxReviewScroll(reviewScroller(pane), top);
+  $("#root").inert = true;
+  if (top > 0) restoreInboxReviewScroll(reviewScroller(pane), top);
   if (!old || focused || document.activeElement === document.body) $(".invoice-window-box", element).focus({ preventScroll: true });
 }
 
@@ -2182,9 +2218,11 @@ function docPane(d, extra, review, sourceLabel) {
   };
   const save = async (accepting = false) => {
     if (saving) return stillSaving();
-    if (!accepting && payment?.savePayment && !(await payment.savePayment())) return false;
-    if (saving) return stillSaving();
     saving = true;
+    if (!accepting && payment?.savePayment && !(await payment.savePayment())) {
+      saving = false;
+      return false;
+    }
     picks.saved();
     saveError.hidden = true;
     const patch = draft();
@@ -2260,7 +2298,7 @@ function docPane(d, extra, review, sourceLabel) {
     picks.changed();
   };
   // The notice about the vendor says more about another IBAN than the note in the list.
-  const mailNote = notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : d.email?.check?.remembered;
+  const mailNote = d.status !== "pending" ? null : notAnInvoice(d) || ["waiting", "uncertain"].includes(d.email?.check?.verdict) ? mailCheckNote(d) : d.email?.check?.remembered;
   // The view behind the window has the actions and what happened after the invoice was accepted.
   const more = extra?.window ? null : h("button", { type: "button", class: "btn", "aria-haspopup": "true", onclick: () => {
     const item = (label, onclick, attrs = {}) => h("button", { type: "button", class: "mi", onclick: () => { close(); return onclick(); }, ...attrs }, label);
@@ -9099,7 +9137,7 @@ function showLogin() {
   name?.addEventListener("keydown", enter);
   pw.addEventListener("keydown", enter);
   const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server." : "Enter your name and password.");
-  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"), passkey)));
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"), passkey)));
   (name || pw).focus();
 }
 
@@ -9136,7 +9174,7 @@ function showNewAdministrator() {
   };
   const button = h("button", { class: "btn primary", style: "width:100%;justify-content:center;margin:12px 0 8px", onclick: go }, "Continue");
   for (const field of [name, password, again]) field.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
-  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Create your sign-in"),
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Create your sign-in"),
     h("p", { class: "muted small" }, account.people ? "The password of this server only adds an administrator. If you already have your own sign-in, sign out and enter your name."
       : "The password of this server is only for the setup. From now on, you sign in as an administrator with your own name and a second step."),
     name, password, again, h("p", { class: "muted small" }, "The password needs at least 10 characters."), button,
@@ -9151,7 +9189,7 @@ function showSecondStep() {
   loginVisible = "setup";
   const saved = async () => { S.state = null; await start(); };
   const wide = "width:100%;justify-content:center;margin-top:8px", works = passkeysWork();
-  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Set up a second step"),
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Set up a second step"),
     h("p", { class: "muted small" }, "Administrators can change everything, so a password alone is not enough for them. Choose one now. You can add the other one later under your account."),
     h("button", { class: `btn${works ? " primary" : ""}`, style: wide, disabled: !works, onclick: () => passkeyDialog(saved) }, icon("key"), "Add a passkey"),
     h("button", { class: `btn${works ? "" : " primary"}`, style: wide, onclick: () => codesDialog(saved).catch(fail) }, "Use codes from an app"),
@@ -9161,7 +9199,7 @@ function showSecondStep() {
 
 /** Someone signed in, but sees no organization yet. */
 function showNoOrganization(message) {
-  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "No access yet"), h("p", { class: "muted small" }, message),
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "No access yet"), h("p", { class: "muted small" }, message),
     h("button", { class: "btn", onclick: () => start() }, "Try again"), " ", h("button", { class: "btn", onclick: signOut }, "Sign out"))));
 }
 async function signOut() { await fetch(instancePath("/api/logout"), { method: "POST" }); location.reload(); }
@@ -9208,7 +9246,7 @@ async function poll() {
     // Drawing the page again would drop a running test. A finished one stays.
     const testing = !!$(".test-row.testing");
     window.__lastSig = sig;
-    const busy = testing || !!$(".modal-back") || !!$(".menu") || vncOpen || !!$(".save-bar.unsaved");
+    const busy = testing || !!$(".modal-back") || !!$(".invoice-window") || !!$(".menu") || vncOpen || !!$(".save-bar.unsaved");
     if (!typing && !busy && !(a === "settings" && section === "backup") && (a === "collect" || a === "integration" || changed)) {
       renderInPlace();
     }
@@ -9233,7 +9271,7 @@ async function start() {
   } catch (e) {
     if (e.data?.needsAdministrator || e.data?.needsSecondStep) return;
     if (e.status === 403) { loginVisible = false; showNoOrganization(e.message); }
-    else if (e.message !== "Please sign in") $("#root").replaceChildren(h("div", { class: "boot" }, "Could not load: " + e.message));
+    else if (e.message !== "Please sign in") showInsteadOfPage(h("div", { class: "boot" }, "Could not load: " + e.message));
   }
 }
 start();

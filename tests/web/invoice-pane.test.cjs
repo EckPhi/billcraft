@@ -23,7 +23,7 @@ async function pane(doc, data = {}, { role = 'editor', draft, vendors = [] } = {
     paymentCode: () => ({ element: 'the QR code', update() {} }), render: () => calls.push(['render']), reload: async () => {},
     api: async (method, url) => { calls.push([method, url]); return { review: { fields: {} }, ...data }; },
   });
-  for (const [from, to] of [['const PAYMENT_METHODS', '\n'], ['/** What the invoice says about its vendor, as', '/** Shows the window to edit'], ['const PAYMENT_FIELDS', '\n'],
+  for (const [from, to] of [['const PAYMENT_METHODS', '\n'], ['/** What the invoice says about its vendor, as', '/** For a page without the app'], ['const PAYMENT_FIELDS', '\n'],
     ['/** What the document says about a payment, as one', '/** A company name without'], ['const decimalKey', '\n'], ['function invoiceBankAccounts(', 'function vendorBankAccountOptions('], ['const INVOICE_VENDOR_FIELDS', ';']]) {
     vm.runInContext(part(from, to), ctx);
   }

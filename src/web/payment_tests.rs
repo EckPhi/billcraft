@@ -1248,7 +1248,7 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
     browser.eval("location.hash = '#/invoices'").await?;
     wait_for(&browser, "!!document.querySelector('.inv-row')").await?;
     browser
-        .eval("document.querySelector('.inv-row').click()")
+        .eval("document.querySelector('.inv-row').click(); document.querySelector('.invoice-edit').click()")
         .await?;
     wait_for(&browser, r#"document.querySelector('[aria-label="Unit price 2"]')?.value === "10.00000000000000001""#).await?;
     assert_eq!(
@@ -1269,12 +1269,12 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
     wait_for(
         &browser,
         r#"(() => {
-        const all = [...document.querySelectorAll('.invoice-detail-form input[type="date"]')];
+        const all = [...document.querySelectorAll('.invoice-window .review-scroll input[type="date"]')];
         // BillCraft reads the service period itself, so the template does not hide it.
         const service = (input) => !!input.getAttribute("aria-label")?.startsWith("Service");
         const dates = all.filter((input) => !service(input));
         return all.some(service) && dates.length === 2 && dates[0].getAttribute("aria-label") === "Due date"
-            && dates[0].closest("section") === dates[1].closest("section");
+            && dates[0].closest(".grid2") === dates[1].closest(".grid2");
     })()"#,
     )
     .await?;
@@ -1929,7 +1929,7 @@ async fn mistral_template_validates_saves_and_resets_per_organization() -> anyho
 
 #[tokio::test]
 #[ignore = "requires Chromium and Poppler; run explicitly in browser CI"]
-async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> anyhow::Result<()> {
+async fn field_sources_survive_review_and_acceptance() -> anyhow::Result<()> {
     use crate::payment::{invoice::Suggestion, Analysis, Candidate, Evidence, Instruction};
     use std::time::Duration;
 
@@ -2074,17 +2074,64 @@ async fn inbox_field_sources_survive_review_and_disappear_after_acceptance() -> 
     browser
         .eval("document.querySelector('.inv-row .v').click()")
         .await?;
-    wait(r#"input('Invoice ID')?.value === '007' && input('Your Amount to pay')?.value === '15.00' &&
-        !document.querySelector('.pane [data-field-source], .pane .payment-selection') &&
-        [...document.querySelectorAll('.payment-review summary')].some(summary => summary.textContent === 'Payment evidence')"#).await?;
+    // The accepted invoice has no form until somebody opens the window with it.
+    wait(
+        r#"document.querySelector('.invoice-head')?.textContent.includes('007') &&
+        document.querySelector('.invoice-facts') && !document.querySelector('.pane input[type=text]')"#,
+    )
+    .await?;
     browser
-        .eval("document.querySelector('.payment-review summary').click()")
+        .eval("document.querySelector('.invoice-edit').click()")
         .await?;
-    wait(r#"document.querySelector('.payment-review details[open]')?.textContent.includes('Saved QR Amount to pay')"#).await?;
+    wait(
+        r#"!!document.querySelector('.invoice-window') && document.getElementById('root').inert &&
+        input('Invoice ID')?.value === '007' && source('Invoice ID') === 'Manual' &&
+        input('Your Amount to pay')?.value === '15.00' && source('Your Amount to pay') === 'QR' &&
+        !!document.querySelector('[aria-label="Source for Amount to pay, page 2"]') &&
+        !!button('Saved Amount to pay evidence · page 2')"#,
+    )
+    .await?;
+    // A value of the document that is chosen here keeps its source as in the Inbox.
     browser
-        .eval("button('Saved Amount to pay evidence · page 2').click()")
+        .eval(r#"document.querySelector('[aria-label="Use OCR value 101 for Invoice ID"]').click(); button('Save').click()"#)
         .await?;
-    wait("document.querySelector('dialog[open]')?.textContent.includes('Open original PDF') === true").await?;
+    wait(
+        r#"!document.querySelector('.invoice-window') && !document.getElementById('root').inert &&
+        document.querySelector('.invoice-head')?.textContent.includes('101')"#,
+    )
+    .await?;
+    browser
+        .eval("document.querySelector('.invoice-edit').click()")
+        .await?;
+    wait("input('Invoice ID')?.value === '101' && source('Invoice ID') === 'OCR'").await?;
+
+    // The sign-in must not be behind the window, and the changes are still there after it.
+    browser
+        .eval(
+            "input('Invoice ID').value = '102'; input('Invoice ID').dispatchEvent(new Event('input')); showLogin()",
+        )
+        .await?;
+    wait(
+        r#"!document.querySelector('.invoice-window') && !document.getElementById('root').inert &&
+        !!document.querySelector('.login')"#,
+    )
+    .await?;
+    browser.eval("loginVisible = false; render()").await?;
+    wait("input('Invoice ID')?.value === '102'").await?;
+
+    // Another vendor or tag can take the invoice out of the filtered list, but not out of the window.
+    browser
+        .eval("S.ui.search = 'nothing has this'; render()")
+        .await?;
+    wait("!document.querySelector('.inv-row') && invoiceResults.data?.total === 0").await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait("input('Invoice ID')?.value === '102'").await?;
+    browser.eval("button('Close').click()").await?;
+    wait(
+        r#"!document.querySelector('.invoice-window') &&
+        document.getElementById('toasts').textContent.includes('has changes that are not saved')"#,
+    )
+    .await?;
     Ok(())
 }
 

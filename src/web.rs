@@ -2352,7 +2352,7 @@ async fn doc_patch(
     }
     use crate::invoice_details::{Details, Field};
     use crate::payment::invoice::{field_values, record_field_sources, FieldSource};
-    let mut field_sources: BTreeMap<String, Option<FieldSource>> = v
+    let field_sources: BTreeMap<String, Option<FieldSource>> = v
         .get("invoice_field_sources")
         .map(|sources| serde_json::from_value(sources.clone()))
         .transpose()
@@ -2403,11 +2403,10 @@ async fn doc_patch(
             merged.service_period().map_err(bad)?;
         }
     }
-    let evidence = if current.status == DocStatus::Pending
-        && field_sources
-            .values()
-            .flatten()
-            .any(|source| source.page().is_some())
+    let evidence = if field_sources
+        .values()
+        .flatten()
+        .any(|source| source.page().is_some())
     {
         payment::review_data(&web, &current)?
     } else {
@@ -2524,9 +2523,6 @@ async fn doc_patch(
             } else if reviewed("vendor") && vendor_name.as_deref() == Some("") {
                 d.vendor.clear();
                 vendor_changed = d.vendor_id.take().is_some();
-            }
-            if d.status != DocStatus::Pending {
-                field_sources.clear();
             }
             record_field_sources(d, &previous_fields, field_sources, &evidence).map_err(|field| {
                 let field = if field == "invoice_id" { "Invoice ID".into() } else { field.replace('_', " ") };
