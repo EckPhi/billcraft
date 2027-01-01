@@ -20,6 +20,7 @@ mod cli_commands;
 mod cli_credentials;
 mod cli_error;
 mod cli_profiles;
+mod cli_settings;
 mod cli_work;
 mod database;
 #[cfg(feature = "desktop")]

@@ -7,7 +7,7 @@ use crate::{
     api_client::ApiClient,
     cli_error::{classify, fail, kind_of, CliError, ErrorKind},
     cli_profiles::{config_path, Profile, Profiles},
-    cli_work,
+    cli_settings, cli_work,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
@@ -16,7 +16,11 @@ use std::{
     path::PathBuf,
 };
 
-pub const HELP: &str = "Terminal interface:\n  billcraft tui [--profile NAME] [--theme light|dark] [--plain] [--no-animations]\n                            the Inbox, open questions and PDFs in the terminal (not on Windows)\n\nAutomation:\n  billcraft profile add NAME --url URL --org ID [--credential-env NAME | --credential-file PATH] [--replace]\n  billcraft profile list [--json]\n  billcraft profile default NAME\n  billcraft profile remove NAME\n  billcraft [--profile NAME] status [--json]\n  billcraft [--profile NAME] invoices list [--json]\n  billcraft [--profile NAME] invoices upload PDF [--metadata FILE] [--auto-export] [--json]\n  billcraft [--profile NAME] collect [--mode ready|smart|force] [--only ID,ID] [--json]\n\nDaily work (add --json for programs; the credential needs the scopes read and edit, or read and erp for erp):\n  billcraft invoices list [--status pending|accepted|ignored|all] [--search TEXT]\n                            pending is the Inbox and says why each one waits\n  billcraft invoices show ID              values, source, tags, suggestions, questions, ERP state\n  billcraft invoices text ID              text of the PDF\n  billcraft invoices pdf ID [--output FILE]\n  billcraft invoices set ID [--vendor NAME [--new-vendor]] [--number N] [--date DATE] [--total N] [--net N]\n                            [--taxes RATE:NET:TAX,...] [--currency EUR] [--due DATE] [--service-from DATE]\n                            [--service-through DATE] [--payment transfer|direct_debit|paid]\n                            [--type invoice|refund|other] [--note TEXT] [--tag NAME,NAME] [--remove-tag NAME,NAME]\n  billcraft invoices accept ID... [--incomplete]\n  billcraft invoices ignore ID...\n  billcraft invoices reopen ID...         back to the Inbox\n  billcraft questions list [--all]\n  billcraft questions answer ID --type invoice|refund|other\n  billcraft questions answer ID --same keep-this|keep-other|different --other DOCUMENT\n                                          (keep moves the other one to the trash)\n  billcraft questions answer ID --decision acknowledge|ignore|reopen [--reason TEXT]\n  billcraft vendors list\n  billcraft vendors set NAME_OR_ID [--name NAME] [--email MAIL] [--website URL] [--address TEXT] [--tax-id ID] [--vat-id ID]\n  billcraft tags list\n  billcraft erp list\n  billcraft erp mappings [--erp NAME] [--all]     only what is missing, without --all\n  billcraft erp preview ID... [--erp NAME]        shows a code for each invoice that can be sent\n  billcraft erp send CODE...\n  billcraft erp status [ID...]                   draft, posted, settled or paid in each ERP; all invoices without ID\n  billcraft erp failed [--erp NAME]\n  billcraft erp retry ID [--erp NAME]\n  billcraft erp cancel ID [--erp NAME]\n\nAccepting an invoice also starts the exports and ERP transfers that are set to run automatically.\nDates are YYYY-MM-DD, numbers use a dot.\n\nThe profile selects the server and organization: --profile NAME, else the configured default.\nExport is opt-in: uploads are only exported with --auto-export and complete metadata.\nCredentials: --credential-file PATH, else the profile's own source, else BC_API_TOKEN or BC_API_TOKEN_FILE.\nConfiguration: BC_CLI_CONFIG overrides the CLI profiles file. No token values in arguments.\n\n--json prints one JSON document on stdout ({\"ok\": true, ...} or {\"ok\": false, \"error\": {\"code\", \"message\"}});\ndiagnostics go to stderr. Exit codes: 0 ok, 1 internal, 2 usage or rejected request, 3 configuration\nor credential, 4 authentication or permission, 5 not found, 6 collection already running\nor changed in the meantime,\n7 server unreachable, 8 server error.";
+const HELP: &str = "Terminal interface:\n  billcraft tui [--profile NAME] [--theme light|dark] [--plain] [--no-animations]\n                            the Inbox, open questions and PDFs in the terminal (not on Windows)\n\nAutomation:\n  billcraft profile add NAME --url URL --org ID [--credential-env NAME | --credential-file PATH] [--replace]\n  billcraft profile list [--json]\n  billcraft profile default NAME\n  billcraft profile remove NAME\n  billcraft [--profile NAME] status [--json]\n  billcraft [--profile NAME] invoices list [--json]\n  billcraft [--profile NAME] invoices upload PDF [--metadata FILE] [--auto-export] [--json]\n  billcraft [--profile NAME] collect [--mode ready|smart|force] [--only ID,ID] [--json]\n\nDaily work (add --json for programs; the credential needs the scopes read and edit, or read and erp for erp):\n  billcraft invoices list [--status pending|accepted|ignored|all] [--search TEXT]\n                            pending is the Inbox and says why each one waits\n  billcraft invoices show ID              values, source, tags, suggestions, questions, ERP state\n  billcraft invoices text ID              text of the PDF\n  billcraft invoices pdf ID [--output FILE]\n  billcraft invoices set ID [--vendor NAME [--new-vendor]] [--number N] [--date DATE] [--total N] [--net N]\n                            [--taxes RATE:NET:TAX,...] [--currency EUR] [--due DATE] [--service-from DATE]\n                            [--service-through DATE] [--payment transfer|direct_debit|paid]\n                            [--type invoice|refund|other] [--note TEXT] [--tag NAME,NAME] [--remove-tag NAME,NAME]\n  billcraft invoices accept ID... [--incomplete]\n  billcraft invoices ignore ID...\n  billcraft invoices reopen ID...         back to the Inbox\n  billcraft questions list [--all]\n  billcraft questions answer ID --type invoice|refund|other\n  billcraft questions answer ID --same keep-this|keep-other|different --other DOCUMENT\n                                          (keep moves the other one to the trash)\n  billcraft questions answer ID --decision acknowledge|ignore|reopen [--reason TEXT]\n  billcraft vendors list\n  billcraft vendors set NAME_OR_ID [--name NAME] [--email MAIL] [--website URL] [--address TEXT] [--tax-id ID] [--vat-id ID]\n  billcraft tags list\n  billcraft erp list\n  billcraft erp mappings [--erp NAME] [--all]     only what is missing, without --all\n  billcraft erp preview ID... [--erp NAME]        shows a code for each invoice that can be sent\n  billcraft erp send CODE...\n  billcraft erp status [ID...]                   draft, posted, settled or paid in each ERP; all invoices without ID\n  billcraft erp failed [--erp NAME]\n  billcraft erp retry ID [--erp NAME]\n  billcraft erp cancel ID [--erp NAME]\n\nAccepting an invoice also starts the exports and ERP transfers that are set to run automatically.\nDates are YYYY-MM-DD, numbers use a dot.\n\nThe profile selects the server and organization: --profile NAME, else the configured default.\nExport is opt-in: uploads are only exported with --auto-export and complete metadata.\nCredentials: --credential-file PATH, else the profile's own source, else BC_API_TOKEN or BC_API_TOKEN_FILE.\nConfiguration: BC_CLI_CONFIG overrides the CLI profiles file. No token values in arguments.\n\n--json prints one JSON document on stdout ({\"ok\": true, ...} or {\"ok\": false, \"error\": {\"code\", \"message\"}});\ndiagnostics go to stderr. Exit codes: 0 ok, 1 internal, 2 usage or rejected request, 3 configuration\nor credential, 4 authentication or permission, 5 not found, 6 collection already running\nor changed in the meantime,\n7 server unreachable, 8 server error.";
+
+pub fn help() -> String {
+    format!("{HELP}\n\n{}", cli_settings::HELP)
+}
 
 /// Options of the remote commands that take a value.
 const VALUES: &[&str] = &[
@@ -30,6 +34,11 @@ const VALUES: &[&str] = &[
     "--only",
     "--theme",
 ];
+
+fn takes_value(option: &str) -> bool {
+    let lists = [VALUES, cli_work::VALUES, cli_settings::VALUES];
+    lists.iter().any(|list| list.contains(&option))
+}
 
 pub(crate) struct Args {
     words: Vec<String>,
@@ -47,7 +56,19 @@ impl Args {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--json" | "--replace" | "--auto-export" | "--all" | "--new-vendor" | "--incomplete" | "--plain" | "--no-animations" => { ensure!(result.flags.insert(arg.clone()), "Duplicate option"); }
-                name if VALUES.contains(&name) || cli_work::VALUES.contains(&name) => {
+                name if cli_settings::FLAGS.contains(&name) => {
+                    ensure!(result.flags.insert(arg.clone()), "Duplicate option");
+                }
+                name if cli_settings::REPEATED.contains(&name) => {
+                    let value = args.next().filter(|v| !v.starts_with("--") && !v.trim().is_empty()).context("Missing option value")?;
+                    let value = value.replace(['\r', '\n'], " ");
+                    let values = result.values.entry(arg.clone()).or_default();
+                    if !values.is_empty() {
+                        values.push('\n');
+                    }
+                    *values += &value;
+                }
+                name if takes_value(name) => {
                     // A credit note has a negative amount.
                     let number = |v: &str| v.strip_prefix('-').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
                     let value = args.next().filter(|v| (!v.starts_with('-') || number(v)) && !v.is_empty()).context("Missing option value")?;
@@ -101,7 +122,7 @@ pub fn run_cli() -> Result<bool> {
             "--data" | "--data-dir" | "--host" | "--port" | "--instance" => {
                 words.next();
             }
-            _ if VALUES.contains(&arg) || cli_work::VALUES.contains(&arg) => {
+            _ if takes_value(arg) || cli_settings::REPEATED.contains(&arg) => {
                 words.next();
             }
             _ if arg.starts_with('-') => {}
@@ -123,6 +144,7 @@ pub fn run_cli() -> Result<bool> {
                 | "questions"
                 | "vendors"
                 | "tags"
+                | "rules"
                 | "erp"
                 | "tui"
         )
@@ -137,11 +159,12 @@ pub fn run_cli() -> Result<bool> {
     }
     let json = args.iter().any(|a| a == "--json");
     if args.iter().any(|a| a == "--help" || a == "-h") {
+        let help = help();
         // Keep the --json contract: stdout is always exactly one JSON document.
         if json {
-            println!("{}", json!({"ok": true, "help": HELP}));
+            println!("{}", json!({"ok": true, "help": help}));
         } else {
-            println!("{HELP}");
+            println!("{help}");
         }
         return Ok(true);
     }
@@ -209,6 +232,7 @@ fn execute(raw: &[String]) -> Result<Output> {
             Operation::Status => Ok(status(client.json(Method::GET, "/api/run", None).await?)),
             Operation::Invoices => all_invoices(&client).await,
             Operation::Work(work) => cli_work::run(&client, work).await,
+            Operation::Settings(settings) => cli_settings::run(&client, settings).await,
             Operation::Upload {
                 pdf,
                 metadata,
@@ -325,9 +349,13 @@ fn operation(args: &mut Args, words: &[&str]) -> Result<Operation> {
             );
             Operation::Collect { mode, only }
         }
-        words => match cli_work::parse(args, words)? {
-            Some(work) => Operation::Work(work),
-            None => bail!("Invalid automation command; use --help"),
+        // Names of tags and rules can contain anything, IDs of invoices cannot.
+        words => match cli_settings::parse(args, words)? {
+            Some(settings) => Operation::Settings(settings),
+            None => match cli_work::parse(args, words)? {
+                Some(work) => Operation::Work(work),
+                None => bail!("Invalid automation command; use --help"),
+            },
         },
     };
     args.finish()?;
@@ -642,6 +670,7 @@ enum Operation {
     Status,
     Invoices,
     Work(cli_work::Work),
+    Settings(cli_settings::Settings),
     Upload {
         pdf: PathBuf,
         metadata: Option<PathBuf>,

@@ -87,6 +87,32 @@ billcraft erp retry ID
 - `questions list` contains unpaid invoices and other payment data only if the credential also has
   the `finance` scope.
 
+### Managing tags and tagging rules
+
+These commands change settings. The key needs the scope `tags:change` or `rules:change`, and an administrator has to
+allow it once under **Settings → Server → Programs may read and change settings**. Also give the key `read`, and `edit`
+if it should find vendors by name; otherwise use their IDs.
+
+```sh
+billcraft tags group add "Cost center" --requirement warning   # or optional, error
+billcraft tags add House --group "Cost center"
+billcraft tags rename "Cost center/House" --name "Old house"
+billcraft tags remove "Old house"                 # asks for --yes if invoices have this tag
+
+billcraft rules list
+billcraft rules add "Power for the house" --vendor Acme --pdf-text "Main Street 1" --tag "Cost center/House"
+billcraft rules set "Power for the house" --name "Power" --tag "Cost center/House,Energy"
+billcraft rules move Power --to 1                 # the first matching rule decides about the tag of a group
+billcraft rules disable Power
+billcraft rules preview --since 2026-01-01        # what the rules would change on existing invoices, and a code
+billcraft rules apply CODE
+```
+
+- An invoice has to meet all conditions of a rule. `--subject` and `--pdf-text` can be given several times.
+- `rules set` with a condition replaces all conditions of the rule, and `--tag` replaces all of its tags.
+- A changed rule only affects new invoices. `rules preview` and `rules apply` run the rules again on existing ones. Tags
+  that somebody chose stay. The code stops working if invoices, tags or rules change in the meantime.
+
 ### States in the ERP
 
 `erp status` says for each ERP where an invoice stands, as far as BillCraft knows it. It does not ask
@@ -155,7 +181,7 @@ organization, or in all that you see, including new ones. You can change its per
 | Payment data | `finance` | The [read API for invoices and payments](#read-api-for-invoices-and-payments): amounts, tags, service periods and payment status, without files or bank details |
 | Notices from the ERP | `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
 | Tags: Change | `tags:change` | Create, rename and delete tags and their groups |
-| Tagging rules: Read | `rules:read` | Read the tagging rules |
+| Tagging rules: Read | `rules:read` | Read the tagging rules, and the tags that they name |
 | Tagging rules: Change | `rules:change` | Create, change, order and delete tagging rules, and apply them to existing invoices |
 
 - **Never more than its owner.** Every request checks the role, the rights and the organizations of the person again.
@@ -212,6 +238,12 @@ the server and organization the request actually went to, plus:
 | `invoices accept`, `ignore`, `reopen` | `changed`, `documents: [{id, status}]`, `same_invoice`: documents that wait for that question |
 | `questions list` | `questions: [{id, kind, detail, document, vendor, invoice_number, state, …}]` |
 | `vendors list`, `tags list` | `vendors`; `tags` (with `label`, such as `Cost center/House`) and `groups` |
+| `tags add`, `rename`, `tags group add`, `set` | `tag` or `group` as saved |
+| `tags remove` | `removed`: its ID, `invoices` that had it, `disabled_rules`: names of the rules left without a tag |
+| `tags group remove`, `rules remove` | `removed`: the ID |
+| `rules list` | `rules`, each with `position`, `conditions`, `summary` (the conditions in words), `tags` (IDs) and `tag_labels` |
+| `rules add`, `set`, `enable`, `disable`, `move` | `rule` as saved; for `move`, `rule_id` and `position` |
+| `rules preview`, `apply` | `code` (`null` after `apply`) and `report`: `invoices`, `effective_changed`, `overrides_kept`, `undecided`, `listed`, … |
 | `erp list`, `mappings` | `connections`; `mappings: [{erp, kind, name, missing, target, …}]` |
 | `erp preview` | `erp`, `invoices: [{id, status, findings, code, transfer_issue, …}]`, `stopped`: why later invoices are missing, or `null` |
 | `erp send`, `status`, `failed` | `transfers`; `bank_data` and `invoices` (see [States in the ERP](#states-in-the-erp)); `problems: [{erp, problem, entry}]` |

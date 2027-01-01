@@ -1,5 +1,6 @@
 //! Remote commands for the daily work on invoices, so that a program needs no web page.
-//! Settings, bank details of vendors and deleting for good stay in the web interface.
+//! Commands for settings are in `cli_settings`. Bank details of vendors and deleting for good stay in the
+//! web interface.
 use crate::{
     api_client::ApiClient,
     cli_commands::{invalid_response, invoice_lines, or_dash, str_of, Args, Output},
@@ -309,7 +310,7 @@ fn distinct(ids: &[&str]) -> Result<Vec<String>> {
     Ok(list)
 }
 
-fn names(list: Option<String>) -> Vec<String> {
+pub fn names(list: Option<String>) -> Vec<String> {
     let list = list.unwrap_or_default();
     let names = list.split(',').map(str::trim);
     let names = names.filter(|name| !name.is_empty());
@@ -432,6 +433,14 @@ pub async fn run(client: &ApiClient, work: Work) -> Result<Output> {
             for tag in &tags {
                 text += &format!("\n  {}  {}", str_of(&tag["label"]), str_of(&tag["id"]));
             }
+            for group in groups.as_array().into_iter().flatten() {
+                text += &format!(
+                    "\nGroup {}  {}  {}",
+                    str_of(&group["name"]),
+                    str_of(&group["requirement"]),
+                    str_of(&group["id"])
+                );
+            }
             Ok(Output {
                 value: json!({ "tags": tags, "groups": groups }),
                 text,
@@ -481,15 +490,15 @@ pub async fn run(client: &ApiClient, work: Work) -> Result<Output> {
     }
 }
 
-async fn get(client: &ApiClient, path: &str) -> Result<Value> {
+pub async fn get(client: &ApiClient, path: &str) -> Result<Value> {
     client.explained(Method::GET, path, None).await
 }
 
-async fn post(client: &ApiClient, path: &str, body: Value) -> Result<Value> {
+pub async fn post(client: &ApiClient, path: &str, body: Value) -> Result<Value> {
     client.explained(Method::POST, path, Some(body)).await
 }
 
-fn list(value: Value) -> Result<Vec<Value>> {
+pub fn list(value: Value) -> Result<Vec<Value>> {
     match value {
         Value::Array(list) => Ok(list),
         _ => Err(invalid_response().into()),
@@ -497,7 +506,7 @@ fn list(value: Value) -> Result<Vec<Value>> {
 }
 
 /// The ID of the entry with this ID or name. `names` are all names that mean the entry.
-fn find(
+pub fn find(
     entries: &[Value],
     wanted: &str,
     what: &str,
@@ -837,7 +846,7 @@ async fn reply(client: &ApiClient, id: &str, answer: Answer) -> Result<Output> {
 }
 
 /// The tags, each with the `label` "Group/Name", and the groups.
-async fn tags(client: &ApiClient) -> Result<(Vec<Value>, Value)> {
+pub async fn tags(client: &ApiClient) -> Result<(Vec<Value>, Value)> {
     let mut value = get(client, "/api/tags").await?;
     let groups = value["groups"].take();
     let mut tags = list(value["tags"].take())?;
@@ -866,7 +875,7 @@ async fn tag_labels(client: &ApiClient, doc: &Value) -> Result<Vec<String>> {
     Ok(used.map(|tag| str_of(&tag["label"]).to_owned()).collect())
 }
 
-fn tag_names(tag: &Value) -> Vec<String> {
+pub fn tag_names(tag: &Value) -> Vec<String> {
     vec![str_of(&tag["name"]).into(), str_of(&tag["label"]).into()]
 }
 

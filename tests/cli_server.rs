@@ -383,3 +383,105 @@ async fn an_invoice_is_reviewed_without_the_web_page() {
     reader.fails(&["invoices", "accept", id], 4, "auth");
     assert!(cli.untouched_local_storage());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tags_and_rules_are_managed_without_the_web_page() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let scopes = ["read", "edit", "upload", "tags:change", "rules:change"];
+    let (org, token) = provision(&server, &scopes).await;
+    let cli = Cli::new(&token);
+    cli.add_profile("test", &server.url, &org);
+    cli.json(&["profile", "default", "test"], 0);
+    let refused = cli.json(&["tags", "add", "House"], 4);
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Settings, Server"), "{message}");
+    let (cookie, _) = admin(&server).await;
+    let settings = reqwest::Client::new()
+        .put(format!("{}/api/settings", server.url))
+        .header("cookie", &cookie)
+        .json(&json!({"programs_manage_settings": true}));
+    assert!(settings.send().await.unwrap().status().is_success());
+
+    let group = ["tags", "group", "add", "Cost center"];
+    let group = cli.json(&[&group[..], &["--requirement", "warning"]].concat(), 0);
+    assert_eq!(group["group"]["requirement"], "warning");
+    cli.fails(&["tags", "group", "set", "cost center"], 2, "usage");
+    let rename = ["tags", "group", "set", "cost center", "--name", "Place"];
+    assert_eq!(cli.json(&rename, 0)["group"]["requirement"], "warning");
+    cli.json(&["tags", "add", "Hose", "--group", "place"], 0);
+    cli.json(&["tags", "rename", "Place/Hose", "--name", "House"], 0);
+    cli.json(&["tags", "add", "Checked"], 0);
+    cli.fails(&["tags", "add", "checked"], 2, "rejected");
+    cli.fails(&["tags", "add", "x", "--group", "Plaec"], 5, "not_found");
+
+    let pdf = cli.file("one.pdf", "%PDF-1.4\n% rules\n");
+    let uploaded = cli.upload(&pdf, None, false);
+    let id = uploaded["document_id"].as_str().unwrap();
+    let vendor = ["--vendor", "Acme", "--new-vendor", "--date", "2026-12-01"];
+    cli.json(&[&["invoices", "set", id][..], &vendor].concat(), 0);
+
+    cli.fails(&["rules", "add", "Acme", "--tag", "House"], 2, "usage");
+    let missing = ["rules", "add", "x", "--vendor", "Acem", "--tag", "House"];
+    cli.fails(&missing, 5, "not_found");
+    let add = ["rules", "add", "Acme", "--vendor", "acme", "--tag"];
+    let rule = cli.json(&[&add[..], &["House,Checked"]].concat(), 0);
+    assert_eq!(rule["rule"]["enabled"], true);
+    let texts = ["--pdf-text", "- a, b", "--pdf-text", "c", "--subject", "d"];
+    let other = ["rules", "add", "Other", "--tag", "House", "--disabled"];
+    cli.json(&[&other[..], &texts].concat(), 0);
+    cli.json(&["rules", "move", "other", "--to", "1"], 0);
+    let rules = cli.json(&["rules", "list"], 0);
+    let (first, second) = (&rules["rules"][0], &rules["rules"][1]);
+    assert_eq!(first["name"], "Other");
+    assert_eq!(first["enabled"], false);
+    assert_eq!(
+        first["summary"],
+        json!([
+            "subject contains \"d\"",
+            "PDF contains \"- a, b\"",
+            "PDF contains \"c\""
+        ])
+    );
+    assert_eq!(second["position"], 2);
+    assert_eq!(second["summary"], json!(["vendor is Acme"]));
+    assert_eq!(second["tag_labels"], json!(["Place/House", "Checked"]));
+
+    // A preview changes nothing, and its code only works while nothing else changed.
+    let none = ["rules", "preview", "--since", "2027-01-01"];
+    let none = cli.json(&[&none[..], &["--without-undated"]].concat(), 0);
+    assert_eq!(none["report"]["invoices"], 0);
+    let preview = cli.json(&["rules", "preview", "--since", "2026-12-01"], 0);
+    assert_eq!(preview["report"]["effective_changed"], 1);
+    let old = preview["code"].as_str().unwrap();
+    cli.json(&["rules", "set", "Acme", "--tag", "House"], 0);
+    cli.fails(&["rules", "apply", old], 6, "conflict");
+    cli.fails(&["rules", "apply", "x"], 2, "usage");
+    let preview = cli.json(&["rules", "preview"], 0);
+    let code = preview["code"].as_str().unwrap();
+    let applied = cli.json(&["rules", "apply", code], 0);
+    assert_eq!(applied["report"]["applied"], true);
+    let shown = cli.json(&["invoices", "show", id], 0);
+    assert_eq!(shown["tags"], json!(["Place/House"]));
+
+    cli.json(&["rules", "disable", "Acme"], 0);
+    cli.json(&["rules", "enable", "Acme"], 0);
+    cli.json(&["rules", "remove", "Other"], 0);
+    cli.fails(&["tags", "remove", "House"], 2, "usage");
+    let removed = cli.json(&["tags", "remove", "House", "--yes"], 0);
+    assert_eq!(removed["invoices"], 1);
+    assert_eq!(removed["disabled_rules"], json!(["Acme"]));
+    cli.json(&["tags", "group", "remove", "Place"], 0);
+
+    // A key for rules alone names tags and rules, but needs the ID of a vendor.
+    let (_, token) = provision(&server, &["rules:change"]).await;
+    let rules = Cli::new(&token);
+    rules.add_profile("test", &server.url, &org);
+    rules.json(&["profile", "default", "test"], 0);
+    let list = rules.json(&["rules", "list"], 0);
+    let vendor = list["rules"][0]["conditions"][0]["vendor_id"].as_str();
+    let vendor = vendor.unwrap().to_owned();
+    let add = ["rules", "add", "New", "--tag", "Checked", "--vendor"];
+    rules.fails(&[&add[..], &["Acme"]].concat(), 4, "auth");
+    rules.json(&[&add[..], &[&vendor]].concat(), 0);
+    rules.fails(&["tags", "add", "No"], 4, "auth");
+}
