@@ -1984,7 +1984,9 @@ function docPane(d, extra, review, sourceLabel) {
         } }, `Use ${suggestion.value}`));
         continue;
       }
-      if (d.status === "pending" && !input.value && !edited.has(name) && !reviewed.has(name)
+      // Until the first save, a file from an email or an upload has the day it arrived.
+      const arrival = name === "date" && ["email", "local"].includes(d.provider) && !d.invoice_id && !savedSources.date && !retained?.values.date;
+      if (d.status === "pending" && (!input.value || arrival) && !edited.has(name) && !reviewed.has(name)
         && (name !== "amount" || !Object.hasOwn(savedDetails, "total"))) {
         input.value = suggestion.value;
         selectedSources[name] = invoiceCandidateSource(suggestion);

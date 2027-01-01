@@ -130,6 +130,37 @@ fn needs_reading(doc: &Document) -> bool {
     doc.invoice_id.trim().is_empty() || collected(doc)
 }
 
+/// A file in the Inbox whose number can be its file name, because versions before 2.11 saved it
+/// there. Nobody filled in anything else since then.
+fn from_old_version(doc: &Document) -> bool {
+    // A scan can bring a number from the person who sent it.
+    matches!(doc.provider.as_str(), "email" | "local")
+        && doc.status == DocStatus::Pending
+        && !doc.invoice_id.trim().is_empty()
+        && doc.file_name().is_empty()
+        && doc.amount.is_none()
+        && doc.currency.as_deref().unwrap_or_default().is_empty()
+        && doc.invoice_details.is_empty()
+        && !doc.metadata.contains_key("invoice_ocr_reviewed")
+        && !doc
+            .metadata
+            .contains_key(crate::payment::invoice::FIELD_SOURCES)
+}
+
+/// Whether the saved number is only the name of the file: the number in the PDF is a part of it,
+/// and the PDF does not show the whole, except as a heading such as "Rechnung 12345".
+fn is_file_name(saved: &str, printed: &str, text: &str) -> bool {
+    let (name, number) = (key(saved), key(printed));
+    if number.chars().count() < 4 || name.len() <= number.len() || !name.contains(&number) {
+        return false;
+    }
+    let heading = name.strip_suffix(&number).is_some_and(|word| {
+        let words = ["RECHNUNG", "INVOICE", "FAKTURA", "GUTSCHRIFT", "BELEG"];
+        words.contains(&word)
+    });
+    heading || !key(text).contains(&name)
+}
+
 /// A new document whose text was not read yet.
 pub fn unread(doc: &Document) -> bool {
     let same = doc.same_invoice.as_ref();
@@ -526,7 +557,7 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
                 .same_invoice
                 .as_ref()
                 .and_then(|same| same.read.as_ref());
-            needs_reading(doc)
+            (needs_reading(doc) || from_old_version(doc))
                 && doc.deleted_at.is_none()
                 && (read.is_none() && !(done && is_older(doc))
                     || !again.is_empty()
@@ -537,6 +568,7 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
     });
     let mut left = OLDER;
     let mut found = HashMap::new();
+    let mut file_names = HashMap::new();
     let count = wanted.len();
     let mut complete = true;
     wanted.extend(older);
@@ -548,6 +580,13 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
         match read(store, doc) {
             Ok(Some(values)) => {
                 left -= usize::from(index >= count);
+                if from_old_version(doc) {
+                    let text = store.pdf_text(doc)?;
+                    if matches!(text, PdfText::Read(text) if is_file_name(&doc.invoice_id, &values.number, &text.text))
+                    {
+                        file_names.insert(doc.id.clone(), doc.invoice_id.clone());
+                    }
+                }
                 let same = doc.same_invoice.as_ref();
                 if same.and_then(|same| same.read.as_ref()) != Some(&values) {
                     found.insert(doc.id.clone(), values);
@@ -575,10 +614,21 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
                         accepted: false,
                     });
                 }
-                let older = is_older(doc);
+                let unchanged = from_old_version(doc);
+                let name = file_names.remove(&doc.id);
+                let name = name.filter(|name| unchanged && *name == doc.invoice_id);
+                // With its saved number, a file from an old version is not compared with others
+                // from that time.
+                let older = is_older(doc) || unchanged && name.is_none();
                 let same = doc.same_invoice.get_or_insert_default();
                 same.older |= older;
                 same.read = Some(values);
+                // The review suggests the number in the PDF, as for every new file.
+                if let Some(name) = name {
+                    let file = crate::model::file_metadata(&format!("{}.pdf", name.trim()));
+                    doc.metadata.extend(file);
+                    doc.invoice_id.clear();
+                }
             }
         }
     });

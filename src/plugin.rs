@@ -1775,12 +1775,26 @@ impl PluginRun {
             same_invoice: None,
             accepted_by_person: false,
         };
-        if let Some(saved) = self.app.store.add_document(doc, &pdf) {
-            self.new += 1;
-            self.app.item_update(&self.integration.id, |i| i.new += 1);
-            self.log(format!("Saved invoice {}", info.id));
-            if saved.status == DocStatus::Accepted {
-                self.app.auto_export(saved.id);
+        match self.app.store.store_document(doc, &pdf) {
+            Ok(saved) => {
+                self.new += 1;
+                self.app.item_update(&self.integration.id, |i| i.new += 1);
+                self.log(format!("Saved invoice {}", info.id));
+                if saved.status == DocStatus::Accepted {
+                    self.app.auto_export(saved.id);
+                }
+            }
+            Err(crate::store::IntakeError::Duplicate { id, .. }) => {
+                let line = self.app.store.read(|state| {
+                    let prior = state.documents.iter().find(|doc| doc.id == id);
+                    prior.map(|prior| crate::email::skipped(&format!("invoice {}", info.id), prior))
+                });
+                if let Some(line) = line {
+                    self.log(line);
+                }
+            }
+            Err(crate::store::IntakeError::Storage(error)) => {
+                self.log(format!("Could not save invoice {}: {error}", info.id));
             }
         }
     }

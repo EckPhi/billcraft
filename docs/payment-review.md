@@ -7,7 +7,10 @@ Use **Upload scan** in the Inbox to add a PDF, PNG or JPEG for review. Image upl
 stored as a one-page PDF preview with the original orientation applied.
 
 A file from an email or an upload starts without an invoice ID. BillCraft shows the file name instead, but
-never sends it to the ERP as the invoice number.
+never sends it to the ERP as the invoice number. The Inbox fills in the number and the date that it reads in the PDF.
+Until you accept or save them, the document has the day it arrived as its date. Versions before 2.11 saved the file
+name as the invoice ID. BillCraft corrects that for files that still wait in the Inbox, if the printed number is a part
+of that name and nobody filled in other values.
 
 ## PDFs from emails that are not invoices
 
@@ -84,7 +87,7 @@ answer too.
 ## The same invoice from two sources
 
 A supplier can email an invoice that a plugin also downloads from the website, often as a slightly different PDF.
-Identical files are recognized by their content. For other files, BillCraft compares the invoice numbers of emails,
+Identical files are recognized by their content: the second one is not saved, and the run log names the first. For other files, BillCraft compares the invoice numbers of emails,
 uploads, scans and collected documents in the organization, without spaces and punctuation. For collected documents, it
 also reads the number in the PDF, because some websites use another ID. It asks **Is this the same
 invoice?** in these cases:

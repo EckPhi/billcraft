@@ -945,6 +945,35 @@ async fn successful_pdf_paths_save_documents() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires Chromium; run explicitly in browser CI"]
+async fn the_log_names_the_document_that_has_the_same_pdf() -> Result<()> {
+    let mut f = Fixture::new().await?;
+    *f.run.app.current.lock().unwrap() = Some(serde_json::from_value(json!({
+        "id":"fixture", "org_id":"", "started_at":Utc::now(), "finished_at":null,
+        "mode":"all", "trigger":"test", "new_documents":0,
+        "items":[{"integration_id":"fixture", "name":"Fixture", "status":"collecting", "found":0, "new":0}]
+    }))?);
+    for id in ["first", "second"] {
+        let (result, _) = f
+            .execute(json!({"action":"downloadPdf", "url":"/pdf", "timeout":1500,
+            "document":{"id":id, "date":"2026-12-03"}}))
+            .await;
+        assert!(result.is_ok());
+    }
+    assert!(!f.run.app.store.knows(&f.run.integration.id, "second"));
+    let current = f.run.app.current.lock().unwrap();
+    let item = &current.as_ref().unwrap().items[0];
+    assert_eq!((item.found, item.new), (2, 1));
+    let line = "Skipped invoice second: the same file is already saved as first";
+    assert!(
+        item.log.iter().any(|entry| entry.contains(line)),
+        "{:?}",
+        item.log
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires Chromium; run explicitly in browser CI"]
 async fn selector_errors_do_not_become_false_conditions_or_auth_skips() -> Result<()> {
     let mut f = Fixture::new().await?;
     let (result, ctx) = f
