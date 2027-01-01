@@ -42,6 +42,8 @@ An organization can set up several ERP plugins. One of them is the main ERP, and
 - Uninstalling the adapter disables the connection and deletes its credential. The address, company and connection ID remain in case the adapter is installed again. Deleting the organization or the connection removes everything.
 - Portable backups with invoices contain the address, adapter, company and mappings, but never the credential. See [Backups](#backups).
 
+Some ERPs let a credential expire, such as Odoo the API keys of normal users. If the adapter reports the date in `health`, BillCraft asks for it once a day and after each connection test. The page of the ERP plugin shows the date. Three weeks before it, an open issue and the notifications about other failures ask for a new credential. The issue stays until a new one is saved or a person turns the connection off.
+
 ### Switch between ERPs
 
 Open the page of the ERP plugin that you want to use and select **Turn on**. The confirmation names the ERP that this turns off.
@@ -492,7 +494,7 @@ The wire structs are in [contract.rs](../src/financial/contract.rs). An example 
 }
 ```
 
-- `capabilities` returns the supported operations. `health` returns provider version, observation time, and ready, degraded or unavailable state. Errors carry a stable code and no provider message.
+- `capabilities` returns the supported operations. `health` returns provider version, observation time, and ready, degraded or unavailable state. An ERP whose credentials expire adds `credential_expires_at`, the UTC time when the one in the request does. It is missing or null if the credential never expires. Errors carry a stable code and no provider message.
 - `upsert_invoice` takes the accepted BillCraft document ID and original PDF hash, reviewed invoice number and amounts, external vendor, effective tag mappings, invoice date, optional ERP posting and due dates, optional service period, and optional subtotal, tax summary and payment details. Amounts in a draft share the currency and scale of the total. Payment details are the reviewed payee, IBAN, BIC and references as evidence, and never instruct the ERP to pay. For updates it accepts the expected record ID and provider revision. Its result gives the provider invoice ID and revision. The original file follows in a separate [`attach_original`](#original-files) request. Durable transfer state belongs to the invoice transfer workflow.
 - `upsert_credit_note` takes the same draft with `"kind": "credit_note"` and, if the document names it, the number of the `credited_invoice`. The amounts are what the supplier credits, so the total is never negative. Create a draft credit note, such as a return or a refund, and convert the signs if the ERP stores them differently. Never post it or reconcile it with an invoice, and do not let the ERP do so when a person posts it, unless that person assigned it. Set a reference to the credited invoice only if exactly one posted invoice from this vendor has that number. Use a separate endpoint in the ERP module, so that an older module refuses the request instead of creating an invoice. For an update, refuse a record of the other kind as `conflict`. The host sends `upsert_invoice` without `kind` and `credited_invoice`.
 - `read_invoice`, `find_invoices` and `search_records` are described in [Reading invoices back](#reading-invoices-back).

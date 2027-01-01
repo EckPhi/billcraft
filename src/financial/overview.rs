@@ -340,9 +340,11 @@ fn collect(
         secret,
     };
     let mut open = attention::outside(store, org, now)?.issues;
-    // Nobody has to do anything about an invoice before it is due. A backup is not about the ERP.
+    // Nobody has to do anything about an invoice before it is due. A backup is not about the ERP,
+    // and the key of the ERP connection is replaced in BillCraft.
     open.retain(|issue| {
-        issue.state == Action::Open && !matches!(issue.kind, Kind::NotDue | Kind::Backup)
+        issue.state == Action::Open
+            && !matches!(issue.kind, Kind::NotDue | Kind::Backup | Kind::ErpKey)
     });
     // The kinds are in the order of their importance.
     open.sort_by(|a, b| {

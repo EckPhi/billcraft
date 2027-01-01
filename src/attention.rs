@@ -61,6 +61,8 @@ pub(crate) enum Kind {
     ErpSync,
     /// A linked vendor differs in the ERP, or its link is broken.
     VendorSync,
+    /// The credential of an ERP connection expires soon, or has expired.
+    ErpKey,
     BankData,
     Collection,
     /// Settings need a plugin that is not installed.
@@ -97,7 +99,7 @@ pub(crate) struct Issue {
     pub invoice_date: String,
     pub destination: Option<String>,
     pub integration: Option<String>,
-    /// The type and ID of a missing plugin.
+    /// The type and ID of a missing plugin, or of the one whose key expires.
     pub plugin: Option<(missing::Kind, String)>,
     pub tags: Vec<EffectiveTag>,
     /// Booking months of the invoice or the export (YYYY-MM).
@@ -703,6 +705,20 @@ fn evaluate(
         let issue = build.add(Kind::VendorSync, &id, json!(facts), detail.into());
         issue.vendor = name;
         issue.url = url;
+    }
+    let keys = crate::financial::expiry::ending(state, db, &org.id, now);
+    for key in keys.map_err(|_| read_failed("the ERP connections"))? {
+        let (day, name) = (org.date(key.expires_at), &key.name);
+        let detail = match key.expires_at <= now {
+            true => format!("The key for {name} expired on {day}. Save a new one to connect again"),
+            false => format!(
+                "The key for {name} expires on {day}. Create a new one in the ERP and save it before then"
+            ),
+        };
+        // It opens again once the key has expired, even if somebody knew that it would.
+        let facts = json!([key.expires_at, key.expires_at <= now]);
+        let issue = build.add(Kind::ErpKey, &key.connection, facts, detail);
+        issue.plugin = Some((missing::Kind::Erp, key.package));
     }
     let months = schedule::open(state, db, store, &org.id);
     for month in months.map_err(|_| read_failed("the monthly exports"))? {

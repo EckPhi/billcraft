@@ -22,7 +22,7 @@ async function harness(overview, responses = {}, open = (context) => context.erp
     checkbox: (label, checked, hint) => { const input = h('input', { type: 'checkbox', checked, 'aria-label': label }); return Object.assign(h('label', {}, input, label, hint), { input }); }, inp: (value, attrs) => h('input', { value, ...attrs }),
     sel: (value, options, attrs) => h('select', { value, ...attrs }, options.map(([, label]) => label)),
     field: (label, input, hint) => h('div', {}, label, input, hint), rowItem: (...items) => h('div', {}, ...items),
-    fmtTime: (value) => value, confirmBox: (title, text, label, accept) => confirmations.push(accept),
+    fmtTime: (value) => value, fmtDate: (value) => value, confirmBox: (title, text, label, accept) => confirmations.push(accept),
     api: async (method, path, body) => {
       calls.push({ method, path, body: body && JSON.parse(JSON.stringify(body)) });
       const response = responses[path] ?? overview;
@@ -91,6 +91,30 @@ test('a new connection saves the settings and the key together', async () => {
     { method: 'PUT', path: '/api/erp-connection', body: { revision: null, package: 'erp', origin: 'https://erp.example.com', company: 'Example' } },
     { method: 'PUT', path: '/api/erp-connection/credential', body: { revision: 'r1', credential: 'key:secret' } }]);
   assert.equal(page.input('API key and secret').value, '');
+});
+
+test('the page says when the key expires, and warns three weeks before', async () => {
+  const at = (days) => new Date(Date.now() + days * 86400000).toISOString();
+  const shown = async (date) => {
+    const page = await harness({ connection: { ...connection, status: 'enabled', credential_expires_at: date }, adapters: [adapter] });
+    const line = page.nodes().find((node) => node.tag === 'p' && /The API key and secret expire/.test(node.children.join('')));
+    return line && [line.attrs.class, line.children.join('')];
+  };
+  assert.equal(await shown(null), undefined);
+  const later = at(22), soon = at(20), over = at(-1);
+  assert.deepEqual(await shown(later), ['small muted', `The API key and secret expires on ${later}.`]);
+  assert.deepEqual(await shown(soon), ['notice', `The API key and secret expires on ${soon}. Create a new one in the ERP and save it here before then.`]);
+  assert.deepEqual(await shown(over), ['notice', `The API key and secret expired on ${over}. Create a new one in the ERP and save it here.`]);
+});
+
+test('the test of a new key says when that one expires', async () => {
+  const tried = { outcome: 'connected', tested_at: 'now', operations: ['health'], health: { state: 'ready', provider_version: 'ERP 1', credential_expires_at: '2099-01-01T00:00:00Z' } };
+  const saved = { ...connection, credential_expires_at: '2098-01-01T00:00:00Z' };
+  const page = await harness({ connection: saved, adapters: [adapter] }, { '/api/erp-connection/try': tried });
+  page.input('API key and secret').value = 'new:key';
+  page.input('API key and secret').oninput();
+  await page.click('Test connection');
+  assert.match(page.text(), /expires on 2098-01-01.*expires on 2099-01-01/);
 });
 
 test('a refused key keeps the input and reports that the settings were saved', async () => {

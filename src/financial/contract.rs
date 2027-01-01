@@ -792,6 +792,9 @@ pub struct Health {
     pub state: HealthState,
     pub provider_version: String,
     pub observed_at: DateTime<Utc>,
+    /// Missing if the credential never expires, or if the ERP does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use std::time::Duration;
 use tower::ServiceExt;
 
+mod expiry;
 mod mapping;
 
 const SECRET: &str = "marker-key:marker-secret";

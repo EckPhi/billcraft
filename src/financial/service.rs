@@ -2,7 +2,7 @@
 use super::contract::{
     Company, Data, HealthState, Operation, ProviderError, Reply, Request, Scope,
 };
-use super::storage::{self, Record};
+use super::storage::{self, Expiry, Record};
 use super::transport::{self, EndpointGrant, Failure, Observations, Observed, Scheme};
 use super::{Connection, ConnectionSettings, Cursor, HostError};
 use crate::model::{new_id, PluginEntry, State};
@@ -124,6 +124,7 @@ struct View {
     can_sync_unattended: bool,
     credential_saved: bool,
     last_test: Option<TestResult>,
+    credential_expires_at: Option<DateTime<Utc>>,
     /// `null` if the adapter cannot wait for changes in the ERP.
     live: Option<super::live::View>,
 }
@@ -152,6 +153,8 @@ pub enum Outcome {
 struct Health {
     state: HealthState,
     provider_version: String,
+    #[serde(default)]
+    credential_expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -244,6 +247,8 @@ fn overview_in(
             can_sync_unattended: super::transfer::context(state, db, org, &record.revision)
                 .is_ok_and(|context| context.can_update),
             credential_saved: storage::has_credential(db, &state.secrets.vault, &record.id)?,
+            credential_expires_at: storage::expiry(db, &record.id)?
+                .and_then(|expiry| expiry.expires_at),
             last_test: record
                 .last_test
                 .as_deref()
@@ -481,6 +486,10 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
         };
         record.revision = new_id();
         let tx = db.transaction()?;
+        if !input.enabled {
+            // Nobody needs a warning about a connection that a person turned off.
+            storage::forget_expiry(&tx, &record.id)?;
+        }
         if input.enabled {
             // A former main ERP sends nothing by itself until a person asks for it again.
             record.unattended &= !copies || record.copies;
@@ -567,7 +576,7 @@ fn connection_change_error(error: anyhow::Error) -> Error {
     }
 }
 
-pub(super) fn pause_unauthorized(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
+pub(crate) fn pause_unauthorized(store: &Store, org: &str, revision: &str) -> Result<(), Error> {
     with_org(store, org, |_, db| {
         // The rejected request may have used a credential that has since been replaced.
         for table in storage::TABLES {
@@ -679,6 +688,13 @@ pub async fn test(store: &Arc<Store>, org: &str, input: RevisionInput) -> Result
         let secret = storage::credential(db, &state.secrets.vault, &current.id)?;
         let secret = secret.unwrap_or_default();
         let result = test_result(probe, observed, package_revision, &secret);
+        if let (Outcome::Connected, Some(health)) = (result.outcome, &result.health) {
+            let expiry = Expiry {
+                expires_at: health.credential_expires_at,
+                checked_at: result.tested_at,
+            };
+            storage::set_expiry(db, &current.id, &expiry)?;
+        }
         let result =
             serde_json::to_string(&result).map_err(|error| Error::Storage(error.into()))?;
         storage::set_last_test(db, &current.id, &result)?;
@@ -1148,6 +1164,7 @@ async fn probe(
                 probe.health = Some(Health {
                     state: health.state,
                     provider_version: health.provider_version,
+                    credential_expires_at: health.credential_expires_at,
                 });
             }
             Ok((Reply::Error(error), _)) => probe.error = Some(ProbeError::Provider(error)),
