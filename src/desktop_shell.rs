@@ -1,5 +1,6 @@
 //! Local desktop preferences. Never exposed to content served by an instance.
 use crate::instances::instance_url;
+use crate::language::translate;
 use crate::model::{new_id, InstanceProfile};
 use crate::store::Store;
 use anyhow::{bail, Result};
@@ -14,6 +15,9 @@ pub struct Profiles {
     pub message: String,
     /// A newer version of this app. The server in the window can have another version.
     pub newer_release: Option<crate::releases::Release>,
+    /// The language of the system, for the message.
+    #[serde(skip)]
+    pub language: &'static str,
     #[serde(skip)]
     store: Arc<Store>,
 }
@@ -33,6 +37,7 @@ impl Profiles {
             active: None,
             message: String::new(),
             newer_release: None,
+            language: "en",
             store,
         };
         if !legacy.trim().is_empty() {
@@ -47,6 +52,13 @@ impl Profiles {
             }
         }
         this
+    }
+
+    /// What the bar shows, as JSON.
+    pub fn state(&self) -> Result<serde_json::Value> {
+        let mut state = serde_json::to_value(self)?;
+        state["message"] = translate(self.language, &self.message).into();
+        Ok(state)
     }
 
     pub fn startup(&mut self, override_url: Option<String>) -> Result<Option<String>> {
@@ -141,6 +153,31 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bar_gets_its_message_in_the_language_of_the_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut profiles = Profiles::new(Arc::new(Store::open(dir.path()).unwrap()));
+        let mut show = |language, message: &str| {
+            profiles.language = language;
+            profiles.message = message.into();
+            profiles.state().unwrap()["message"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let message = "Office is unavailable: error sending request. Select it again to retry. Opened Local instead.";
+        assert_eq!(show("en", message), message);
+        assert_eq!(show("de", message), "Office ist nicht erreichbar: error sending request. Wählen Sie ihn noch einmal aus. Stattdessen ist Lokal geöffnet.");
+        assert_eq!(
+            show("de", "Connecting to Office…"),
+            "Verbindung mit Office wird hergestellt…"
+        );
+        assert_eq!(
+            show("de", "Saved as C:\\Users\\a\\R-1.pdf."),
+            "Gespeichert als C:\\Users\\a\\R-1.pdf."
+        );
+    }
 
     #[test]
     fn migrates_legacy_default_and_persists_profile_changes() {

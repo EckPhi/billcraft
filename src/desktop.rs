@@ -1,6 +1,7 @@
 //! A small native shell around the same web interface used by headless servers.
 use crate::desktop_shell::Profiles;
 use crate::instances::{instance_url, internal_url};
+use crate::language::{translate, CODES};
 use crate::secrets::WithoutSecrets;
 use crate::store::Store;
 use anyhow::{Context, Result};
@@ -131,8 +132,26 @@ fn within_instance(base: &str, url: &str) -> bool {
     internal_url(base, url)
 }
 
+/// The language of the system, if BillCraft has it.
+fn system_language() -> &'static str {
+    let system = sys_locale::get_locale().unwrap_or_default();
+    let code = system.split(['-', '_']).next().unwrap_or_default();
+    CODES
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(code))
+        .unwrap_or("en")
+}
+
+/// A page with one sentence, for when no instance is open.
+fn notice(language: &str, text: &str) -> String {
+    let text = translate(language, text);
+    format!(
+        "<!doctype html><meta charset=utf-8><p style='font:14px system-ui;padding:24px'>{text}</p>"
+    )
+}
+
 fn update_toolbar(toolbar: &WebView, profiles: &Profiles) {
-    if let Ok(state) = serde_json::to_string(profiles) {
+    if let Ok(state) = profiles.state() {
         if let Err(error) = toolbar.evaluate_script(&format!("window.updateState({state})")) {
             eprintln!("Could not update instance toolbar: {error}");
         }
@@ -182,37 +201,43 @@ fn connect(
 }
 
 #[cfg(target_os = "macos")]
-fn app_menu() -> Result<muda::Menu> {
+fn app_menu(language: &str) -> Result<muda::Menu> {
     use muda::{Menu, PredefinedMenuItem as Item, Submenu};
+    // Without a text, each item has its English one.
+    let german = language == "de";
+    let text = |text: &'static str| german.then_some(text);
     let menu = Menu::new();
     menu.append(&Submenu::with_items(
         "BillCraft",
         true,
         &[
-            &Item::hide(None),
-            &Item::hide_others(None),
-            &Item::show_all(None),
+            &Item::hide(text("BillCraft ausblenden")),
+            &Item::hide_others(text("Andere ausblenden")),
+            &Item::show_all(text("Alle einblenden")),
             &Item::separator(),
-            &Item::quit(None),
+            &Item::quit(text("BillCraft beenden")),
         ],
     )?)?;
     menu.append(&Submenu::with_items(
-        "Edit",
+        text("Bearbeiten").unwrap_or("Edit"),
         true,
         &[
-            &Item::undo(None),
-            &Item::redo(None),
+            &Item::undo(text("Widerrufen")),
+            &Item::redo(text("Wiederholen")),
             &Item::separator(),
-            &Item::cut(None),
-            &Item::copy(None),
-            &Item::paste(None),
-            &Item::select_all(None),
+            &Item::cut(text("Ausschneiden")),
+            &Item::copy(text("Kopieren")),
+            &Item::paste(text("Einsetzen")),
+            &Item::select_all(text("Alles auswählen")),
         ],
     )?)?;
     menu.append(&Submenu::with_items(
-        "Window",
+        text("Fenster").unwrap_or("Window"),
         true,
-        &[&Item::minimize(None), &Item::close_window(None)],
+        &[
+            &Item::minimize(text("Im Dock ablegen")),
+            &Item::close_window(text("Fenster schließen")),
+        ],
     )?)?;
     menu.init_for_nsapp();
     Ok(menu)
@@ -226,6 +251,8 @@ pub fn run(
 ) -> Result<()> {
     let fallback = startup_url.is_none();
     let mut profiles = Profiles::new(store.clone());
+    let language = system_language();
+    profiles.language = language;
     let startup = profiles.startup(startup_url)?;
     let mut local_url = None;
     let initial_url = if startup.is_none() {
@@ -253,7 +280,7 @@ pub fn run(
         .with_window_icon(Some(icon))
         .build(&event_loop)?;
     #[cfg(target_os = "macos")]
-    let _menu = app_menu()?;
+    let _menu = app_menu(language)?;
 
     let active_url = Rc::new(RefCell::new(initial_url.clone().unwrap_or_default()));
     let navigation_base = active_url.clone();
@@ -308,7 +335,7 @@ pub fn run(
     let content_builder = if let Some(url) = &initial_url {
         content_builder.with_url(format!("{url}/"))
     } else {
-        content_builder.with_html("<!doctype html><meta charset=utf-8><p style='font:14px system-ui;padding:24px'>Connecting to BillCraft…</p>")
+        content_builder.with_html(notice(language, "Connecting to BillCraft…"))
     };
 
     // Only this bundled toolbar has IPC. Instance pages cannot read local preferences or invoke native commands.
@@ -318,7 +345,11 @@ pub fn run(
     #[cfg(not(windows))]
     let toolbar_builder = WebViewBuilder::new();
     let toolbar_builder = toolbar_builder
-        .with_html(include_str!("../web/desktop.html"))
+        .with_html(include_str!("../web/desktop.html").replacen(
+            "lang=\"en\"",
+            &format!("lang=\"{language}\""),
+            1,
+        ))
         .with_navigation_handler(|url| is_built_in(&url))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
@@ -447,7 +478,7 @@ pub fn run(
                                 profiles.active = None;
                                 profiles.message.push_str(" Opened Local instead.");
                             } else if active_url.borrow().is_empty() {
-                                content.load_html("<!doctype html><meta charset=utf-8><p style='font:14px system-ui;padding:24px'>The server is unavailable. Use Reload to retry, or choose Local.</p>")?;
+                                content.load_html(&notice(language, "The server is unavailable. Use Reload to retry, or choose Local."))?;
                             }
                         }
                     }

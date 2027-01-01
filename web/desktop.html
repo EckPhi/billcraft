@@ -60,6 +60,40 @@ form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr)
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+// The bar cannot use the files of the web interface. The app puts the language of the system into
+// the lang attribute and translates state.message.
+const TEXTS = { de: {
+  "BillCraft instances": "BillCraft-Instanzen",
+  "Active instance": "Aktive Instanz",
+  "Local": "Lokal",
+  "Reload the current instance": "Aktuelle Instanz neu laden",
+  "Reload": "Neu laden",
+  "Instances": "Instanzen",
+  "Instance settings": "Einstellungen der Instanzen",
+  "Open at startup": "Beim Start öffnen",
+  "Server name": "Name des Servers",
+  "My server": "Mein Server",
+  "Address": "Adresse",
+  "Add server": "Server hinzufügen",
+  "Save server": "Server speichern",
+  "Edit": "Bearbeiten",
+  "Remove": "Entfernen",
+  "Servers open in this window. Sign in using their usual login page.": "Server öffnen sich in diesem Fenster. Melden Sie sich dort wie gewohnt an.",
+  "New version": "Neue Version",
+  "Release notes": "Neuigkeiten der Version",
+  "Download": "Herunterladen",
+  "Open on GitHub": "Auf GitHub öffnen",
+  "Close BillCraft before you replace it with the new version. This updates the app, not a server you connect to.": "Schließen Sie BillCraft, bevor Sie es durch die neue Version ersetzen. Das aktualisiert die App, nicht den Server, mit dem Sie sich verbinden.",
+  "Version {0} available": "Version {0} verfügbar",
+  "BillCraft {0} is available": "BillCraft {0} ist verfügbar",
+  "This release has no notes.": "Zu dieser Version gibt es keine Hinweise.",
+} };
+const texts = TEXTS[document.documentElement.lang] || {};
+const tr = (text, value) => (texts[text] || text).replace("{0}", () => value);
+for (const el of document.querySelectorAll("title, body *:not(script)")) {
+  for (const name of ["title", "aria-label", "placeholder"]) if (el.hasAttribute(name)) el.setAttribute(name, tr(el.getAttribute(name)));
+  for (const node of el.childNodes) if (node.nodeType === 3 && node.data.trim()) node.data = tr(node.data.trim());
+}
 const send = command => window.ipc.postMessage(JSON.stringify(command));
 let editing = null;
 let shownRelease = null;
@@ -70,7 +104,7 @@ window.updateState = next => {
   state = next;
   for (const [id, value] of [["instances", state.active], ["default", state.default_instance]]) {
     const select = $(id);
-    select.replaceChildren(option("", "Local"), ...state.instances.map(p => option(p.id, p.name)));
+    select.replaceChildren(option("", tr("Local")), ...state.instances.map(p => option(p.id, p.name)));
     select.value = value || "";
   }
   const release = state.newer_release;
@@ -79,9 +113,9 @@ window.updateState = next => {
     shownRelease = JSON.stringify(release);
     $("release-toggle").hidden = !release;
     if (release) {
-      $("release-toggle").textContent = `Version ${release.version} available`;
-      $("release-title").textContent = `BillCraft ${release.version} is available`;
-      $("notes").textContent = release.notes || "This release has no notes.";
+      $("release-toggle").textContent = tr("Version {0} available", release.version);
+      $("release-title").textContent = tr("BillCraft {0} is available", release.version);
+      $("notes").textContent = release.notes || tr("This release has no notes.");
       $("download").hidden = !release.download;
     } else if (!$("release").hidden) showPanel(null);
   }
@@ -91,7 +125,7 @@ window.updateState = next => {
     const row = document.createElement("div"); row.className = "row";
     const name = document.createElement("b"); name.textContent = p.name;
     const url = document.createElement("span"); url.className = "url"; url.textContent = p.url; url.title = p.url;
-    row.append(name, url, button("Edit", () => { editing = p.id; $("name").value = p.name; $("url").value = p.url; $("save").textContent = "Save server"; $("name").focus(); }), button("Remove", () => send({ action: "remove", id: p.id })));
+    row.append(name, url, button(tr("Edit"), () => { editing = p.id; $("name").value = p.name; $("url").value = p.url; $("save").textContent = tr("Save server"); $("name").focus(); }), button(tr("Remove"), () => send({ action: "remove", id: p.id })));
     return row;
   }));
 };
@@ -112,7 +146,7 @@ $("release-page").onclick = () => send({ action: "open_release" });
 $("server-form").onsubmit = e => {
   e.preventDefault();
   send({ action: "save", id: editing, name: $("name").value, url: $("url").value });
-  editing = null; e.target.reset(); $("save").textContent = "Add server";
+  editing = null; e.target.reset(); $("save").textContent = tr("Add server");
 };
 send({ action: "ready" });
 </script>

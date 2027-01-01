@@ -710,7 +710,8 @@ async fn indexed_supplier_terms_are_read_only_from_the_selected_package() -> any
     use crate::plugin_store::wasm_archive::test_archive;
     use sha2::{Digest, Sha256};
 
-    let definition = company_with_terms();
+    let mut definition = company_with_terms();
+    definition["translations"] = json!({"de": {"Terms": "Bedingungen"}});
     let archive = test_archive(&definition, COMPANY_WASM);
     let version = definition["version"].as_str().unwrap();
     let id = definition["id"].as_str().unwrap();
@@ -751,6 +752,9 @@ async fn indexed_supplier_terms_are_read_only_from_the_selected_package() -> any
     let (status, asked) = call(&router, Method::POST, path, request.clone()).await?;
     assert_eq!(status, StatusCode::CONFLICT, "{asked}");
     assert_eq!(asked["terms_review"]["terms"], definition["terms"]);
+    let translations = &asked["terms_review"]["translations"];
+    assert_eq!(*translations, definition["translations"]);
+    assert_ne!(*translations, Value::Null);
     request["accept_terms"] = json!(true);
     request["package_revision"] = asked["terms_review"]["package_revision"].clone();
     let (status, installed) = call(&router, Method::POST, path, request).await?;

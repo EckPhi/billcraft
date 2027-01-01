@@ -1794,7 +1794,6 @@ TRANSLATIONS.de = {
   "Appearance": "Darstellung",
   "Change the language?": "Sprache ändern?",
   "You changed invoices, but did not save them. The changes are lost.": "Sie haben Rechnungen geändert, aber nicht gespeichert. Die Änderungen gehen verloren.",
-  "Texts of plugins are still in English.": "Texte von Plugins sind noch auf Englisch.",
   "Theme": "Design",
   "Choose your preferred color theme": "Wählen Sie ein Farbdesign",
   "Show vendors in the invoice sidebar alongside your integrations.": "Zeigt Lieferanten in der Seitenleiste der Rechnungen neben Ihren Integrationen an.",

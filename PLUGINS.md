@@ -406,6 +406,31 @@ their respective runtime settings and out of distributable JSON.
 Installing a provider makes its package available on the instance. The catalog displays a
 compatibility reason for unsupported kinds and schema versions.
 
+#### Translations
+
+Write the texts of a plugin in English. `translations` adds other languages, by two-letter code. Each
+key is the English text:
+
+```json
+"translations": {
+  "de": {
+    "API token": "API-Schlüssel",
+    "Sent without the tags {0}. {1}": "Ohne die Schlagwörter {0} gesendet. {+1}",
+    "The user may not view tags": "Der Benutzer darf Schlagwörter nicht ansehen"
+  }
+}
+```
+
+It works for every kind of plugin and covers the description, the `about` text, the notice of the
+service terms, labels, titles, hints and choices of settings, and the messages that a module returns.
+In a message, `{0}`, `{1}` and so on stand for values. Use the same ones in the translation, with
+[`{+1}` for a value that is a message itself](docs/translations.md#messages-from-the-server). A text without a
+translation appears in English. The name of a plugin is usually the same in every language. Its messages in
+notifications, in the log and on the command line are in English.
+
+Earlier versions of BillCraft ignore the field. Only a `financial-integration` with it needs
+`minBillCraftVersion` `2.17.0` or later.
+
 ### Financial integration packages
 
 Use `kind: "financial-integration"` for ERP adapters. The store accepts a ZIP containing

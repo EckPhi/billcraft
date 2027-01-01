@@ -2,9 +2,9 @@
 
 The web interface is written in English. The English text in `web/app.js` is the key of its translation in `web/languages/<code>.js`. A text without a translation appears in English.
 
-People choose their language under **Your account**, **Settings** or on the sign-in page. BillCraft saves it with their sign-in, so that it applies on their other devices too. Without a sign-in, the browser remembers it. Until someone chooses a language, BillCraft is English, or in the language that was last used in the browser.
+People choose their language under **Your account**, **Settings** or on the sign-in page. BillCraft saves it with their sign-in, so that it applies on their other devices too. Without a sign-in, the browser remembers it. Until someone chooses a language, BillCraft follows the browser, and is English if it does not have the browser's language.
 
-German covers the web interface and the messages that the server sends to it. Emails and messages to a service have the language chosen under **Settings → Notifications**, for each organization. Texts of plugins, the JSON for webhooks, logs on the server, the command line and messages for plugin authors are English.
+German covers the web interface and the messages that the server sends to it. Emails and messages to a service have the language chosen under **Settings → Notifications**, for each organization. The bar of the desktop app and the Mac menu follow the system. Plugins bring their own translations, see [Package metadata](../PLUGINS.md#translations). The JSON for webhooks, logs on the server, the command line and messages for plugin authors are English.
 
 ## Add or change a text
 
@@ -31,8 +31,15 @@ When you add a message that people see in the web interface, add its translation
 
 The tests find keys that no longer exist, but not messages without a translation.
 
+## Plugins and the desktop app
+
+`pluginText(text, definition)` shows a label, hint or description of a plugin. It looks in the `translations` of this definition, then in `messages.<code>.js`, which has the texts of the included plugins from `exporters/` and `ocr-plugins/`. `serverText` also knows the translations of the installed plugins, for the messages of their modules, but a plugin cannot change a message of BillCraft.
+
+The bar of the desktop app has its own short list in `web/desktop.html`, because the page cannot load files. Its messages come from `messages.<code>.js`.
+
 ## Add a language
 
 1. Copy `web/languages/de.js` and `web/languages/messages.de.js`, name them after the two-letter code of the language, and translate the texts. The number forms are those of [`Intl.PluralRules`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/PluralRules), for example `one`, `few` and `other`.
 2. Load the files in `web/index.html`, serve them in `src/web.rs`, and add them to `tests/web/language.cjs`.
 3. Add the language with its own name to `LANGUAGES` in `web/language.js`, and its code to `src/language.rs`.
+4. Add its texts to `TEXTS` in `web/desktop.html` and to the menu in `src/desktop.rs`.

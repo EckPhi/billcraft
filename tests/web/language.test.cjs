@@ -40,8 +40,9 @@ for (const [code, translations] of Object.entries(load().TRANSLATIONS)) {
 
 for (const [code, messages] of Object.entries(load().MESSAGES)) {
   test(`every translated message exists in the server and keeps its values: ${code}`, () => {
-    const files = fs.readdirSync('src', { recursive: true }).filter((file) => file.endsWith('.rs'));
-    const source = files.map((file) => fs.readFileSync(`src/${file}`, 'utf8')).join('\n')
+    const files = ['src', 'exporters/src', 'exporters/manifests', 'ocr-plugins/manifests'].flatMap((folder) =>
+      fs.readdirSync(folder, { recursive: true }).filter((file) => /\.(rs|json)$/.test(file)).map((file) => `${folder}/${file}`));
+    const source = files.map((file) => fs.readFileSync(file, 'utf8')).join('\n')
       .replace(/\\\r?\n\s*/g, '').replace(/\\"/g, '"');
     for (const [key, text] of Object.entries(messages)) {
       assert.ok(text.trim(), key);
@@ -93,8 +94,11 @@ test('a message is found behind a name and before another message', () => {
   }
 });
 
-test('a saved choice decides, and English is the default', () => {
-  assert.equal(load(['de-AT', 'en']).language, 'en');
+test('a saved choice decides, then the first known language of the browser, then English', () => {
+  assert.equal(load(['de-AT', 'en']).language, 'de');
+  assert.equal(load(['fr-FR', 'en-US', 'de']).language, 'en');
+  assert.equal(load(['fr-FR']).language, 'en');
+  assert.equal(load(['de-AT'], 'en').language, 'en');
   assert.equal(load(['de-AT', 'en']).locale, undefined);
   const german = load(['en-AT'], 'de');
   assert.equal(german.language, 'de');
@@ -137,4 +141,34 @@ test('no sentence in the web interface is left without a translation function', 
   const left = [...source.matchAll(/"([A-Z][a-z’']+ [^"\n]*)"/g)].map(([, text]) => text).filter((text) => !known.has(text) && !server.includes(text));
   left.push(...[...source.matchAll(/(?<!\b(?:tr|trParts))`([A-Z][a-z]+ [^`\n]*)/g)].map(([, text]) => text).filter((text) => !code.includes(text)));
   assert.deepEqual(left, []);
+});
+
+test('a plugin brings its own texts, but cannot change those of BillCraft or other plugins', () => {
+  const { pluginText, serverText, usePluginMessages } = load([], 'de');
+  const plugin = { translations: { de: {
+    'API token': 'API-Token', Folder: 'Mappe', 'Not a text': 5, 'Unknown organization': 'Falsch', 'Lost {0}': 'Ohne Wert', '{0}': '{+0}',
+    'Sent without the tags {0}. {1}': 'Ohne die Schlagwörter {0} gesendet. {+1}', 'The user may not view tags': 'Der Benutzer darf Schlagwörter nicht ansehen',
+  } } };
+  assert.equal(pluginText('API token', plugin), 'API-Token');
+  assert.equal(pluginText('Folder', plugin), 'Mappe');
+  assert.equal(pluginText('Folder', {}), 'Ordner');
+  assert.equal(pluginText('Not a text', plugin), 'Not a text');
+  assert.equal(pluginText(undefined, undefined), undefined);
+  usePluginMessages([{ definition: plugin }, { definition: {} }, {}]);
+  assert.equal(pluginText('API token', {}), 'API token');
+  assert.equal(serverText('Paperless: Sent without the tags A, B. The user may not view tags'), 'Paperless: Ohne die Schlagwörter A, B gesendet. Der Benutzer darf Schlagwörter nicht ansehen');
+  assert.equal(serverText('Lost A'), 'Lost A');
+  assert.equal(serverText('Something else'), 'Something else');
+  assert.notEqual(serverText('Unknown organization'), 'Falsch');
+});
+
+test('the included plugins have a translation for each text', () => {
+  for (const code of Object.keys(load().MESSAGES)) {
+    const { pluginText } = load([], code);
+    for (const folder of ['exporters/manifests', 'ocr-plugins/manifests']) for (const file of fs.readdirSync(folder)) {
+      const plugin = JSON.parse(fs.readFileSync(`${folder}/${file}`, 'utf8'));
+      const texts = [plugin.name === 'Webhook' || plugin.local ? '' : plugin.name, plugin.description, plugin.about, ...[...plugin.fields || [], ...plugin.settings || []].flatMap((field) => [field.label, field.hint])];
+      for (const text of texts.filter(Boolean)) assert.notEqual(pluginText(text, plugin), text, `${file}: ${text}`);
+    }
+  }
 });

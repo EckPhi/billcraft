@@ -7,7 +7,7 @@ function harness() {
   const dialogs = [], calls = [];
   let openPrompt = null;
   const context = vm.createContext({ ...require('./language.cjs'),
-    S: { ui: {} },
+    S: { integrations: [], plugins: [], ui: {} },
     $: (selector) => (selector === '.modal-back[data-prompt]' ? openPrompt : null),
     document: { querySelectorAll: () => [{ dataset: {}, isConnected: true }], body: {} },
     MutationObserver: class { observe() {} },
