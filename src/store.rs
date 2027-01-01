@@ -359,12 +359,14 @@ impl Store {
         std::fs::read(self.pdf_path(&doc.pdf_file))
     }
 
-    /// Store a new document with its PDF. Returns None when the same document is already there
-    /// (same integration and invoice id, or the same PDF bytes).
+    /// `store_document` for tests that don't look at the reason of a failure.
+    #[cfg(test)]
     pub fn add_document(&self, doc: Document, pdf: &[u8]) -> Option<Document> {
         self.store_document(doc, pdf).ok()
     }
 
+    /// Store a new document with its PDF. It fails when the same document is already there (same
+    /// integration and invoice id, or the same PDF bytes).
     pub fn store_document(&self, doc: Document, pdf: &[u8]) -> Result<Document, IntakeError> {
         self.store_with_xml(doc, pdf, None)
     }

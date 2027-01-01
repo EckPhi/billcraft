@@ -550,6 +550,7 @@ async fn a_number_that_can_be_from_a_person_stays() {
             (|doc| doc.amount = Some(119.0)) as fn(&mut Document),
         ),
         ("accepted", |doc| doc.status = DocStatus::Accepted),
+        ("scan", |doc| doc.provider = "scan".into()),
         ("reviewed", |doc| {
             let reviewed = json!(["invoice_id"]);
             doc.metadata.insert("invoice_ocr_reviewed".into(), reviewed);
@@ -560,4 +561,38 @@ async fn a_number_that_can_be_from_a_person_stays() {
         world.read(id, INVOICE);
         assert_eq!(world.doc(id).invoice_id, name, "{id}");
     }
+}
+
+#[test]
+fn a_file_name_can_look_like_the_heading() {
+    let text = "Rechnung 12345\nKennung AB-12345\n";
+    assert!(is_file_name("Rechnung_12345", "12345", text));
+    assert!(!is_file_name("AB-12345", "12345", text));
+    assert!(!is_file_name("12345", "12345", text));
+}
+
+#[tokio::test]
+async fn files_from_an_older_version_with_the_same_name_are_not_compared() {
+    let world = World::new();
+    for id in ["november", "december"] {
+        from_old_version(&world, id, "Rechnung");
+    }
+    let reset = |state: &mut State| {
+        for doc in &mut state.documents {
+            (doc.same_invoice, doc.status) = (None, DocStatus::Pending);
+        }
+        state.documents[1].status = DocStatus::Accepted;
+    };
+    world.store.update_documents(reset).unwrap();
+    for (id, number, date) in [
+        ("november", "RE-2026-11", "01.11.2026"),
+        ("december", "RE-2026-12", "01.12.2026"),
+    ] {
+        let content = INVOICE.replace("RE-2026-17", number);
+        world.read(id, &content.replace("01.12.2026", date));
+        assert_eq!(world.doc(id).invoice_id, "Rechnung");
+    }
+    assert!(world.doc("november").same_invoice.unwrap().read.is_some());
+    assert!(!open(&world.doc("november")) && !open(&world.doc("december")));
+    assert_eq!(world.doc("december").status, DocStatus::Accepted);
 }

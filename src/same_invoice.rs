@@ -133,7 +133,8 @@ fn needs_reading(doc: &Document) -> bool {
 /// A file in the Inbox whose number can be its file name, because versions before 2.11 saved it
 /// there. Nobody filled in anything else since then.
 fn from_old_version(doc: &Document) -> bool {
-    !collected(doc)
+    // A scan can bring a number from the person who sent it.
+    matches!(doc.provider.as_str(), "email" | "local")
         && doc.status == DocStatus::Pending
         && !doc.invoice_id.trim().is_empty()
         && doc.file_name().is_empty()
@@ -147,13 +148,17 @@ fn from_old_version(doc: &Document) -> bool {
 }
 
 /// Whether the saved number is only the name of the file: the number in the PDF is a part of it,
-/// and the PDF does not show the whole.
+/// and the PDF does not show the whole, except as a heading such as "Rechnung 12345".
 fn is_file_name(saved: &str, printed: &str, text: &str) -> bool {
     let (name, number) = (key(saved), key(printed));
-    number.chars().count() >= 4
-        && name.len() > number.len()
-        && name.contains(&number)
-        && !key(text).contains(&name)
+    if number.chars().count() < 4 || name.len() <= number.len() || !name.contains(&number) {
+        return false;
+    }
+    let heading = name.strip_suffix(&number).is_some_and(|word| {
+        let words = ["RECHNUNG", "INVOICE", "FAKTURA", "GUTSCHRIFT", "BELEG"];
+        words.contains(&word)
+    });
+    heading || !key(text).contains(&name)
 }
 
 /// A new document whose text was not read yet.
@@ -609,15 +614,17 @@ pub fn settle(store: &crate::store::Store) -> anyhow::Result<()> {
                         accepted: false,
                     });
                 }
-                let older = is_older(doc);
+                let unchanged = from_old_version(doc);
+                let name = file_names.remove(&doc.id);
+                let name = name.filter(|name| unchanged && *name == doc.invoice_id);
+                // With its saved number, a file from an old version is not compared with others
+                // from that time.
+                let older = is_older(doc) || unchanged && name.is_none();
                 let same = doc.same_invoice.get_or_insert_default();
                 same.older |= older;
                 same.read = Some(values);
                 // The review suggests the number in the PDF, as for every new file.
-                let name = file_names.remove(&doc.id);
-                if let Some(name) =
-                    name.filter(|name| *name == doc.invoice_id && from_old_version(doc))
-                {
+                if let Some(name) = name {
                     let file = crate::model::file_metadata(&format!("{}.pdf", name.trim()));
                     doc.metadata.extend(file);
                     doc.invoice_id.clear();
