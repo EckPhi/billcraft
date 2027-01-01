@@ -659,6 +659,21 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .vendor-option { display: grid; gap: 3px; padding: 7px 9px; text-align: left; border: 0; border-radius: 5px; background: transparent; color: inherit; overflow-wrap: anywhere; }
 .vendor-option:hover, .vendor-option:focus-visible { background: var(--accent); }
 .vendor-lookup { margin-bottom: 12px; }
+.vendor-account-list { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
+.vendor-account-list legend { font-weight: 550; font-size: 13px; padding: 0; margin-bottom: 4px; }
+.vendor-account { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+.vendor-account.default { background: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; }
+.vendor-account-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.vendor-account-iban { font-variant-numeric: tabular-nums; }
+.default .vendor-account-iban { font-size: 17px; font-weight: 600; }
+.vendor-account-actions { display: flex; gap: 4px; align-items: center; margin-left: auto; }
+.vendor-account-others { margin: 12px 0 0; }
+.vendor-account-editor { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; padding: 10px 14px; background: var(--muted); border: 1px solid var(--border); border-radius: 8px; margin: 4px 0; }
+.vendor-account-editor label { display: grid; gap: 3px; }
+.vendor-account-problem { color: var(--red); align-self: center; }
+.vendor-account-add { margin: 6px 0; }
+.vendor-account-add[hidden] { display: none; }
+@media (max-width: 600px) { .vendor-account-editor { grid-template-columns: minmax(0, 1fr); } }
 .register-source { display: grid; gap: 4px; justify-items: start; overflow-wrap: anywhere; }
 .merge-choice { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }
 .merge-choice legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
