@@ -179,7 +179,7 @@ Inbox shows the original file. Only the first 20 pages can be used.
   already paid. BillCraft fills it in from a clear sentence, a label such as "Zahlungsart" or the e-invoice data. An
   invoice that prints an account and says nothing else is a transfer. Offers and conditions, such as "You can also pay by
   direct debit", and sentences that contradict each other leave it at **Not clear yet**, and the sentence is shown at the
-  top. The same goes for deposits, an amount that is still open, payment by card and e-invoice data that says something else
+  top. The same goes for deposits, an amount or a due date that is still open next to "paid", payment by card and e-invoice data that says something else
   than the page. Your choice counts once you save or accept the invoice.
 - For **Direct debit** and **Already paid**, the bank details are folded away, because the printed account can be your own.
   There is no QR code to pay, and the ERP gets only bank details that you confirmed. The choice itself is not sent to the

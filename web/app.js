@@ -3186,11 +3186,12 @@ function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, us
       code.hidden = true;
       // A printed account can be the customer's own then, so it is not offered here.
       const due = slots.dueDate?.();
+      const says = data.invoice_detail_suggestions?.details?.fields?.payment_method;
       head.replaceChildren(h("h3", {}, "Payment"));
       body.replaceChildren(h("p", { class: "muted small" }, method === "paid" ? "Nothing is left to pay."
         : `The vendor collects the amount${due ? `, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`),
         // The sentence that says so, because a wrong choice would leave the invoice open.
-        ...(collected.length ? [h("p", { class: "small" }, `The invoice says: “${data.invoice_detail_suggestions.collection_notices[0].quote}”`)] : []));
+        ...(says?.value === method && !says.e_invoice ? [h("p", { class: "small" }, `The invoice says: “${says.evidence.quote}”`)] : []));
       slots.picks?.changed();
       return;
     }

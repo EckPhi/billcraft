@@ -74,6 +74,12 @@ static ASKS: LazyLock<Regex> = LazyLock::new(|| {
         r"\büberweisen\s+sie\b",
         r"\bbitte\b.{0,80}\b(?:überweisen|zahlen|bezahlen|begleichen|einzahlen)\b",
         r"\bzu\s+überweisen\b",
+        r"\b(?:per|um|via|mittels|durch|mit|als)\s+(?:\w+\s+)?(?:\w+-?)?überweisung\b",
+        r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlung)\W+(?:\w+-?)?überweisung\b",
+        r"\b(?:by|via)\s+(?:bank|wire)\s+transfer\b",
+        r"\bpayment\s+method\W+(?:bank|wire)\s+transfer\b",
+        r"\balternativ\w*\b",
+        r"\bnicht\s+(?:abgebucht|eingezogen)\b",
         r"\bplease\s+(?:pay|transfer|remit|send)\b",
     ])
 });
@@ -83,24 +89,43 @@ static NOT_ALL: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
         r"\b(?:muss|müssen|bis|bitte|anzahlung\w*|abschlag\w*|abschläge|akonto\w*|teil(?:zahlung|betrag|rechnung)\w*|letzten?r?|vorherigen?r?|vorauszahlung\w*|raten?)\b",
         r"\b(?:must|shall|to\s+be|until|within|please|deposits?|previous|last|partial\w*|prepa\w+|instal\w+)\b",
-        // An amount after the words can be a part. A date such as 03.12.2026 is none.
-        r"\b(?:bezahlt|beglichen|erhalten|paid)\b.*\d[.,]\d\d(?:[^.\d]|$)",
+        r"\bihre\s+zahlung(?:en)?\b",
+        // A form that nobody filled in.
+        r"_{3,}|\.{4,}|…|\b(?:am|mit|on|by|with)\W*$",
         r"\b(?:bereits\s+bezahlt|already\s+paid)\b\W{0,6}(?:eur|usd|chf|gbp)?\W{0,3}\d",
     ])
 });
 
+/// An amount such as 1.234,56. A date such as 03.12.2026 is none.
+static AMOUNT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d[\d.,]*[.,]\d\d)(?:[^.\d]|\.?$|\.\s)").expect("amount"));
+
+/// The document still expects money.
 static REST: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
+        r"\bzahlbar\b",
+        r"\bfällig\b",
+        r"\b(?:due|payable)\s+(?:on|by|date|within|upon)\b",
         r"\b(?:restbetrag|restzahlung|nachzahlung|noch\s+offen|noch\s+zu\s+zahlen|offener\s+betrag|remaining\s+balance)\b",
     ])
 });
 
-/// Something else than a transfer that a printed account does not rule out.
+/// Any of these words can mean something else than a transfer, however they are used.
 static OTHER: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
-        r"\b(?:kreditkarte|bankomat\w*|kartenzahlung|paypal|visa|mastercard|klarna|stripe|barzahlung|bar\s+erhalten|bar\s+bezahlt|bezahlt|credit\s+card|debit\s+card|paid|cash)\b",
+        r"\b(?:lastschrift\w*|\w*lastschrift|abbuch\w*|abgebucht|\w*einzug\w*|eingezogen|belastet|\w*mandat\w*|gläubiger\W?id\w*|direct\s+debit|debited|creditor\s+id\w*)\b",
+        r"\b(?:\w*kreditkarte\w*|bankomat\w*|kartenzahlung|\w+\W?karte|paypal|visa|mastercard|american\s+express|klarna|stripe|sofort\w*|(?:amazon|apple|google)\s+pay|barzahlung|bar|bezahlt|beglichen|credit\s+card|debit\s+card|paid|cash)\b",
     ])
 });
+
+/// How the document names the way to pay, with the next words.
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlungsmittel|payment\s+(?:method|type))\b(.{0,40})",
+    ])
+});
+static BY_TRANSFER: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&[r"überweisung|rechnung|vorkasse|vorauskasse|transfer|invoice"]));
 
 /// Whether a line is about a direct debit or an earlier payment at all.
 pub(super) fn mentioned(text: &str) -> bool {
@@ -167,27 +192,50 @@ fn sentences(text: &str) -> Vec<String> {
     found
 }
 
-/// Direct debit or an earlier payment, if everything clear in the document agrees.
+/// Whether every amount in a sentence is the total of the invoice. Another one can be a deposit.
+fn whole(sentence: &str, total: Option<&str>) -> bool {
+    AMOUNT.captures_iter(sentence).all(|found| {
+        let amount = crate::invoice_details::printed_decimal(&found[1]);
+        amount.is_some_and(|amount| Some(amount.as_str()) == total)
+    })
+}
+
+/// Direct debit or an earlier payment, if all clear sentences agree.
 fn printed(text: &str, found: &DetailedSuggestions) -> Option<Suggestion> {
+    let total = found.details.fields.get(&Field::Total);
+    let total = total.and_then(|total| Some(total.as_ref()?.value.as_str()));
     let mut clear = found.collection_notices.iter().flat_map(|notice| {
         let around = around(text, &notice.quote).unwrap_or_default();
         let methods = sentences(&around).into_iter();
-        methods.filter_map(move |sentence| Some((said(&sentence)?, notice)))
+        methods.filter_map(move |sentence| {
+            let method = said(&sentence)?;
+            let counts = method != PaymentMethod::Paid || whole(&sentence, total);
+            counts.then_some((method, notice))
+        })
     });
     let (method, notice) = clear.next()?;
-    let agree = clear.all(|(other, _)| other == method);
-    let text = words(text);
-    let asks = ASKS.is_match(&NO_TRANSFER.replace_all(&text, " "));
-    let balance = found.details.fields.get(&Field::OutstandingBalance);
-    let balance = balance.and_then(|balance| balance.as_ref()?.value.parse::<f64>().ok());
-    let open = method == PaymentMethod::Paid
-        && (REST.is_match(&text) || balance.is_some_and(|balance| balance > 0.0));
-    (agree && !asks && !open).then(|| Suggestion {
+    clear.all(|(other, _)| other == method).then(|| Suggestion {
         ocr: false,
         e_invoice: false,
         value: method.key().into(),
         evidence: notice.clone(),
     })
+}
+
+/// Whether something in the document speaks against the method.
+fn contradicted(method: &str, text: &str, found: &DetailedSuggestions) -> bool {
+    let text = words(text);
+    if method == PaymentMethod::Transfer.key() {
+        let named = |named: regex::Captures| !BY_TRANSFER.is_match(&named[1]);
+        return !found.collection_notices.is_empty()
+            || OTHER.is_match(&text)
+            || NAMED.captures_iter(&text).any(named);
+    }
+    let asks = ASKS.is_match(&NO_TRANSFER.replace_all(&text, " "));
+    let balance = found.details.fields.get(&Field::OutstandingBalance);
+    let balance = balance.and_then(|balance| balance.as_ref()?.value.parse::<f64>().ok());
+    let open = || REST.is_match(&text) || balance.is_some_and(|balance| balance > 0.0);
+    asks || method == PaymentMethod::Paid.key() && open()
 }
 
 /// What the e-invoice data says about the payment.
@@ -212,10 +260,9 @@ pub(crate) fn suggest(
         printed.ocr = ocr(printed.evidence.page);
         printed
     });
-    let mentioned = !found.collection_notices.is_empty();
-    let transfer = PaymentMethod::Transfer.key();
     let account = || {
-        if mentioned || text.trim().is_empty() || OTHER.is_match(text) {
+        // The words that speak against a transfer are unknown without the text.
+        if text.trim().is_empty() {
             return None;
         }
         let mut rows = found.details.accounts.iter().flatten();
@@ -224,21 +271,19 @@ pub(crate) fn suggest(
             iban.as_ref()
         })?;
         Some(Suggestion {
-            value: transfer.into(),
+            value: PaymentMethod::Transfer.key().into(),
             ..iban.clone()
         })
     };
     let method = match (data, printed) {
         (Data::Says(data), Some(printed)) => (data.value == printed.value).then_some(data),
         // Programs often write the code of a transfer, whatever the page says.
-        (Data::Says(data), None) if data.value == transfer => {
-            (!mentioned && !OTHER.is_match(text)).then_some(data)
-        }
         (Data::Says(data), None) => Some(data),
         (_, Some(printed)) => Some(printed),
         (Data::Unclear, None) => None,
         (Data::Nothing, None) => account(),
     };
+    let method = method.filter(|method| !contradicted(&method.value, text, found));
     if let Some(method) = method {
         let fields = &mut found.details.fields;
         fields.insert(Field::PaymentMethod, Some(method));
@@ -296,7 +341,7 @@ mod tests {
             "Betrag dankend erhalten",
             "Der Betrag wurde am 03.12.2026 von Ihrem Konto abgebucht.",
             "Bezahlt mit Visa 1234",
-            "$20.00 paid on December 3, 2026",
+            "Total: $20.00\n$20.00 paid on December 3, 2026",
             "Your card has been charged.\nPaid with Visa",
             "Der Betrag wurde bereits bezahlt. Falls Sie Fragen haben, rufen Sie uns an.",
             "Already paid by direct debit",
@@ -304,6 +349,13 @@ mod tests {
             assert_eq!(method(lines).as_deref(), Some("paid"), "{lines}");
         }
         let account = "IBAN: AT61 1904 3002 3457 3201";
+        for lines in [
+            "Zahlungsart: Überweisung",
+            "Zahlbar innerhalb von 14 Tagen ohne Abzug.",
+        ] {
+            let found = method(&format!("{lines}\n\n{account}"));
+            assert_eq!(found.as_deref(), Some("transfer"), "{lines}");
+        }
         assert_eq!(method(account).as_deref(), Some("transfer"));
     }
 
@@ -341,6 +393,25 @@ mod tests {
             "Payment method: Credit card",
             "Rechnungsbetrag bar erhalten",
             "Bezahlt: 1.200,00 EUR",
+            "Die Abbuchung erfolgt am 05.01.2027.",
+            "Der Einzug erfolgt am 05.01.2027 von Ihrem Konto.",
+            "Der Betrag wird Ihrem Konto belastet.",
+            "Mandatsreferenz: M-123",
+            "SEPA-Mandat: M-123",
+            "Zahlungsart: EC-Karte",
+            "Zahlungsart: Amazon Pay",
+            "Zahlungsart: Sofortüberweisung",
+            "Zahlungsart: Bar",
+            "Zahlungsart: Irgendwas",
+            "Ihre Zahlung vom 03.12.2026 haben wir dankend erhalten.\nZahlbar bis 15.01.2027 ohne Abzug.",
+            "Der Betrag für November wurde am 03.12.2026 abgebucht.\nWir bitten um Überweisung bis 15.01.2027.",
+            "500,00 EUR bezahlt am 01.12.2026",
+            "Es wurden bereits 500,00 EUR abgebucht.",
+            "Bezahlt am: ____________",
+            "Betrag dankend erhalten: ________ Unterschrift",
+            "Zahlungsart: Überweisung\n\nZahlungsart: Lastschrift",
+            "Zahlbar per Überweisung bis 15.01.2027.\nAlternativ per Lastschrift.",
+            "Payment options:\nBy bank transfer\nBy direct debit",
         ] {
             assert_eq!(method(&format!("{lines}{account}")), None, "{lines}");
         }
@@ -371,6 +442,14 @@ mod tests {
         ] {
             assert_eq!(with_data(lines, says("transfer")), None, "{lines}");
         }
+        for data in ["direct_debit", "paid"] {
+            let lines = "Bitte überweisen Sie den Restbetrag von 700,00 EUR.";
+            assert_eq!(with_data(lines, says(data)), None, "{data}");
+        }
+        assert_eq!(
+            with_data("Der Betrag wird nicht abgebucht.", says("direct_debit")),
+            None
+        );
         let found = with_data(debit, says("direct_debit"));
         assert_eq!(found.as_deref(), Some("direct_debit"));
         let found = with_data(account, says("transfer"));
