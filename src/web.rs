@@ -741,7 +741,10 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         // Collectors may follow their own runs; run data is sanitised and limited to one org.
         (&Method::GET, ["", "api", "run" | "runs"]) => &["read", "collect"],
         (&Method::GET, ["", "api", "documents" | "invoices" | "integrations"]) => &["read"],
-        (&Method::GET, ["", "api", "tags"]) => &["read", "tags:change"],
+        // Rules name their tags by ID.
+        (&Method::GET, ["", "api", "tags"]) => {
+            &["read", "tags:change", "rules:read", "rules:change"]
+        }
         (&Method::GET, ["", "api", "tag-groups"])
         | (&Method::POST, ["", "api", "tags" | "tag-groups"])
         | (&Method::PATCH | &Method::DELETE, ["", "api", "tags" | "tag-groups", _]) => {
