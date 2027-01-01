@@ -23,7 +23,7 @@ function open(review = REVIEW) {
     tag, attrs: attrs || {}, children: children.flat(Infinity).filter((child) => child !== null && child !== undefined),
     replaceChildren(...items) { this.children = items; }, dispatchEvent() {},
   });
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ ...require('./language.cjs'),
     h, Event: class {}, currentOrg: 'o', S: { vendors: [REVIEW.keep, REVIEW.duplicate] }, toast() {}, render() {}, async reload() {},
     field: (label, input) => h('div', {}, label, input), registerSummary: () => null, disabledRulesNote: () => '',
     checkbox: (label) => Object.assign(h('label', {}, label), { input: h('input') }),

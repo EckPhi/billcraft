@@ -7,7 +7,7 @@ const source = fs.readFileSync('web/app.js', 'utf8');
 const start = source.indexOf('// Why an invoice is in the search results');
 const end = source.indexOf('// Filter the list by tags, by a group');
 assert.ok(start >= 0 && end > start);
-const app = vm.createContext({ h: (tag, attrs, ...children) => ({ tag, attrs, children }) });
+const app = vm.createContext({ ...require('./language.cjs'), h: (tag, attrs, ...children) => ({ tag, attrs, children }) });
 vm.runInContext(source.slice(start, end), app);
 
 test('an invoice that only matches in its PDF shows the words around the match', () => {
@@ -32,7 +32,7 @@ test('the results are updated once more PDFs are read, and not under an open inv
   const old = { total: 0, pdf_search: { waiting: 1 } };
   const now = { total: 1, pdf_search: { waiting: 0 } };
   for (const [selected, reply, drawn, open = 'invoices'] of [[null, now, 1], [null, old, 0], ['a', now, 0], [null, now, 0, 'settings']]) {
-    const page = vm.createContext({
+    const page = vm.createContext({ ...require('./language.cjs'),
       currentOrg: 'org', invoiceResults: { key: 'org\n{"search":"meter"}', data: old }, S: { ui: { selected } },
       invoiceQuery: () => ({ search: 'meter' }), api: async () => reply, document: {}, $: () => null, parts: () => [open],
       drawn: 0, renderInPlace() {}, renderWithSearchFocus() { page.drawn += 1; },

@@ -1,0 +1,26 @@
+# Translating BillCraft
+
+The web interface is written in English. The English text in `web/app.js` is the key of its translation in `web/languages/<code>.js`. A text without a translation appears in English.
+
+German is being added page by page. It is not offered to people yet. To see it in one browser, enter `localStorage.setItem("billcraft-language", "de")` in the browser console and reload the page.
+
+## Add or change a text
+
+| Text | In the code |
+| --- | --- |
+| Plain | `tr("Save")` |
+| With values | ``tr`Checked ${time}` ``, key `Checked {0}` |
+| With a number | `trn(n, "{0} day", "{0} days", n)`, key `{0} days` with one text per form |
+| With a link or another element inside | ``trParts`See ${link}.` `` as content for `h()`, key `See {0}.` |
+
+Then add the key to each file in `web/languages/`. `node --test tests/web/*.test.cjs` names every text that has no translation, and every translation that is no longer used.
+
+- Write whole sentences. Don't build one from parts with `+` or from a word inside `${}`, because other languages have another word order.
+- Never compare a translated text. Compare a state or an error code.
+- Names, notes and everything else that people or suppliers wrote stay as they are.
+
+## Add a language
+
+1. Copy `web/languages/de.js`, name it after the two-letter code of the language, and translate the texts. The number forms are those of [`Intl.PluralRules`](https://developer.mozilla.org/docs/Web/JavaScript/Reference/Global_Objects/Intl/PluralRules), for example `one`, `few` and `other`.
+2. Load the file in `web/index.html`, serve it in `src/web.rs`, and add it to `tests/web/language.cjs`.
+3. Add the language with its own name to `LANGUAGES` in `web/language.js`.

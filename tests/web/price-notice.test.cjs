@@ -19,7 +19,7 @@ test('the Inbox shows the usual amount and the difference', () => {
 test('the open invoice shows the notice in a box', () => {
   const source = fs.readFileSync('web/app.js', 'utf8');
   const part = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     money: (doc) => `${doc.amount} ${doc.currency}`,
     h: (tag, attrs, ...children) => ({ tag, attrs, children }),
   });

@@ -14,7 +14,7 @@ const view = (extra) => ({ kind: 'credit_note', named: null, matches: 0, items: 
 
 function harness(answer) {
   const opened = [], calls = [];
-  const context = vm.createContext({ h, S: { ui: {} }, currentOrg: 'org', field: (label, input) => h('div', {}, label, input), queueMicrotask,
+  const context = vm.createContext({ ...require('./language.cjs'), h, S: { ui: {} }, currentOrg: 'org', field: (label, input) => h('div', {}, label, input), queueMicrotask,
     api: async (method, path) => { calls.push(path); return answer; }, goToInvoices: (filters) => opened.push(filters) });
   const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
   vm.runInContext(cut('const erpMoney =', '\n') + '\n' + cut('function creditLinksContent', '\nfunction erpBank()'), context);

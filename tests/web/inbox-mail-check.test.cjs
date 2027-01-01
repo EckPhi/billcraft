@@ -94,7 +94,7 @@ test('a finished check is drawn once the page is free again', async () => {
   const source = fs.readFileSync('web/app.js', 'utf8');
   let draws = 0;
   let verdict = 'waiting';
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ ...require('./language.cjs'),
     ...require('./roles.cjs'),
     S: { docs: [mail('a', 'waiting')] }, inboxView: { reviewing: false }, $: () => null,
     document: { activeElement: { tagName: 'SELECT' } },

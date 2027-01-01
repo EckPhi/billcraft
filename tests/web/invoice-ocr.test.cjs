@@ -25,7 +25,7 @@ function harness() {
     return node;
   };
   const status = [];
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ ...require('./language.cjs'),
     ...require('./roles.cjs'),
     Event, h, inp: (value, attrs) => h('input', { ...attrs, value }),
     sel: (value, _, attrs = {}) => Object.assign(h('select', attrs), { value: value ?? '' }), field: (_, input) => input,

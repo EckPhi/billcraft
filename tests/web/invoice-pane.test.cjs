@@ -13,7 +13,7 @@ async function pane(doc, data = {}, { role = 'editor', draft, vendors = [] } = {
   const h = (tag, attrs = {}, ...children) => ({ tag, attrs, children,
     replaceChildren(...nodes) { this.children = nodes; }, append(...nodes) { this.children.push(...nodes); } });
   const calls = [];
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ ...require('./language.cjs'),
     can: (wanted) => role !== 'reader' || wanted === 'reader', only: (wanted, element) => role !== 'reader' ? element : null, editable: (...content) => content, h, icon() {}, currentOrg: 'org', openViewer: null, toast() {}, fail(error) { throw error; },
     S: { state: { role, erpConnection: true }, docs: [], vendors, destinations: [], ui: { inboxInvoiceDrafts: new Map(draft ? [['org:i1', draft]] : []) } },
     TYPE_LABELS: { invoice: 'Invoice', refund: 'Credit note' }, paymentDrafts: new Map(), money: (d) => `${d.amount}`, fmtDate: (date) => date, fmtTime: () => 'today',

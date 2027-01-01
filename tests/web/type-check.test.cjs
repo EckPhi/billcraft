@@ -10,7 +10,7 @@ const text = (node) => node && typeof node === 'object' ? node.children.map(text
 
 function harness() {
   const calls = [], pages = [];
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h: (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity) }),
     currentOrg: 'org', toast: (message) => calls.push(message), fail: (error) => { throw error; }, render: () => calls.push('render'),
     async api(...request) { calls.push(request); }, async reload() {}, paymentSource: (doc, evidence) => pages.push(evidence),

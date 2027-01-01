@@ -14,7 +14,7 @@ const settled = () => new Promise(setImmediate);
 
 function harness() {
   const dialogs = [], answers = [], errors = [];
-  const context = vm.createContext({ h, currentOrg: 'org', fail: (error) => errors.push(error.message),
+  const context = vm.createContext({ ...require('./language.cjs'), h, currentOrg: 'org', fail: (error) => errors.push(error.message),
     modal: (title, body) => dialogs.push({ title, body }),
     api: (method, path) => new Promise((resolve, reject) => answers.push({ method, path, resolve, reject })) });
   const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));

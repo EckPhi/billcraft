@@ -17,7 +17,7 @@ function harness(replies) {
       remove() { node.parent.children = node.parent.children.filter((child) => child !== node); } };
     return node;
   };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h, SUPPLIER_STATUS: { quota_reached: 'Limit reached' }, supplierCountry: (code) => code, crypto, currentOrg: 'org',
     fmtDate: (value) => value.slice(0, 10), inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }),
     field: (label, input) => h('div', {}, label, input),

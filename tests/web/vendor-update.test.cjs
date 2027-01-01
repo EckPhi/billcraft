@@ -19,7 +19,7 @@ function harness(vendor) {
   });
   const S = { vendors: [{ id: 'v1', name: 'Muster GmbH', ...vendor }] };
   let updates = 0;
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ ...require('./language.cjs'),
     S, h, currentOrg: 'org', toast() {}, paymentSource() {}, fail(error) { throw error; },
     confirmBox(title, body, label, confirm) { confirmations.push({ title, body, label, confirm }); },
     async api(method, path, body) { requests.push({ method, path, body: JSON.parse(JSON.stringify(body)) }); },

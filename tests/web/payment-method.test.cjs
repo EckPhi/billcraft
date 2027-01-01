@@ -15,7 +15,7 @@ async function panel({ payee, method = '', vendor = { id: 'v', name: 'Alpenstrom
     invoice_detail_suggestions: { collection_notices: [{ page: 1, quote: 'Zahlung per Lastschrift oder Überweisung' }] },
     analysis: { classification: 'ordinary_invoice', warnings: [], instructions: [{ id: 'p', evidence: { page: 1 }, warnings: [], qr: {},
       printed: { payee: value(payee), iban: value('AT611904300234573201') } }] } };
-  const ctx = vm.createContext({ h, inp: (value, attrs = {}) => h('input', { value, ...attrs }), field: (label, input) => h('label', {}, label, input),
+  const ctx = vm.createContext({ ...require('./language.cjs'), h, inp: (value, attrs = {}) => h('input', { value, ...attrs }), field: (label, input) => h('label', {}, label, input),
     Map, currentOrg: 'org', S: { vendors: [vendor] }, icon: () => '', setTimeout: () => {}, fmtDate: (date) => date, toast: () => {}, fail: assert.fail,
     api: async (_, url) => url.endsWith('/payment-code') ? { problems: ['Not tested here.'] } : data });
   const source = fs.readFileSync('web/app.js', 'utf8');

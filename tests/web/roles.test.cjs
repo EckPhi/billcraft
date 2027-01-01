@@ -8,7 +8,7 @@ const between = (from, to) => source.slice(source.indexOf(from), source.indexOf(
 
 function harness(role) {
   const requests = [];
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h: (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children }),
     localStorage: { setItem() {} }, applyTheme() {}, usesFullDocumentList: () => false, applyHash() {}, render() {},
     api: async (method, path) => { requests.push(path); return path === '/api/state' ? { orgId: 'org', role } : { theme: 'dark' }; },

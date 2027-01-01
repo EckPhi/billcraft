@@ -9,7 +9,7 @@ const h = (tag, attrs = {}, ...children) => {
   return { tag, ...attrs, children: children.flat(9).filter((child) => child != null && child !== false), addEventListener: (name, fn) => { listeners[name] = fn; }, fire: (name) => listeners[name]?.() };
 };
 const text = (node) => typeof node === 'object' ? node.children.map(text).join('') : String(node);
-const context = vm.createContext({
+const context = vm.createContext({ ...require('./language.cjs'),
   h,
   sel: (value) => h('select', { value }),
   field: (label, input) => h('div', {}, label, input),

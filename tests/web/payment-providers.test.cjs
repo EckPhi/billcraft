@@ -35,7 +35,7 @@ async function harness(id, settings, respond = (body) => ({ ...settings, ...body
     set textContent(text) { this.children = [text]; },
   });
   settings = { plugins, values: {}, template_fields: [], saved_keys: {}, key_problem: null, key_source: null, ...settings };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     window: { isSecureContext: secure }, currentOrg: 'org', S: { plugins: [], state: { organization: 'My Company' } }, h, icon: () => '', avatar: () => null, displayVersion: (version) => version, deletePlugin() {}, confirmBox: (title, message, label, action) => confirmations.push(action),
     pluginMissing: (type, id, effect) => [h('p', {}, `${type} ${id} is not installed. ${effect}`)],
     inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, options, ...attrs }),

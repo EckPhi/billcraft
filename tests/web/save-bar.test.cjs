@@ -11,7 +11,7 @@ function harness() {
     return { tag, ...attrs, children, append(...nodes) { this.children.push(...nodes); },
       addEventListener(type, handler) { listeners[type] = handler; }, fire: (type) => listeners[type]() };
   };
-  const context = vm.createContext({ h, currentOrg: 'org' });
+  const context = vm.createContext({ ...require('./language.cjs'), h, currentOrg: 'org' });
   vm.runInContext(source.slice(source.indexOf('function changesOf('), source.indexOf('// A secret stays visible')), context);
   const content = h('main');
   const form = { name: 'a', secret: '' }, saved = [];

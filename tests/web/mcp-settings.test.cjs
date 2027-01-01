@@ -11,7 +11,7 @@ function harness(settings = {}, href = 'http://localhost:8080/') {
     nodes.push(node);
     return node;
   };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     URL, location: { href }, currentOrg: 'org',
     S: { settings: { schedule: { enabled: false, every_hours: 24, mode: 'smart' }, smtp: {}, ...settings }, state: {} },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value) => ({ value }),

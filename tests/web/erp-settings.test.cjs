@@ -17,7 +17,7 @@ async function harness(overview, responses = {}, open = (context) => context.erp
     replaceChildren(...nodes) { this.children = nodes.flat(Infinity); },
     get textContent() { return this.children.join(''); }, set textContent(value) { this.children = [value]; },
   });
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     h, currentOrg: 'org', setTimeout: () => 0, S: { state: { organization: 'My Company' }, plugins: [] }, avatar: () => null, location: { origin: 'https://bc.example.com', replace: (hash) => visited.push(hash) }, instancePath: (path) => '/app' + path,
     checkbox: (label, checked, hint) => { const input = h('input', { type: 'checkbox', checked, 'aria-label': label }); return Object.assign(h('label', {}, input, label, hint), { input }); }, inp: (value, attrs) => h('input', { value, ...attrs }),
     sel: (value, options, attrs) => h('select', { value, ...attrs }, options.map(([, label]) => label)),

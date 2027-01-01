@@ -24,7 +24,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 async function harness({ latest = shared, running = false, history = [shared], role = 'admin' } = {}) {
   const calls = [];
   const root = { children: [], replaceChildren(...children) { this.children = children; } };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     document: { activeElement: null, documentElement: { dataset: {} }, querySelector: (selector) => selector === '#root' ? root : null, querySelectorAll: () => [] },
     window: { addEventListener() {} }, console, location: { hash: '#/collect' }, FormData: class {},
     localStorage: { getItem: () => 'a', setItem() {}, removeItem() {} }, instancePath: (path) => path,
@@ -155,7 +155,7 @@ test('a redrawn page returns to its place once the rest of it has loaded', () =>
   const start = source.indexOf('function keepScrollTop(');
   let grow;
   const listeners = new Map();
-  const context = vm.createContext({ setTimeout: () => 1, clearTimeout() {}, MutationObserver: class { constructor(callback) { grow = callback; } observe() {} disconnect() { grow = null; } } });
+  const context = vm.createContext({ ...require('./language.cjs'), setTimeout: () => 1, clearTimeout() {}, MutationObserver: class { constructor(callback) { grow = callback; } observe() {} disconnect() { grow = null; } } });
   vm.runInContext(source.slice(start, source.indexOf('\n}\n', start) + 3), context);
   const page = () => { let top = 0; return { max: 100, get scrollTop() { return top; }, set scrollTop(value) { top = Math.min(value, this.max); }, addEventListener: (type, run) => listeners.set(type, run), removeEventListener() {} }; };
   const loading = page();

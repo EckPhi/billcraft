@@ -12,7 +12,7 @@ const button = (note, label) => walk(note).find((node) => node.tag === 'button' 
 
 function harness(found, { editor = true } = {}) {
   const calls = [], modals = [];
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { docs: [], integrations: [{ id: 'mail', name: 'Work mail' }] }, currentOrg: 'org', TYPE_LABELS: { invoice: 'Invoice' }, can: () => editor,
     h: (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat(Infinity), replaceChildren(...items) { this.children = items; }, remove() { this.gone = true; } }),
     providerLabel: (doc) => doc.provider, fmtDate: (date) => date, fmtTime: (time) => time, money: (doc) => `${doc.amount} ${doc.currency}`,
@@ -80,7 +80,7 @@ test('the Inbox marks both documents', async () => {
 
 test('an invoice that waits for the answer stays in the Inbox', async () => {
   const notices = [];
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { ui: { inboxInvoiceDrafts: new Map() } }, currentOrg: 'org', paymentDrafts: new Map(), async reload() {}, render() {},
     toast: (message) => notices.push(message), api: async () => ({ ok: true, asked: ['b'] }),
   });

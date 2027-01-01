@@ -5,7 +5,7 @@ const vm = require('node:vm');
 
 function row(storage) {
   const h = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat() });
-  const context = vm.createContext({ h });
+  const context = vm.createContext({ ...require('./language.cjs'), h });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function credentialStorageRow('), source.indexOf('// ---------- plugins ----------')), context);
   const text = (node) => (node?.children ? node.children.map(text).join(' ') : node ?? '');

@@ -46,7 +46,7 @@ function harness() {
     ],
   };
   let confirm;
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({ ...require('./language.cjs'),
     ...require('./roles.cjs'),
     S, currentOrg: 'org', h, fmtDate: (date) => date, money: () => '',
     popup(anchor, content) { menu = h('div', {}, content); return () => { menu = null; }; },

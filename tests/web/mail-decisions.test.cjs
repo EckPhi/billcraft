@@ -9,7 +9,7 @@ test('remembered decisions are shown at the vendor and can be removed', async ()
     tag, attrs: attrs || {}, children: children.flat(Infinity).filter((child) => child !== null && child !== undefined),
     replaceChildren(...items) { this.children = items; },
   });
-  const ctx = vm.createContext({ h, fmtDate: () => 'Dec 31, 2026', async api(method, path) { requests.push([method, path]); }, async reload() {}, fail(error) { throw error; } });
+  const ctx = vm.createContext({ ...require('./language.cjs'), h, fmtDate: () => 'Dec 31, 2026', async api(method, path) { requests.push([method, path]); }, async reload() {}, fail(error) { throw error; } });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function mailDecisions('), source.indexOf('function vendorForm(')), ctx);
   const nodes = (node) => typeof node === 'object' ? [node, ...node.children.flatMap(nodes)] : [];

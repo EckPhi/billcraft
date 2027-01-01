@@ -19,7 +19,7 @@ function form(schema, config) {
     inputs.push({ el, change: (values) => { Object.assign(el, values); outer.fire('change'); } });
     return outer;
   };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { plugins: [{ id: 'shop', definition: { configSchema: schema } }] },
     h, inp: (value) => h('input', { value }), icon: () => null,
     sel: (value) => h('select', { value }),
@@ -61,7 +61,7 @@ test('hidden destination settings are kept until someone changes them', async ()
   };
   const inputs = {}, sent = [];
   let save;
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: {}, TYPE_LABELS: {}, h, inp: (value) => h('input', { value }), exporterAccess: () => null,
     exporterDefinitions: () => new Map([['target', { fields: ['number', 'bool', 'text', 'other'].map((type) => ({ key: type, label: type, type })).concat(['missing', 'empty'].map((key) => ({ key, label: key, type: 'bool', required: true }))) }]]),
     field: (label, el) => { inputs[label] = el; return el; },
@@ -88,7 +88,7 @@ test('booking settings are sent only after a change', async () => {
   const controls = {}, sent = [];
   const element = (attrs) => ({ ...attrs, append() {}, addEventListener() {}, dispatchEvent() {}, options: [{}] });
   let save;
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     S: { tags: { groups: [{ id: 'g', name: 'Group' }], tags: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] } }, TYPE_LABELS: {}, Event: class {},
     h: (_tag, attrs) => element(attrs), inp: (value) => element({ value }), sel: (value) => element({ value }), exporterAccess: () => null, patternEditor: () => null,
     exporterDefinitions: () => new Map([['folder', { fields: [{ key: 'pattern', type: 'folder_pattern' }] }]]),

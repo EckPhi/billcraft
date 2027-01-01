@@ -11,7 +11,7 @@ function harness() {
     querySelector: (selector) => selector === '#root' ? root : null,
     querySelectorAll: () => [],
   };
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     document, window: { addEventListener() {} }, console,
     localStorage: { getItem: () => '', setItem() {}, removeItem() {} },
     location: { hash: '#/collect' }, FormData: class {},

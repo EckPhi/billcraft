@@ -9,7 +9,7 @@ function codec() {
   const start = source.indexOf('// ---------- invoice filters in the URL ----------');
   const end = source.indexOf('// ---------- invoice filters in the app ----------');
   assert.ok(start >= 0 && end > start);
-  const context = vm.createContext({});
+  const context = vm.createContext({ ...require('./language.cjs') });
   vm.runInContext(source.slice(start, end), context);
   return context;
 }
@@ -70,7 +70,7 @@ function app(hash, parts = ['invoices'], catalogState = {}) {
   const source = fs.readFileSync('web/app.js', 'utf8');
   const start = source.indexOf('// ---------- invoice filters in the URL ----------');
   const end = source.indexOf('function render()');
-  const context = vm.createContext({
+  const context = vm.createContext({ ...require('./language.cjs'),
     ...require('./roles.cjs'),
     S: { state: {}, ui: { ...ui, checked: new Set() }, tags: { tags: [{ id: 't1' }], groups: [{ id: 'g1' }] }, vendors: [{ id: 'v1' }], integrations: [{ id: 'i1' }], ...catalogState },
     location: { hash },
