@@ -862,3 +862,114 @@ async fn ids_only_reach_objects_of_the_selected_organization() -> anyhow::Result
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    for alone in ["edit", "erp"] {
+        let scopes = vec![alone.to_string()];
+        assert!(store.create_api_credential("x", &org, scopes).is_err());
+    }
+    let token = |scopes: &[&str]| -> anyhow::Result<String> {
+        let scopes = scopes.iter().map(|scope| scope.to_string()).collect();
+        let (_, secret) = store.create_api_credential("robot", &org, scopes)?;
+        Ok(format!("Bearer {}", secret.expose()))
+    };
+    let (read, edit, erp) = (
+        token(&["read"])?,
+        token(&["read", "edit"])?,
+        token(&["read", "erp"])?,
+    );
+    let vendor = store.vendor_for(&org, "Acme", None).unwrap().id;
+    store.update(|state| {
+        let vendor = state.vendors.iter_mut().find(|v| v.id == vendor).unwrap();
+        vendor.profile.iban = "AT611904300234573201".into();
+    });
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let call = async |token: &str, method: &str, path: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        (status, text)
+    };
+    let vendor_path = format!("/api/vendors/{vendor}");
+    for (method, path, body, allowed) in [
+        ("GET", "/api/vendors", Value::Null, &edit),
+        ("GET", "/api/attention", Value::Null, &edit),
+        ("PATCH", &*vendor_path, json!({"name": "Acme Ltd"}), &edit),
+        (
+            "POST",
+            "/api/documents/status",
+            json!({"ids": [], "status": "accepted"}),
+            &edit,
+        ),
+        ("GET", "/api/erp-connections", Value::Null, &erp),
+        ("GET", "/api/erp-states", Value::Null, &erp),
+        ("GET", "/api/erp-mappings", Value::Null, &erp),
+        ("GET", "/api/erp-sync", Value::Null, &erp),
+    ] {
+        for token in [&read, &edit, &erp] {
+            let (status, text) = call(token, method, path, body.clone()).await;
+            let expected = match token == allowed {
+                true => StatusCode::OK,
+                false => StatusCode::FORBIDDEN,
+            };
+            assert_eq!(status, expected, "{method} {path}: {text}");
+        }
+    }
+    // What could redirect a payment or skip the review stays with people.
+    for change in [
+        json!({"iban": ""}),
+        json!({"bic": "X"}),
+        json!({"acceptance": "auto_accepted"}),
+        json!({"sender_addresses": ["a@example.com"]}),
+        json!({"price_notice": "off"}),
+        json!({"remove_register_source": true}),
+    ] {
+        let (status, text) = call(&edit, "PATCH", &vendor_path, change.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{change}: {text}");
+    }
+    let new = json!({"name": "New", "iban": "AT611904300234573201"});
+    let (status, _) = call(&edit, "POST", "/api/vendors", new).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let accounts = json!({"invoice_details": {"accounts": []}});
+    let (status, _) = call(&edit, "PATCH", "/api/documents/x", accounts).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let reviewed = json!({"invoice_ocr_reviewed": ["type"]});
+    let (status, _) = call(&edit, "PATCH", "/api/documents/x", reviewed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, vendors) = call(&edit, "GET", "/api/vendors", Value::Null).await;
+    assert!(vendors.contains("Acme Ltd") && !vendors.contains("iban"));
+    let stored = store.read(|state| state.vendors[0].profile.iban.clone());
+    assert_eq!(stored, "AT611904300234573201");
+    let absent = json!({"transfer": "t", "action": "confirm_absent"});
+    let (status, _) = call(&erp, "POST", "/api/erp-transfers/x", absent).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for (method, path) in [
+        ("POST", "/api/documents/purge"),
+        ("POST", "/api/documents/delete"),
+        ("PUT", "/api/settings"),
+        ("PUT", "/api/erp-mappings"),
+        ("GET", "/api/erp-connection"),
+        ("DELETE", &*vendor_path),
+    ] {
+        for token in [&edit, &erp] {
+            let (status, _) = call(token, method, path, json!({})).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+    Ok(())
+}

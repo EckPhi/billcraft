@@ -429,3 +429,100 @@ fn profile_usage_errors_and_help_keep_the_json_contract() {
     let help = success(output);
     assert!(help["help"].as_str().unwrap().contains("invoices upload"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn erp_transfers_need_a_code_from_a_preview_and_name_one_erp() {
+    use axum::{
+        extract::{Path, RawQuery},
+        routing::{get, post},
+        Json, Router,
+    };
+    let transfers = get(
+        |Path(_): Path<String>, RawQuery(query): RawQuery| async move {
+            // Only the ERP with copies has a transfer that waits.
+            let waits = query.as_deref() == Some("connection=c2");
+            Json(json!({"id": "t2", "phase": "draft", "can_retry": waits, "can_cancel": false}))
+        },
+    )
+    .post(
+        |RawQuery(query): RawQuery, Json(body): Json<Value>| async move {
+            assert_eq!(query.as_deref(), Some("connection=c2"));
+            assert_eq!(body, json!({"transfer": "t2", "action": "retry"}));
+            Json(json!({"id": "t2", "phase": "draft"}))
+        },
+    );
+    let router = Router::new()
+        .route(
+            "/api/erp-connections",
+            get(|| async {
+                Json(json!([
+                    {"id": "c1", "erp": "ERPNext", "company": "A", "copies": false},
+                    {"id": "c2", "erp": "Odoo", "company": "1", "copies": true},
+                ]))
+            }),
+        )
+        .route(
+            "/api/erp-mappings",
+            get(|RawQuery(query): RawQuery| async move {
+                assert_eq!(query.as_deref(), Some("connection=c1"));
+                Json(json!({"revision": "r1", "vendors": [], "tags": []}))
+            }),
+        )
+        .route(
+            "/api/erp-preview",
+            post(|Json(body): Json<Value>| async move {
+                assert_eq!(body["revision"], "r1");
+                let rows = body["ids"].as_array().unwrap().iter().map(|id| {
+                    json!({"id": id, "status": "ready", "findings": [], "transfer_token": format!("code-{}", id.as_str().unwrap())})
+                });
+                let rows: Vec<_> = rows.collect();
+                assert!(rows.len() <= 20);
+                Json(json!({ "invoices": rows }))
+            }),
+        )
+        .route(
+            "/api/erp-transfers",
+            post(|Json(body): Json<Value>| async move {
+                let tokens = body["tokens"].as_array().unwrap().clone();
+                if tokens[0] == "expired" {
+                    let error = json!({"error": "An ERP preview expired."});
+                    return Err((axum::http::StatusCode::CONFLICT, Json(error)));
+                }
+                Ok(Json(json!(tokens)))
+            }),
+        )
+        .route("/api/erp-transfers/{id}", transfers);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("profiles.json");
+    let run = |args: &[&str]| {
+        command(&config)
+            .env("BC_API_TOKEN", "sentinel-secret")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap()
+    };
+    success(run(&["profile", "add", "x", "--url", &url, "--org", "o"]));
+    success(run(&["profile", "default", "x"]));
+
+    let ids: Vec<String> = (0..25).map(|n| format!("i{n}")).collect();
+    let mut args = vec!["erp", "preview"];
+    args.extend(ids.iter().map(String::as_str));
+    let preview = success(run(&args));
+    assert_eq!(preview["erp"], "ERPNext");
+    assert_eq!(preview["invoices"][24]["code"], "code-i24");
+    assert!(preview["invoices"][0].get("transfer_token").is_none());
+    let sent = success(run(&["erp", "send", "code-i0", "code-i1"]));
+    assert_eq!(sent["transfers"], json!(["code-i0", "code-i1"]));
+    let expired = run(&["erp", "send", "expired"]);
+    assert_eq!(expired.status.code(), Some(6));
+    assert!(String::from_utf8_lossy(&expired.stdout).contains("An ERP preview expired."));
+    success(run(&["erp", "retry", "i1"]));
+    assert_eq!(run(&["erp", "cancel", "i1"]).status.code(), Some(2));
+    let unknown = run(&["erp", "preview", "i1", "--erp", "SAP"]);
+    assert_eq!(unknown.status.code(), Some(5));
+    server.abort();
+}

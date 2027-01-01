@@ -754,3 +754,52 @@ async fn a_credit_note_is_never_an_unpaid_invoice() {
     let text = "The ERP has this invoice as a credit note";
     assert_eq!(issue.unwrap()["detail"], text, "{issue:?}");
 }
+
+#[tokio::test]
+async fn the_states_keep_the_erp_and_the_bank_apart() {
+    let (world, _worker, ledger) = bank_world().await;
+    let record = world.posted("bought", "0.00", "0.00").await;
+    world.posted("part", "40.00", "0.00").await;
+    world.invoice("fresh", &[]);
+    let amount = "-100.00";
+    let booking = ledger.booking("b", 5, amount);
+    let allocation = ledger.allocation("a", &booking, &record, amount);
+    {
+        let mut books = world.books();
+        books.bookings.push(booking);
+        books.allocations.push(allocation);
+    }
+    world.refresh().await;
+    world.paid("bought", "paid").await;
+    // The worker reads each record on its own.
+    let revision = world.fixture.revision().await["revision"].clone();
+    let body = json!({"revision": revision});
+    let sync = &world.fixture;
+    sync.call("POST", "/api/erp-sync/check", body).await;
+    let call = |path: &'static str| world.fixture.call("GET", path, Value::Null);
+    for _ in 0..500 {
+        let (_, part) = call("/api/erp-states?ids=part").await;
+        if part["invoices"][0]["erps"][0]["settlement"].is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    let (code, states) = call("/api/erp-states").await;
+    assert_eq!(code, StatusCode::OK, "{states}");
+    assert_eq!(states["bank_data"], "available");
+    let of = |id: &str| {
+        let mut all = states["invoices"].as_array().unwrap().iter();
+        all.find(|invoice| invoice["id"] == id).unwrap().clone()
+    };
+    let bought = of("bought");
+    assert_eq!(bought["erps"][0]["state"], "posted", "{bought}");
+    assert_eq!(bought["erps"][0]["settlement"], "settled");
+    assert_eq!(bought["bank"]["status"], "paid");
+    assert_eq!(of("part")["erps"][0]["settlement"], "partly_settled");
+    assert_ne!(of("part")["bank"]["status"], "paid");
+    assert_eq!(of("fresh")["erps"][0]["state"], "not_sent");
+    let (_, one) = call("/api/erp-states?ids=part").await;
+    assert_eq!(one["invoices"].as_array().unwrap().len(), 1);
+    let (code, _) = call("/api/erp-states?ids=part,unknown").await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+}

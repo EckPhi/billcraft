@@ -7,6 +7,7 @@ use crate::{
     api_client::ApiClient,
     cli_error::{classify, fail, kind_of, CliError, ErrorKind},
     cli_profiles::{config_path, Profile, Profiles},
+    cli_work,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Map, Value};
@@ -15,9 +16,21 @@ use std::{
     path::PathBuf,
 };
 
-pub const HELP: &str = "Automation:\n  billcraft profile add NAME --url URL --org ID [--credential-env NAME | --credential-file PATH] [--replace]\n  billcraft profile list [--json]\n  billcraft profile default NAME\n  billcraft profile remove NAME\n  billcraft [--profile NAME] status [--json]\n  billcraft [--profile NAME] invoices list [--json]\n  billcraft [--profile NAME] invoices upload PDF [--metadata FILE] [--auto-export] [--json]\n  billcraft [--profile NAME] collect [--mode ready|smart|force] [--only ID,ID] [--json]\n\nThe profile selects the server and organization: --profile NAME, else the configured default.\nExport is opt-in: uploads are only exported with --auto-export and complete metadata.\nCredentials: --credential-file PATH, else the profile's own source, else BC_API_TOKEN or BC_API_TOKEN_FILE.\nConfiguration: BC_CLI_CONFIG overrides the CLI profiles file. No token values in arguments.\n\n--json prints one JSON document on stdout ({\"ok\": true, ...} or {\"ok\": false, \"error\": {\"code\", \"message\"}});\ndiagnostics go to stderr. Exit codes: 0 ok, 1 internal, 2 usage or rejected request, 3 configuration\nor credential, 4 authentication or permission, 5 not found, 6 collection already running,\n7 server unreachable, 8 server error.";
+pub const HELP: &str = "Automation:\n  billcraft profile add NAME --url URL --org ID [--credential-env NAME | --credential-file PATH] [--replace]\n  billcraft profile list [--json]\n  billcraft profile default NAME\n  billcraft profile remove NAME\n  billcraft [--profile NAME] status [--json]\n  billcraft [--profile NAME] invoices list [--json]\n  billcraft [--profile NAME] invoices upload PDF [--metadata FILE] [--auto-export] [--json]\n  billcraft [--profile NAME] collect [--mode ready|smart|force] [--only ID,ID] [--json]\n\nDaily work (add --json for programs; the credential needs the scopes read and edit, or read and erp for erp):\n  billcraft invoices list [--status pending|accepted|ignored|all] [--search TEXT]\n  billcraft invoices show ID              values, source, tags, suggestions, questions, ERP state\n  billcraft invoices text ID              text of the PDF\n  billcraft invoices pdf ID [--output FILE]\n  billcraft invoices set ID [--vendor NAME [--new-vendor]] [--number N] [--date DATE] [--total N] [--net N]\n                            [--taxes RATE:NET:TAX,...] [--currency EUR] [--due DATE] [--service-from DATE]\n                            [--service-through DATE] [--payment transfer|direct_debit|paid]\n                            [--type invoice|refund|other] [--note TEXT] [--tag NAME,NAME] [--remove-tag NAME,NAME]\n  billcraft invoices accept ID... [--incomplete]\n  billcraft invoices ignore ID...\n  billcraft invoices reopen ID...         back to the Inbox\n  billcraft questions list [--all]\n  billcraft questions answer ID --type invoice|refund|other\n  billcraft questions answer ID --same keep-this|keep-other|different --other DOCUMENT\n  billcraft questions answer ID --decision acknowledge|ignore|reopen [--reason TEXT]\n  billcraft vendors list\n  billcraft vendors set NAME_OR_ID [--name NAME] [--email MAIL] [--website URL] [--address TEXT] [--tax-id ID] [--vat-id ID]\n  billcraft tags list\n  billcraft erp list\n  billcraft erp mappings [--erp NAME] [--all]     only what is missing, without --all\n  billcraft erp preview ID... [--erp NAME]        shows a code for each invoice that can be sent\n  billcraft erp send CODE...\n  billcraft erp status [ID...]                   draft, posted, settled or paid in each ERP; all invoices without ID\n  billcraft erp failed [--erp NAME]\n  billcraft erp retry ID [--erp NAME]\n  billcraft erp cancel ID [--erp NAME]\n\nAccepting an invoice also starts the exports and ERP transfers that are set to run automatically.\nDates are YYYY-MM-DD, numbers use a dot.\n\nThe profile selects the server and organization: --profile NAME, else the configured default.\nExport is opt-in: uploads are only exported with --auto-export and complete metadata.\nCredentials: --credential-file PATH, else the profile's own source, else BC_API_TOKEN or BC_API_TOKEN_FILE.\nConfiguration: BC_CLI_CONFIG overrides the CLI profiles file. No token values in arguments.\n\n--json prints one JSON document on stdout ({\"ok\": true, ...} or {\"ok\": false, \"error\": {\"code\", \"message\"}});\ndiagnostics go to stderr. Exit codes: 0 ok, 1 internal, 2 usage or rejected request, 3 configuration\nor credential, 4 authentication or permission, 5 not found, 6 collection already running\nor changed in the meantime,\n7 server unreachable, 8 server error.";
 
-struct Args {
+/// Options of the remote commands that take a value.
+const VALUES: &[&str] = &[
+    "--profile",
+    "--url",
+    "--org",
+    "--credential-env",
+    "--credential-file",
+    "--metadata",
+    "--mode",
+    "--only",
+];
+
+pub(crate) struct Args {
     words: Vec<String>,
     values: BTreeMap<String, String>,
     flags: HashSet<String>,
@@ -32,9 +45,11 @@ impl Args {
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--json" | "--replace" | "--auto-export" => { ensure!(result.flags.insert(arg.clone()), "Duplicate option"); }
-                "--profile" | "--url" | "--org" | "--credential-env" | "--credential-file" | "--metadata" | "--mode" | "--only" => {
-                    let value = args.next().filter(|v| !v.starts_with('-') && !v.is_empty()).context("Missing option value")?;
+                "--json" | "--replace" | "--auto-export" | "--all" | "--new-vendor" | "--incomplete" => { ensure!(result.flags.insert(arg.clone()), "Duplicate option"); }
+                name if VALUES.contains(&name) || cli_work::VALUES.contains(&name) => {
+                    // A credit note has a negative amount.
+                    let number = |v: &str| v.strip_prefix('-').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+                    let value = args.next().filter(|v| (!v.starts_with('-') || number(v)) && !v.is_empty()).context("Missing option value")?;
                     ensure!(result.values.insert(arg.clone(), value.clone()).is_none(), "Duplicate option");
                 }
                 _ if arg.starts_with('-') => bail!("Unknown option; use --help (credential values must never be passed as arguments)"),
@@ -43,7 +58,7 @@ impl Args {
         }
         Ok(result)
     }
-    fn take(&mut self, key: &str) -> Option<String> {
+    pub(crate) fn take(&mut self, key: &str) -> Option<String> {
         self.values.remove(key)
     }
     // Argument errors carry their own kind, so callers classifying a whole step as
@@ -54,7 +69,7 @@ impl Args {
             None => fail(ErrorKind::Usage, "Missing required option; use --help"),
         }
     }
-    fn flag(&mut self, key: &str) -> bool {
+    pub(crate) fn flag(&mut self, key: &str) -> bool {
         self.flags.remove(key)
     }
     fn finish(&self) -> Result<()> {
@@ -68,9 +83,9 @@ impl Args {
 
 /// A successful result: the JSON document and its human-readable rendering.
 #[derive(Debug)]
-struct Output {
-    value: Value,
-    text: String,
+pub(crate) struct Output {
+    pub value: Value,
+    pub text: String,
 }
 
 pub fn run_cli() -> Result<bool> {
@@ -82,9 +97,10 @@ pub fn run_cli() -> Result<bool> {
     let mut command = None;
     while let Some(arg) = words.next() {
         match arg {
-            "--profile" | "--url" | "--org" | "--credential-env" | "--credential-file"
-            | "--metadata" | "--mode" | "--only" | "--data" | "--data-dir" | "--host"
-            | "--port" | "--instance" => {
+            "--data" | "--data-dir" | "--host" | "--port" | "--instance" => {
+                words.next();
+            }
+            _ if VALUES.contains(&arg) || cli_work::VALUES.contains(&arg) => {
                 words.next();
             }
             _ if arg.starts_with('-') => {}
@@ -97,7 +113,17 @@ pub fn run_cli() -> Result<bool> {
     // Credential-bearing flags always stay here: local argument errors echo the argument.
     let remote = matches!(
         command,
-        Some("profile" | "status" | "invoices" | "upload" | "collect")
+        Some(
+            "profile"
+                | "status"
+                | "invoices"
+                | "upload"
+                | "collect"
+                | "questions"
+                | "vendors"
+                | "tags"
+                | "erp"
+        )
     ) || args.iter().any(|a| {
         matches!(
             a.split('=').next().unwrap_or(""),
@@ -172,6 +198,7 @@ fn execute(raw: &[String]) -> Result<Output> {
         match operation {
             Operation::Status => Ok(status(client.json(Method::GET, "/api/run", None).await?)),
             Operation::Invoices => all_invoices(&client).await,
+            Operation::Work(work) => cli_work::run(&client, work).await,
             Operation::Upload {
                 pdf,
                 metadata,
@@ -222,7 +249,13 @@ fn operation(args: &mut Args, words: &[&str]) -> Result<Operation> {
     };
     let operation = match words {
         ["status"] => Operation::Status,
-        ["invoices", "list"] => Operation::Invoices,
+        ["invoices", "list"]
+            if !["--status", "--search"]
+                .iter()
+                .any(|key| args.values.contains_key(*key)) =>
+        {
+            Operation::Invoices
+        }
         ["invoices", "upload", pdf] => upload(args, pdf, false),
         ["upload", pdf] => upload(args, pdf, true),
         ["collect"] => {
@@ -241,7 +274,10 @@ fn operation(args: &mut Args, words: &[&str]) -> Result<Operation> {
             );
             Operation::Collect { mode, only }
         }
-        _ => bail!("Invalid automation command; use --help"),
+        words => match cli_work::parse(args, words)? {
+            Some(work) => Operation::Work(work),
+            None => bail!("Invalid automation command; use --help"),
+        },
     };
     args.finish()?;
     Ok(operation)
@@ -434,8 +470,16 @@ async fn all_invoices(client: &ApiClient) -> Result<Output> {
     } else {
         "invoices"
     };
-    let mut text = format!("{} {noun}", docs.len());
-    for doc in &docs {
+    let text = format!("{} {noun}{}", docs.len(), invoice_lines(&docs));
+    Ok(Output {
+        value: json!({"total": docs.len(), "invoices": docs}),
+        text,
+    })
+}
+
+pub(crate) fn invoice_lines(docs: &[Value]) -> String {
+    let mut text = String::new();
+    for doc in docs {
         let amount = match (doc["amount"].as_f64(), doc["currency"].as_str()) {
             (Some(amount), Some(currency)) => format!("{amount:.2} {currency}"),
             (Some(amount), None) => format!("{amount:.2}"),
@@ -450,10 +494,7 @@ async fn all_invoices(client: &ApiClient) -> Result<Output> {
             str_of(&doc["id"])
         );
     }
-    Ok(Output {
-        value: json!({"total": docs.len(), "invoices": docs}),
-        text,
-    })
+    text
 }
 
 fn uploaded(value: Value, auto_export: bool) -> Result<Output> {
@@ -511,7 +552,7 @@ fn collected(value: Value, mode: String, only: Option<Vec<String>>) -> Result<Ou
     })
 }
 
-fn invalid_response() -> CliError {
+pub(crate) fn invalid_response() -> CliError {
     CliError::new(ErrorKind::Server, "Invalid server response")
 }
 fn pick(object: &Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
@@ -519,10 +560,10 @@ fn pick(object: &Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
         .map(|k| (k.to_string(), object.get(*k).cloned().unwrap_or_default()))
         .collect()
 }
-fn str_of(value: &Value) -> &str {
+pub(crate) fn str_of(value: &Value) -> &str {
     value.as_str().unwrap_or("")
 }
-fn or_dash(value: &Value) -> &str {
+pub(crate) fn or_dash(value: &Value) -> &str {
     value.as_str().filter(|s| !s.is_empty()).unwrap_or("-")
 }
 
@@ -548,6 +589,7 @@ fn absolute_file(value: String) -> Result<PathBuf> {
 enum Operation {
     Status,
     Invoices,
+    Work(cli_work::Work),
     Upload {
         pdf: PathBuf,
         metadata: Option<PathBuf>,
