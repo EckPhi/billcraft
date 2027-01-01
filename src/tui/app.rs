@@ -607,7 +607,10 @@ impl App {
             }
             Message::Page(id, number, Ok((image, of))) => {
                 let marks = Job::Marks(id.clone(), number);
-                self.no_page.remove(&id);
+                if self.no_page.remove(&id).is_some() {
+                    // Another page can be open by now.
+                    self.due = Some(Instant::now());
+                }
                 self.pages
                     .retain(|page| page.id != id || page.number != number);
                 self.pages.push_back(Page {
@@ -734,7 +737,7 @@ impl App {
                 self.opening = self.opening.saturating_sub(1);
             }
             Message::Opened(Err(error)) => {
-                self.busy = self.busy.saturating_sub(1);
+                self.opening = self.opening.saturating_sub(1);
                 self.say(error, Tone::Bad);
             }
         }
@@ -1645,7 +1648,10 @@ pub mod tests {
         assert_eq!((app.busy, app.opening), (0, 1));
         app.message(Message::Opened(Ok(())));
         assert_eq!(app.opening, 0);
+        press(&mut app, KeyCode::Char('o'));
         press(&mut app, KeyCode::Char('i'));
+        app.message(Message::Opened(Err("No viewer".into())));
+        assert_eq!((app.busy, app.opening), (1, 0));
         press(&mut app, KeyCode::Char('q'));
         assert!(app.quit && app.busy == 1 && app.notice.is_some());
     }
