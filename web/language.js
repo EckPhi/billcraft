@@ -45,3 +45,7 @@ function trParts(strings, ...values) {
   const key = textKey(strings);
   return (translation(key) ?? key).split(/\{(\d+)\}/).map((part, i) => i % 2 ? values[part] : part);
 }
+/** A label inside of a sentence. English writes it small, and German keeps its nouns large. */
+const midSentence = (label) => language === "en" ? label.toLowerCase() : label;
+/** Names as a list in a sentence: "a and b". */
+const listText = (names) => new Intl.ListFormat(language).format(names);

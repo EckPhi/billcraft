@@ -94,3 +94,23 @@ test('auto accept against ignore has no default', async () => {
   await ctx.dialog.action.onclick();
   assert.equal(requests.at(-1)[2].choices.acceptance, 'duplicate');
 });
+
+test('the vendors page lists vendors of every channel, also in German', () => {
+  const h = (tag, attrs, ...children) => ({
+    tag, children: children.flat(Infinity).filter((child) => child !== null && child !== undefined), value: '',
+    append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; }, addEventListener() {},
+  });
+  const { load } = require('./language.cjs');
+  for (const language of ['en', 'de']) {
+    const ctx = vm.createContext({ ...load(['en'], language), h, inp: () => h('input'), sel: () => h('select'), can: () => true, only: (_role, node) => node,
+      avatar: () => null, vendorWebsite: () => '', registerSummary: () => null, icon: () => null, pageHead: () => null, vendorForm() {},
+      S: {
+        vendors: ['None', 'Mail', 'Site', 'Both'].map((name) => ({ id: name, name, domains: name === 'Mail' || name === 'Both' ? ['a.example'] : [] })),
+        docs: ['Site', 'Both'].map((vendor_id) => ({ vendor_id, integration_id: 'i', provider: 'plugin' })),
+      } });
+    vm.runInContext(cut('function vendorsPage(', '// ---------- export ----------'), ctx);
+    const text = (node) => typeof node === 'object' ? node.children.map(text).join(' ') : String(node);
+    const page = text(ctx.vendorsPage());
+    for (const name of ['None', 'Mail', 'Site', 'Both', language === 'de' ? 'Lieferanten aus E-Mails und Integrationen' : 'Email and Integration Vendors']) assert.ok(page.includes(name), name);
+  }
+});

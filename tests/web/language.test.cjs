@@ -26,8 +26,10 @@ for (const [code, translations] of Object.entries(load().TRANSLATIONS)) {
       for (const [form, text] of typeof translation === 'object' ? Object.entries(translation) : [['', translation]]) {
         assert.ok(text.trim(), key);
         // "1 day" may leave out the number.
-        if (form === 'one') assert.ok(placeholders(key).includes(placeholders(text)), key);
+        if (form === 'one') assert.ok((text.match(/\{\d+\}/g) || []).every((value) => key.includes(value)), key);
         else assert.equal(placeholders(text), placeholders(key), key);
+        // Some texts are parts of a line and bring their own spaces.
+        assert.deepEqual(text.match(/^ *| *$/g), key.match(/^ *| *$/g), key);
       }
       if (one !== undefined) assert.ok(translation.other, key);
     }
@@ -69,4 +71,15 @@ test('a text without a translation appears in English', () => {
   assert.deepEqual([...trParts`New ${'word'}`], ['New ', 'word', '']);
   // A language that this version does not know.
   assert.equal(load([], 'xx').tr('Save'), 'Save');
+});
+
+test('no sentence in the web interface is left without a translation function', () => {
+  const source = fs.readFileSync('web/app.js', 'utf8').replace(/^\s*(\/\/|\/?\*).*$/gm, '');
+  const known = new Set(texts(source).flatMap(({ key, one }) => [key, one]));
+  // The server sends these, and the code compares them.
+  const server = ['Unknown organization', 'Needs sign-in'];
+  const code = ['Bearer ${s.mcp.token}'];
+  const left = [...source.matchAll(/"([A-Z][a-z’']+ [^"\n]*)"/g)].map(([, text]) => text).filter((text) => !known.has(text) && !server.includes(text));
+  left.push(...[...source.matchAll(/(?<!\b(?:tr|trParts))`([A-Z][a-z]+ [^`\n]*)/g)].map(([, text]) => text).filter((text) => !code.includes(text)));
+  assert.deepEqual(left, []);
 });
