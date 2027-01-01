@@ -291,6 +291,7 @@ warning goes away when the invoice arrives, also while it still waits in the Inb
 
 `GET /api/attention` returns the issues, and `POST /api/attention/decisions` takes `issue`, `facts`,
 `action` (`acknowledged`, `ignored` or `open`) and `reason`. It answers 409 if `facts` is out of date.
+API credentials need the scope `edit`, and see payment issues only with `finance` as well.
 
 #### Notifications
 

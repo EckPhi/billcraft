@@ -284,6 +284,31 @@ pub(super) fn with_org<T>(
     })
 }
 
+#[derive(Serialize)]
+pub struct InUse {
+    id: String,
+    /// The name of the ERP plugin.
+    erp: String,
+    company: String,
+    /// Gets copies next to the main ERP.
+    copies: bool,
+    unattended: bool,
+}
+
+/// The connections that invoices go to, the main one first.
+pub fn in_use(store: &Store, org: &str) -> Result<Vec<InUse>, Error> {
+    with_org(store, org, |state, db| {
+        let used = storage::used(db, org)?.into_iter().map(|record| InUse {
+            erp: plugin_name(state, &record.package),
+            id: record.id,
+            company: record.company,
+            copies: record.copies,
+            unattended: record.unattended,
+        });
+        Ok(used.collect())
+    })
+}
+
 /// The current connection, if it is still the one that the person saw.
 pub(super) fn seen(db: &rusqlite::Connection, org: &str, revision: &str) -> Result<Record, Error> {
     storage::connection(db, org)?

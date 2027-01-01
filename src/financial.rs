@@ -14,6 +14,7 @@ pub mod notify;
 pub mod overview;
 pub mod preview;
 pub mod service;
+pub mod states;
 pub mod storage;
 pub mod sync;
 pub mod transfer;
