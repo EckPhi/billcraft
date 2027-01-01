@@ -486,3 +486,57 @@ async fn tags_and_rules_are_managed_without_the_web_page() {
     rules.json(&[&add[..], &[&vendor]].concat(), 0);
     rules.fails(&["tags", "add", "No"], 4, "auth");
 }
+
+#[tokio::test]
+async fn organizations_and_backups_are_managed_without_the_web_page() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let scopes = ["organizations:change", "backups:create"];
+    let (org, token) = provision(&server, &scopes).await;
+    let cli = Cli::new(&token);
+    cli.add_profile("test", &server.url, &org);
+    cli.json(&["profile", "default", "test"], 0);
+    let (cookie, _) = admin(&server).await;
+    let put = async |path: &str, body: Value| {
+        let request = reqwest::Client::new()
+            .put(format!("{}{path}", server.url))
+            .header("cookie", &cookie)
+            .json(&body);
+        assert!(request.send().await.unwrap().status().is_success());
+    };
+    put("/api/settings", json!({"programs_manage_settings": true})).await;
+
+    let listed = cli.json(&["organizations", "list"], 0);
+    assert_eq!(listed["organizations"][0]["id"], org.as_str());
+    let options = ["--timezone", "Europe/Vienna", "--overdue-after", "0"];
+    let more = ["--name", "Mine", "--price-notice-holds", "yes"];
+    let set = [&["organizations", "set", &org][..], &options, &more].concat();
+    let saved = cli.json(&set, 0);
+    assert_eq!(saved["organization"]["timezone"], "Europe/Vienna");
+    assert_eq!(saved["organization"]["price_notice_holds"], true);
+    let empty = ["organizations", "set", "mine", "--timezone", " "];
+    assert!(cli.json(&empty, 0)["organization"]["timezone"].is_null());
+    cli.fails(&["organizations", "set", "mine"], 2, "usage");
+    cli.fails(
+        &["organizations", "set", "other", "--name", "x"],
+        5,
+        "not_found",
+    );
+    let refused = cli.json(&["organizations", "add", "New"], 4);
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("all organizations"), "{message}");
+
+    let refused = cli.json(&["backups", "create"], 2);
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("no backup folder"), "{message}");
+    let folder = tempfile::tempdir().unwrap();
+    let schedule = json!({"every": "off", "weekday": 0, "hour": 1, "timezone": "", "folder": folder.path(), "keep": 2, "credentials": false});
+    put("/api/backup/schedule", schedule).await;
+    let created = cli.json(&["backups", "create"], 0);
+    assert_eq!(created["finished"], true);
+    let name = created["backup"]["name"].as_str().unwrap();
+    assert!(folder.path().join(name).is_file());
+    let shown = cli.json(&["backups", "show"], 0);
+    assert_eq!(shown["backups"]["last"]["name"], name);
+    drop(folder);
+    cli.fails(&["backups", "create"], 8, "server");
+}

@@ -45,7 +45,10 @@ const SCOPES: &[(&str, Role)] = &[
     ("rules:change", Role::Admin),
     ("mappings:read", Role::Admin),
     ("mappings:change", Role::Admin),
+    ("organizations:read", Role::Admin),
+    ("organizations:change", Role::Admin),
     ("server:read", Role::Admin),
+    ("backups:create", Role::Admin),
 ];
 
 /// Scopes that only work while the server lets programs manage settings.

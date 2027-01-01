@@ -303,3 +303,113 @@ async fn a_key_reads_the_server_settings_without_secrets() {
     store.save_person(Some(&id), &input, true).unwrap();
     assert_eq!(get().await.0, FORBIDDEN);
 }
+
+#[tokio::test]
+async fn a_key_changes_only_its_organizations() {
+    let server = Server::new(Some("server"));
+    let rights = ["organizations:change"];
+    let orgs = ["first", "second"];
+    server.add_with_rights("Advanced", "editor", &orgs, &rights);
+    let advanced = server.sign_in("Advanced").await;
+    allow_settings(&server, true);
+    let (_, one) = create(&server, &advanced, json!("first"), &rights).await;
+    let (_, all) = create(&server, &advanced, Value::Null, &rights).await;
+    let (_, none) = create(&server, &advanced, json!("first"), &["read", "edit"]).await;
+    let send = async |key: &str, method: &str, path: &str, body: Value| {
+        call(&server, key, method, path, "first", body).await
+    };
+    let ids = async |key: &str| {
+        let (status, found) = send(key, "GET", "/api/orgs", Value::Null).await;
+        assert_eq!(status, OK);
+        assert!(found[0]["overdue_after_days"].is_number());
+        assert!(found[0].get("export_pattern").is_none() && found[0].get("collectors").is_none());
+        found.as_array().unwrap().len()
+    };
+    assert_eq!((ids(&one).await, ids(&all).await), (1, 2));
+    let refused = send(&none, "GET", "/api/orgs", Value::Null).await;
+    assert_eq!(refused.0, FORBIDDEN);
+
+    let zone = || json!({"timezone": "Europe/Vienna"});
+    let (status, saved) = send(&one, "PATCH", "/api/orgs/first", zone()).await;
+    assert_eq!((status, &saved["timezone"]), (OK, &json!("Europe/Vienna")));
+    let other = send(&one, "PATCH", "/api/orgs/second", zone()).await;
+    assert_eq!(other.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&all, "PATCH", "/api/orgs/second", zone()).await.0, OK);
+    let refused = send(&one, "POST", "/api/orgs", json!({"name": "New"})).await;
+    assert_eq!(refused.0, FORBIDDEN);
+    let (status, added) = send(&all, "POST", "/api/orgs", json!({"name": "New"})).await;
+    assert_eq!(status, OK, "{added}");
+    assert_eq!(ids(&all).await, 3);
+    let gone = send(&all, "DELETE", "/api/orgs/second", Value::Null).await;
+    assert_eq!(gone.0, FORBIDDEN);
+
+    // Not even the key of an administrator does what stays with people.
+    server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
+    let (_, key) = create(&server, &admin, Value::Null, &rights).await;
+    assert!(ids(&key).await >= 3);
+    let pattern = json!({"export_pattern": {}});
+    let refused = send(&key, "PATCH", "/api/orgs/first", pattern).await;
+    assert_eq!(refused.0, FORBIDDEN);
+    assert!(
+        refused.1.to_string().contains("Only a person"),
+        "{refused:?}"
+    );
+    let (_, reads) = create(&server, &admin, Value::Null, &["organizations:read"]).await;
+    ids(&reads).await;
+    let refused = send(&reads, "PATCH", "/api/orgs/first", zone()).await;
+    assert_eq!(refused.0, FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_key_creates_a_backup_without_seeing_folders() {
+    let server = Server::new(Some("server"));
+    server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
+    allow_settings(&server, true);
+    let (_, key) = create(&server, &admin, json!("first"), &["backups:create"]).await;
+    let send = async |method: &str, path: &str| {
+        call(&server, &key, method, path, "first", Value::Null).await
+    };
+    const PATH: &str = "/api/backup/schedule";
+    let shown = send("GET", PATH).await.1;
+    assert_eq!(shown["settings"]["has_folder"], false);
+    let run = format!("{PATH}/run");
+    assert_eq!(send("POST", &run).await.0, StatusCode::BAD_REQUEST);
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap().to_owned();
+    let input = json!({"every": "off", "weekday": 0, "hour": 1, "timezone": "", "folder": path, "keep": 2, "credentials": false});
+    let saved = server.send(&admin, "PUT", PATH, None, input).await;
+    assert_eq!(saved.status, OK, "{}", saved.body);
+    let mut shown = send("POST", &run).await;
+    assert_eq!(shown.0, OK);
+    for _ in 0..100 {
+        if shown.1["running"] == false {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        shown = send("GET", PATH).await;
+    }
+    let name = shown.1["last"]["name"].as_str().unwrap();
+    assert!(folder.path().join(name).is_file());
+
+    drop(folder);
+    send("POST", &run).await;
+    for _ in 0..100 {
+        shown = send("GET", PATH).await;
+        if shown.1["running"] == false {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(shown.1["failed"]["at"].is_string(), "{shown:?}");
+    assert!(!shown.1.to_string().contains(&path), "{shown:?}");
+    for (method, path) in [
+        ("PUT", PATH),
+        ("GET", "/api/backup"),
+        ("POST", "/api/backup/restore"),
+    ] {
+        assert_eq!(send(method, path).await.0, FORBIDDEN, "{method} {path}");
+    }
+}

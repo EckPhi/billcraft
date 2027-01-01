@@ -153,6 +153,34 @@ billcraft erp vendors add CODE                    # adds a vendor of the ERP to 
   accounts, unless the key has the scope `erp` as well.
 - The vendor commands work with the main ERP, and only after an administrator has turned on the vendor sync.
 
+### Managing organizations
+
+The key needs the scope `organizations:read` to look and `organizations:change` to change something, and the same switch
+of the server as for [tags](#managing-tags-and-tagging-rules).
+
+```sh
+billcraft organizations list
+billcraft organizations set Acme --timezone Europe/Vienna --skip-before 2026-01-01
+billcraft organizations set Acme --price-notice 30 --price-notice-holds yes
+billcraft organizations add "Acme Rentals" --vat-id ATU12345678
+```
+
+- The command changes what the key sees: the organization of the key, or all organizations of its owner.
+- `organizations add` needs a key for all organizations. Add a profile with the new ID to work in the new organization.
+- Deleting an organization and the names of exported files stay in the web interface.
+
+### Creating a backup
+
+`billcraft backups create` writes a [backup](setup.md#scheduled-backups) into the backup folder of the server and waits up to
+90 seconds for it. `billcraft backups show` shows the last one and the schedule. Both need the scope `backups:create`, which
+only administrators can give to a key.
+
+- An administrator has to choose the folder first, under **Settings → Backup & Restore**.
+- The backup contains all organizations, and it counts as one of the backups to keep, so the oldest one can be removed.
+  Don't create them in a loop.
+- Downloading and restoring a backup, and changing the schedule, stay in the web interface. The commands show neither the
+  folder nor the reason of a failure, which can name an invoice.
+
 ### Viewing the server settings
 
 `billcraft server show` needs the scope `server:read`, which only administrators can give to a key. It shows the version,
@@ -231,6 +259,9 @@ organization, or in all that you see, including new ones. You can change its per
 | Tagging rules: Change | `rules:change` | Create, change, order and delete tagging rules, and apply them to existing invoices |
 | ERP mappings and sync: Read | `mappings:read` | Read the mappings, open decisions and the vendor sync, without bank details of vendors |
 | ERP mappings and sync: Change | `mappings:change` | Map vendors and tags, send existing invoices, and decide about differences with ERP vendors, except for bank details |
+| Organizations: Read | `organizations:read` | Read the settings of organizations, such as the time zone |
+| Organizations: Change | `organizations:change` | Change these settings, and add organizations if the key works in all of them |
+| Backups: Create | `backups:create` | Start a [backup](#creating-a-backup) on the server and see whether it worked. It cannot be read or restored |
 | Server settings: Read | `server:read` | Read the [server settings](#viewing-the-server-settings) without passwords |
 
 - **Never more than its owner.** Every request checks the role, the rights and the organizations of the person again.
@@ -252,7 +283,7 @@ Lists for the `read` scope mark invoices of the [Test invoices](setup.md#test-in
 `"test": true`. The `finance` API leaves them out unless the integration allows exports.
 
 Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Only `edit` and `erp`
-cannot be given without `read`. Credentials cannot manage other credentials, plugins, integration secrets, live browsers, or backups, and only `edit` changes documents.
+cannot be given without `read`. Credentials cannot manage other credentials, plugins, integration secrets or live browsers, or download and restore backups, and only `edit` changes documents.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
 the CLI default, and bearer-driven runs never wait for interactive browser sign-in. Collection is
 still serialized server-wide; another organization's active run can make submission report busy.
@@ -300,6 +331,9 @@ the server and organization the request actually went to, plus:
 | `erp vendors`, `start`, `use` | `vendors: [{vendor, name, record, condition, code, details: [{field, billcraft, erp, step}], …}]`, `unlinked`: how many have no link, `changed`: how many could not be started |
 | `erp vendors unlinked`, `add` | `billcraft`, `erp` (with `code`), `more`; `added` and `record` |
 | `erp refresh`, `server show` | `linked`: how many invoices; `settings` |
+| `organizations list`, `add`, `set` | `organizations`; `organization` as saved |
+| `backups create` | `finished` (`false` if it still runs after 90 seconds) and `backup`: `null` or `{name, at, size}` |
+| `backups show` | `backups`: `running`, `last`, `next`, `failed` (`null` or `{at, attempts}`) and `settings` |
 | `rules preview`, `apply` | `code` (`null` after `apply`) and `report`: `invoices`, `effective_changed`, `overrides_kept`, `undecided`, `listed`, … |
 | `erp list`, `mappings` | `connections`; `mappings: [{erp, kind, name, missing, target, …}]` |
 | `erp preview` | `erp`, `invoices: [{id, status, findings, code, transfer_issue, …}]`, `stopped`: why later invoices are missing, or `null` |
