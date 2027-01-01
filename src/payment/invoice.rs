@@ -352,7 +352,10 @@ pub(super) fn merge_printed_instructions(
 
 pub(crate) fn invoice_total_from_quote(quote: &str) -> Option<String> {
     let mut pairs = columns::pairs_of_quote(quote.trim().trim_start_matches('#')).into_iter();
-    let total = pairs.find(|pair| crate::invoice_details::total_label(&pair.label))?;
+    let total = pairs.find(|pair| {
+        use crate::invoice_details::{total_label, weak_label};
+        total_label(&pair.label) && !weak_label(&pair.label)
+    })?;
     normalize("amount", &total.amount()?)
 }
 
@@ -423,8 +426,9 @@ fn printed_fields(
         let total = crate::invoice_details::total_label(label);
         if total {
             let amount = pair.amount().and_then(|raw| normalize("amount", &raw));
-            let weak = crate::invoice_details::weak_total_label(label);
-            found.extend(amount.map(|amount| ("amount", if weak { 2 } else { 1 }, amount)));
+            let clear = !crate::invoice_details::weak_label(label);
+            let amount = amount.filter(|_| clear);
+            found.extend(amount.map(|amount| ("amount", 1, amount)));
         }
         if total
             || crate::invoice_details::subtotal_label(label)
@@ -620,8 +624,9 @@ pub fn from_layout(pages: &[layout::Page]) -> Suggestions {
         // A label for the supplier is clearer.
         suggestions.add("vendor", 2, name, &evidence);
     }
-    if let Some((value, evidence)) = details::payable(pages) {
-        suggestions.add("amount", 3, value, &evidence);
+    if let Some((value, evidence)) = details::unlabelled_total(pages) {
+        // A label for the total is clearer, also if there are several different ones.
+        suggestions.add("amount", 2, value, &evidence);
     }
     let mut suggestions: Suggestions = (suggestions.0.into_iter())
         .filter_map(|(field, (_, found))| Some((field, found?)))

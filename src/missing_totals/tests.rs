@@ -128,6 +128,22 @@ fn an_unclear_total_is_left_to_the_person() {
     let refund = world.row("refund");
     assert_eq!(refund.total.as_deref(), Some("42"));
     assert_eq!(refund.problem, None);
+    assert_eq!(world.save("refund", "-42", "EUR").unwrap(), 1);
+    assert_eq!(world.doc("refund").amount, Some(42.0));
+    assert!(world.save("negative", "-42", "EUR").is_err());
+}
+
+#[test]
+fn invoices_with_a_total_are_listed_first() {
+    let world = World::new();
+    for index in 0..LISTED {
+        world.add(&format!("none{index}"), Some("Lieferschein"), json!({}));
+    }
+    let old = json!({"date": "2020-01-01"});
+    world.add("old", Some("Rechnungsbetrag: 42,00 €"), old);
+    let list = list(&world.store, &world.org).unwrap();
+    assert_eq!((list.count, list.rows.len()), (LISTED + 1, LISTED));
+    assert_eq!(list.rows[0].id, "old");
 }
 
 #[test]

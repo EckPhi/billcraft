@@ -10,7 +10,7 @@ use crate::store::Store;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The most invoices for one list. The rest follows once these are saved.
 const LISTED: usize = 200;
@@ -53,7 +53,7 @@ pub struct List {
     pub count: usize,
 }
 
-/// The invoices without a total, the newest first.
+/// The invoices without a total. Those whose PDF shows one come first, then the newest.
 pub fn list(store: &Store, org: &str) -> Result<List> {
     let mut docs: Vec<Document> = store.read(|state| {
         let docs = state.documents.iter();
@@ -62,11 +62,20 @@ pub fn list(store: &Store, org: &str) -> Result<List> {
     });
     let count = docs.len();
     docs.sort_by(|a, b| (&b.date, &b.id).cmp(&(&a.date, &a.id)));
-    docs.truncate(LISTED);
-    let rows = docs
-        .iter()
-        .map(|doc| row(store, doc))
-        .collect::<Result<_>>()?;
+    // Those with a total come first, so that the others never hide them.
+    let (mut rows, mut unclear) = (Vec::new(), Vec::new());
+    for doc in &docs {
+        let row = row(store, doc)?;
+        if row.total.is_none() {
+            unclear.push(row);
+        } else if rows.len() < LISTED {
+            rows.push(row);
+        } else {
+            break;
+        }
+    }
+    rows.extend(unclear);
+    rows.truncate(LISTED);
     Ok(List { rows, count })
 }
 
@@ -140,6 +149,10 @@ pub struct Checked {
 /// Saves the totals of invoices that still have none, and returns how many. Nothing is saved if one
 /// of the values is not valid.
 pub fn save(store: &Store, org: &str, checked: Vec<Checked>) -> Result<usize> {
+    let credit_notes: HashSet<String> = store.read(|state| {
+        let docs = state.documents.iter().filter(|doc| credit_note(doc));
+        docs.map(|doc| doc.id.clone()).collect()
+    });
     let mut values = HashMap::new();
     for Checked {
         id,
@@ -147,6 +160,14 @@ pub fn save(store: &Store, org: &str, checked: Vec<Checked>) -> Result<usize> {
         currency,
     } in checked
     {
+        let mut total = total.trim();
+        if credit_notes.contains(&id) {
+            total = total.trim_start_matches('-');
+        }
+        ensure!(
+            !total.starts_with('-'),
+            "Only a credit note can have a negative total. Change the type of the document first"
+        );
         let details = Details::parse_patch(&json!({"fields": {"total": total}}))?;
         let exact = details.fields.get(&Field::Total).and_then(Option::as_ref);
         let amount: f64 = exact.context("Enter a total")?.parse()?;

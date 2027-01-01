@@ -4187,7 +4187,9 @@ async function fillTotals(saved) {
   if (!list || org !== currentOrg) return;
   const entries = list.rows.map((row) => {
     const name = [row.vendor || "Unknown Vendor", row.number].filter(Boolean).join(" ");
-    const entry = { id: row.id, valid: () => entry.total.value.trim() && /^[A-Z]{3}$/.test(entry.currency.value.trim().toUpperCase()) };
+    const entry = { id: row.id, name,
+      amount: () => entry.total.value.trim().replace(/^(-?\d+),(\d{1,2})$/, "$1.$2"),
+      valid: () => /^-?\d+(\.\d+)?$/.test(entry.amount()) && /^[A-Z]{3}$/.test(entry.currency.value.trim().toUpperCase()) };
     // What a person types is meant to be saved.
     const typed = () => { entry.tick.checked = Boolean(entry.valid()); };
     entry.total = inp(/^\d+(\.\d)?$/.test(row.total || "") ? Number(row.total).toFixed(2) : row.total || "", { "aria-label": `Total of ${name}`, inputmode: "decimal", placeholder: "0.00", style: "width:110px", oninput: typed });
@@ -4212,8 +4214,9 @@ async function fillTotals(saved) {
   ], [{ label: "Save ticked totals", class: "primary", onclick: async () => {
     const ticked = entries.filter((entry) => entry.tick.checked);
     if (!ticked.length) throw new Error("Tick the invoices to save");
-    if (!ticked.every((entry) => entry.valid())) throw new Error("Every ticked invoice needs a total and a currency");
-    const totals = ticked.map((entry) => ({ id: entry.id, total: entry.total.value.trim(), currency: entry.currency.value.trim().toUpperCase() }));
+    const wrong = ticked.find((entry) => !entry.valid());
+    if (wrong) throw new Error(`${wrong.name} needs a total such as 12.50 and a currency such as EUR`);
+    const totals = ticked.map((entry) => ({ id: entry.id, total: entry.amount(), currency: entry.currency.value.trim().toUpperCase() }));
     const done = await api("POST", "/api/documents/missing-totals", { totals });
     toast(`${done.saved} ${done.saved === 1 ? "total" : "totals"} saved`);
     await reload("docs");

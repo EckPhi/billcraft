@@ -122,13 +122,13 @@ test('totals are filled in from the PDFs only for ticked invoices', async () => 
   assert.match(text(dialog.body), /Invoice total €11\.90/);
   tick('R-3').checked = false;
   tick('R-2').checked = true;
-  await assert.rejects(dialog.actions[0].onclick(), /needs a total and a currency/);
-  find('Total of Shop R-2').value = '5';
+  await assert.rejects(dialog.actions[0].onclick(), /Shop R-2 needs a total/);
+  find('Total of Shop R-2').value = '5,5';
   find('Currency of Shop R-2').value = 'eur';
   find('Currency of Shop R-2').attrs.oninput();
   assert.equal(tick('R-2').checked, true);
   await dialog.actions[0].onclick();
-  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ totals: [{ id: 'a', total: '11.90', currency: 'EUR' }, { id: 'b', total: '5', currency: 'EUR' }] }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ totals: [{ id: 'a', total: '11.90', currency: 'EUR' }, { id: 'b', total: '5.5', currency: 'EUR' }] }]);
   assert.deepEqual([toasts, refreshed, failed], [['2 totals saved'], 1, []]);
   const group = (can) => { context.can = can; return button(context.issueList(data([issue({ kind: 'missing_total', amount: null, due: null })]), view(), actions), 'Fill in totals'); };
   assert.ok(group(() => true));

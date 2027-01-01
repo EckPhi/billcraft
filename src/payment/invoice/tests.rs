@@ -697,6 +697,49 @@ fn the_total_price_of_an_item_is_not_the_total_of_the_invoice() {
     let total = [("amount", "42"), ("total", "42"), ("currency", "EUR")];
     check(&format!("{items}Rechnungsbetrag: 42,00 €\n"), &total);
     check(&format!("{items}\u{c}Rechnungsbetrag: 42,00 €\n"), &total);
+    for label in [
+        "Gesamtpreis brutto",
+        "Gesamtpreis inkl. MwSt.",
+        "Gesamtpreis netto",
+    ] {
+        let item = format!("Rechnung\n{label}: 12,00 €\nVersand 30,00 €\n");
+        check(&format!("{item}Rechnungsbetrag: 42,00 €\n"), &total);
+        check(&item, &[("currency", "EUR")]);
+    }
+    // Shipping costs come on top.
+    let shipped = "Rechnung\nGesamtpreis  50,00 €\nVersandkosten  5,90 €\nZahlbetrag  55,90 €\n";
+    check(shipped, &[("balance", "55.9"), ("currency", "EUR")]);
+    let item = "Rechnung\nTestlampe   1   41,67 €  20%   50,00 €\nGesamtpreis:  50,00 €\n";
+    let whole = [("amount", "50"), ("total", "50"), ("currency", "EUR")];
+    check(
+        &format!("{item}Geliefert am 12.11.2026, Stammkapital 37.500 €\n"),
+        &whole,
+    );
+    check(
+        &format!("{item}Versand  6,00 €\nSumme:  56,00 €\n"),
+        &[("currency", "EUR")],
+    );
+    check(
+        &format!("{item}Versand   1   5,00 €   20%   6,00 €\nZahlbetrag:   56,00 €\n"),
+        &[
+            ("amount", "56"),
+            ("total", "56"),
+            ("balance", "56"),
+            ("currency", "EUR"),
+        ],
+    );
+}
+
+#[test]
+fn the_amount_to_pay_is_the_total_if_the_tax_leads_to_it() {
+    let text = "Invoice\nSubtotal  $100.00\nVAT 20%  $20.00\nTotal payable  $120.00\n";
+    let mut expected = vec![("balance", "120"), ("currency", "USD"), ("subtotal", "100")];
+    check(
+        &text.replace("$120.00", "$70.00"),
+        &[("balance", "70"), expected[1], expected[2]],
+    );
+    expected.extend([("amount", "120"), ("total", "120")]);
+    check(text, &expected);
 }
 
 #[test]

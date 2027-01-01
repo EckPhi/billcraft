@@ -328,12 +328,10 @@ pub(crate) fn bare_total_label(label: &str) -> bool {
     )
 }
 
-/// A total that can also be the price of a single item, so any other total is clearer.
-pub(crate) fn weak_total_label(label: &str) -> bool {
-    total_label(label) && {
-        let key = label_key(label);
-        key.starts_with("gesamtpreis") && !key.contains("brutto") && !key.contains("inkl")
-    }
+/// The label of a total or a sum before tax that can also be the price of a single item. It counts
+/// only if nothing on the page says it more clearly.
+pub(crate) fn weak_label(label: &str) -> bool {
+    label_key(label).starts_with("gesamtpreis")
 }
 
 /// What is left to pay. It is the total only if nothing was paid before.

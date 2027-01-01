@@ -141,7 +141,7 @@ it was printed in. Compare them with the PDF, correct or untick what is wrong, a
   total of an invoice is negative, the field stays empty, because the document may be a credit note.
 - **After saving.** The invoices are not sent by this step itself. If automatic sending to the ERP is on, it
   can take those that it was waiting for.
-- **Up to 200 invoices** are shown at once. Open the list again for the rest.
+- **Up to 200 invoices** are shown at once. Those whose PDF shows a clear total come first. Open the list again for the rest.
 
 ## E-invoices
 
