@@ -43,8 +43,10 @@ pub const VALUES: &[&str] = &[
     "--erp",
 ];
 
-/// The server previews and sends this many invoices at once.
-const BATCH: usize = 20;
+/// The server sends this many invoices at once.
+const SEND: usize = 20;
+/// It asks the ERP about one invoice after the other, so a preview of more could time out.
+const PREVIEW: usize = 5;
 
 #[derive(Debug)]
 pub enum Work {
@@ -131,7 +133,10 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Work>> {
     let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
     for id in words.iter().skip(2) {
         // Names of vendors are never part of an address.
-        ensure!(words[0] == "vendors" || id.bytes().all(plain), "Invalid ID");
+        ensure!(
+            matches!(words[0], "vendors" | "questions") || id.bytes().all(plain),
+            "Invalid ID"
+        );
     }
     Ok(Some(match words {
         ["invoices", "list"] => {
@@ -217,9 +222,9 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Work>> {
     }))
 }
 
-/// IDs become part of an address. Those of questions contain a colon.
+/// IDs become part of an address.
 fn plain(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':')
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }
 
 fn distinct(ids: &[&str]) -> Result<Vec<String>> {
@@ -552,6 +557,15 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
             text += &format!("\nFound in the PDF: {name} {found}");
         }
     }
+    if doc["other_iban"] == true {
+        text += "\nWarning: it shows another IBAN than the one saved for the vendor. Only a person can accept it";
+    }
+    if doc["not_invoice"] == true {
+        text += "\nWarning: it is probably not an invoice";
+    }
+    if let Some(percent) = doc["price_notice"]["percent"].as_f64() {
+        text += &format!("\nWarning: the total is {percent} % higher than usual");
+    }
     if doc["type_question"] == true {
         text += "\nQuestion: is it an invoice or a credit note?";
     }
@@ -573,7 +587,7 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
 }
 
 async fn pdf(client: &ApiClient, id: &str, output: Option<PathBuf>) -> Result<Output> {
-    let path = output.unwrap_or_else(|| format!("{}.pdf", id.replace(':', "_")).into());
+    let path = output.unwrap_or_else(|| format!("{id}.pdf").into());
     let bytes = client.download(&format!("/api/documents/{id}/pdf")).await?;
     let file = std::fs::File::create_new(&path);
     let written = file.and_then(|mut file| file.write_all(&bytes));
@@ -599,12 +613,8 @@ async fn set(client: &ApiClient, id: &str, mut change: Change) -> Result<Output>
             let others = others.map(|name| str_of(name).to_owned());
             others.chain([str_of(&entry["name"]).to_owned()]).collect()
         });
-        let name = match known {
-            Ok(found) => {
-                let mut entries = vendors.iter();
-                let entry = entries.find(|entry| str_of(&entry["id"]) == found);
-                entry.map_or(Value::Null, |entry| entry["name"].clone())
-            }
+        let (field, value) = match known {
+            Ok(found) => ("vendor_id", found),
             Err(error) if kind_of(&error) == NotFound => {
                 if !change.new_vendor {
                     return fail(
@@ -612,11 +622,11 @@ async fn set(client: &ApiClient, id: &str, mut change: Change) -> Result<Output>
                         "Unknown vendor. Check `vendors list`, or add --new-vendor to create it",
                     );
                 }
-                vendor.into()
+                ("vendor", vendor)
             }
             Err(error) => return Err(error),
         };
-        change.fields.insert("vendor".into(), name);
+        change.fields.insert(field.into(), value.into());
     }
     let (mut add, mut remove) = (Vec::new(), Vec::new());
     if !change.add.is_empty() || !change.remove.is_empty() {
@@ -662,9 +672,19 @@ async fn complete(client: &ApiClient, ids: &[String]) -> Result<()> {
 }
 
 async fn statuses(client: &ApiClient, ids: Vec<String>, status: &str) -> Result<Output> {
+    // The server skips unknown IDs, which would look like success.
+    let docs = list(get(client, "/api/documents").await?)?;
+    for id in &ids {
+        let mut docs = docs.iter();
+        if !docs.any(|doc| str_of(&doc["id"]) == id && doc["deleted_at"].is_null()) {
+            return fail(
+                NotFound,
+                format!("Nothing was changed: {id} is unknown or in the trash"),
+            );
+        }
+    }
     let body = json!({"ids": ids, "status": status});
     let answer = post(client, "/api/documents/status", body).await?;
-    // The server skips unknown IDs.
     let docs = list(get(client, "/api/documents").await?)?;
     let state = |id: &String| {
         let doc = docs.iter().find(|doc| str_of(&doc["id"]) == id);
@@ -719,9 +739,11 @@ async fn reply(client: &ApiClient, id: &str, answer: Answer) -> Result<Output> {
     // An invoice in the Inbox has no entry in the list, so its own ID works as well.
     let document = |kind: &str| -> Result<String> {
         match id.split_once(':') {
-            None => Ok(id.to_owned()),
-            Some((found, document)) if found == kind => Ok(document.to_owned()),
-            Some(_) => fail(Usage, "This answer does not fit the question"),
+            None if id.bytes().all(plain) => Ok(id.to_owned()),
+            Some((found, document)) if found == kind && document.bytes().all(plain) => {
+                Ok(document.to_owned())
+            }
+            _ => fail(Usage, "This answer does not fit the question"),
         }
     };
     match answer {
@@ -845,9 +867,19 @@ async fn preview(client: &ApiClient, ids: &[String], wanted: Option<&str>) -> Re
     let erp = erp(client, wanted).await?;
     let revision = mapping_list(client, &erp).await?["revision"].take();
     let mut rows = Vec::new();
-    for ids in ids.chunks(BATCH) {
+    let mut problem = None;
+    for ids in ids.chunks(PREVIEW) {
         let body = json!({"revision": revision, "ids": ids});
-        let mut found = post(client, "/api/erp-preview", body).await?;
+        let found = post(client, "/api/erp-preview", body).await;
+        let mut found = match found {
+            Ok(found) => found,
+            Err(error) if rows.is_empty() => return Err(error),
+            // The codes so far are still good.
+            Err(error) => {
+                problem = Some(error.to_string());
+                break;
+            }
+        };
         for mut row in list(found["invoices"].take())? {
             if let Some(fields) = row.as_object_mut() {
                 let code = fields.remove("transfer_token").unwrap_or_default();
@@ -874,15 +906,18 @@ async fn preview(client: &ApiClient, ids: &[String], wanted: Option<&str>) -> Re
             }
         );
     }
+    if let Some(problem) = &problem {
+        text += &format!("\nThe preview of the other invoices stopped: {problem}");
+    }
     Ok(Output {
-        value: json!({"erp": name, "invoices": rows}),
+        value: json!({"erp": name, "invoices": rows, "stopped": problem}),
         text,
     })
 }
 
 async fn send(client: &ApiClient, codes: &[String]) -> Result<Output> {
     let mut transfers = Vec::new();
-    for batch in codes.chunks(BATCH) {
+    for batch in codes.chunks(SEND) {
         let sent = post(client, "/api/erp-transfers", json!({ "tokens": batch })).await;
         match sent.and_then(list) {
             Ok(sent) => transfers.extend(sent),

@@ -55,6 +55,15 @@ pub(super) async fn decide(
     Json(input): Json<Input>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    let hidden = credential
+        .as_ref()
+        .is_some_and(|credential| !credential.has("finance"));
+    if hidden && input.about_payment() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Payment issues need the finance scope",
+        ));
+    }
     blocking(move || {
         attention::decide(&web.app.store, &org.id, &input, Utc::now())
             .map(|overview| visible(credential, overview))

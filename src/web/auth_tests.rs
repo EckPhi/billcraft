@@ -955,6 +955,9 @@ async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
     assert!(vendors.contains("Acme Ltd") && !vendors.contains("iban"));
     let stored = store.read(|state| state.vendors[0].profile.iban.clone());
     assert_eq!(stored, "AT611904300234573201");
+    let hidden = json!({"issue": "overdue:x", "facts": "x", "action": "open"});
+    let (status, _) = call(&edit, "POST", "/api/attention/decisions", hidden).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     let absent = json!({"transfer": "t", "action": "confirm_absent"});
     let (status, _) = call(&erp, "POST", "/api/erp-transfers/x", absent).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -971,5 +974,62 @@ async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
             assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_program_cannot_accept_an_invoice_with_another_iban() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let vendor = store.vendor_for(&org, "Acme", None).unwrap().id;
+    store.update_documents(|state| {
+        for (id, vendor_id) in [("known", Some(vendor.clone())), ("other", None)] {
+            let doc = json!({"id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
+                "vendor": "Acme", "vendor_id": vendor_id, "provider": "local", "status": "pending",
+                "created_at": Utc::now(), "pdf_file": format!("{id}.pdf"), "pdf_sha256": id});
+            state.documents.push(serde_json::from_value(doc).unwrap());
+        }
+        state.vendors[0].profile.iban = "AT611904300234573201".into();
+    })?;
+    let scopes = vec!["read".into(), "edit".into()];
+    let (_, secret) = store.create_api_credential("robot", &org, scopes)?;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let accept = async |id: &str, token: Option<&str>| {
+        let body = json!({"ids": [id], "status": "accepted"});
+        let mut request =
+            Request::post("/api/documents/status").header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    };
+    let token = Some(secret.expose());
+    // The text is not read yet, so nobody knows which IBAN the document shows.
+    assert_eq!(accept("known", token).await, StatusCode::CONFLICT);
+    let doc = store.read(|state| state.documents[0].clone());
+    let text = crate::pdf_text::Extraction {
+        text: "IBAN DE89 3704 0044 0532 0130 00".into(),
+        status: crate::pdf_text::TextStatus::Extracted,
+        pages: 1,
+        ocr_pages: 0,
+        ocr_text_pages: vec![],
+        e_invoice: None,
+        unread_pages: 0,
+        missing_tool: false,
+        error: None,
+    };
+    store.save_text(&org, &doc.pdf_sha256, &text)?;
+    assert_eq!(
+        accept("known", token).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(accept("other", token).await, StatusCode::OK);
+    let by_person = |index: usize| store.read(|state| state.documents[index].accepted_by_person);
+    assert!(!by_person(1));
+    assert_eq!(accept("known", None).await, StatusCode::OK);
+    assert!(by_person(0));
     Ok(())
 }

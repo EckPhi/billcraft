@@ -914,6 +914,12 @@ pub struct Input {
     reason: String,
 }
 
+impl Input {
+    pub fn about_payment(&self) -> bool {
+        about_payment(&self.issue) || self.issue.split(':').next() == Some("bank_data")
+    }
+}
+
 pub(crate) enum Refused {
     Invalid(&'static str),
     /// The issue changed or is solved.

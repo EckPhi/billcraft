@@ -1706,26 +1706,76 @@ fn safe_document(doc: &Document) -> Value {
         "amount": doc.amount, "currency": doc.currency, "note": doc.note,
         "service_period": period, "item_service_periods": items, "integration_id": doc.integration_id, "status": doc.status, "created_at": doc.created_at,
         "deleted_at": doc.deleted_at, "exported_at": doc.exported_at, "run_id": doc.run_id,
+        "not_invoice": doc.email.as_ref().and_then(|email| email.check.as_ref()).is_some_and(|check| check.verdict == crate::mail_check::Verdict::NotInvoice),
         "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
 }
 
-/// One document as automation sees it, with the questions that only a person can answer.
-async fn doc_get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+/// Whether a document shows another IBAN than the one saved for its vendor.
+fn compare_iban(web: &Web, doc: &Document) -> crate::iban_check::Comparison {
+    let saved = web.app.store.read(|s| {
+        let mut vendors = s.vendors.iter();
+        let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
+        vendor.map_or_else(String::new, |vendor| vendor.profile.iban.clone())
+    });
+    if saved.is_empty() {
+        return crate::iban_check::Comparison::Fine;
+    }
+    let found = crate::iban_check::of_document(&web.app.store, doc);
+    crate::iban_check::compare(&saved, found.as_deref())
+}
+
+/// One document as automation sees it, with its questions. Whoever may accept it also gets the
+/// warnings that a person sees in the Inbox.
+async fn doc_get(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    let doc = payment::document(&web, &headers, &id)?;
     let org = org_for_write(&web, &headers)?;
-    web.app
-        .store
-        .read(|s| {
-            let mut docs = s.documents.iter();
-            let doc = docs.find(|doc| doc.id == id && doc.org_id == org.id)?;
-            let mut value = safe_document(doc);
-            crate::tags::Catalog::of(s).annotate(&mut value);
-            value["source"] = json!(doc.provider);
-            value["type_question"] =
-                json!(crate::type_check::open(doc) == Some(crate::type_check::Open::Question));
-            value["same_invoice"] = json!(crate::same_invoice::others(doc).unwrap_or_default());
-            Some(Json(value))
-        })
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Unknown invoice"))
+    let mut value = safe_document(&doc);
+    let price = web.app.store.read(|s| {
+        crate::tags::Catalog::of(s).annotate(&mut value);
+        crate::price_notice::notices(s, &org, |other| other.id == doc.id).remove(&doc.id)
+    });
+    value["source"] = json!(doc.provider);
+    value["type_question"] =
+        json!(crate::type_check::open(&doc) == Some(crate::type_check::Open::Question));
+    value["same_invoice"] = json!(crate::same_invoice::others(&doc).unwrap_or_default());
+    if credential.is_none_or(|credential| credential.has("edit")) {
+        value["price_notice"] = json!(price);
+        value["other_iban"] =
+            json!(compare_iban(&web, &doc) == crate::iban_check::Comparison::Differs);
+    }
+    Ok(Json(value))
+}
+
+/// A changed IBAN is a common fraud, so a program cannot accept such an invoice.
+fn check_automatic_accept(web: &Web, ids: &[String]) -> Result<(), (StatusCode, Json<Value>)> {
+    use crate::iban_check::Comparison;
+    let docs: Vec<Document> = web.app.store.read(|s| {
+        let docs = s.documents.iter().filter(|doc| ids.contains(&doc.id));
+        docs.cloned().collect()
+    });
+    for doc in &docs {
+        match compare_iban(web, doc) {
+            Comparison::Fine => {}
+            Comparison::Differs => {
+                return Err(err(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("{} shows another IBAN than the one saved for its vendor. Only a person can accept it, in the web interface", doc.id),
+                ))
+            }
+            Comparison::Unknown => {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    format!("The text of {} is not read yet, so its IBAN is not checked. Try again later", doc.id),
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1791,8 +1841,16 @@ struct StatusBody {
 }
 
 /// Accept or ignore Inbox documents.
-async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody>) -> ApiResult {
+async fn docs_status(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+    Json(b): Json<StatusBody>,
+) -> ApiResult {
     org_of_documents(&web, &headers, &b.ids)?;
+    if credential.is_some() && b.status == DocStatus::Accepted {
+        check_automatic_accept(&web, &b.ids)?;
+    }
     web.app
         .store
         .update_documents(|s| {
@@ -1802,7 +1860,7 @@ async fn docs_status(State(web): S, headers: HeaderMap, Json(b): Json<StatusBody
                     continue;
                 }
                 d.status = b.status.clone();
-                d.accepted_by_person = b.status == DocStatus::Accepted;
+                d.accepted_by_person = credential.is_none() && b.status == DocStatus::Accepted;
                 crate::mail_check::stop_auto_accept(d);
                 crate::same_invoice::stop_accept(d);
             }
@@ -2263,6 +2321,7 @@ async fn doc_pdf(
 const CORRECTIONS: &[&str] = &[
     "date",
     "vendor",
+    "vendor_id",
     "invoice_id",
     "amount",
     "currency",
@@ -2375,6 +2434,20 @@ async fn doc_patch(
                 })
         })
         .transpose()?;
+    // An ID also names a vendor whose name is not unique.
+    let vendor = match v.get("vendor_id").and_then(Value::as_str) {
+        Some(wanted) => Some(
+            web.app
+                .store
+                .read(|s| {
+                    let mut vendors = s.vendors.iter();
+                    let known = vendors.find(|known| known.id == wanted && known.org_id == org.id);
+                    known.cloned()
+                })
+                .ok_or_else(|| err(StatusCode::NOT_FOUND, "Vendor not found"))?,
+        ),
+        None => vendor,
+    };
     let mut answered = None;
     web
         .app

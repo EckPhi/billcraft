@@ -287,6 +287,7 @@ async fn an_invoice_is_reviewed_without_the_web_page() {
     assert_eq!(shown["erp"]["erps"], json!([]));
     assert_eq!(shown["erp"]["bank"], Value::Null);
 
+    cli.fails(&["invoices", "ignore", id, "wrong"], 5, "not_found");
     // Nothing is accepted without its values, and a typing mistake creates no vendor.
     cli.fails(&["invoices", "accept", id], 2, "rejected");
     cli.fails(&["invoices", "set", id, "--vendor", "Acme"], 5, "not_found");

@@ -39,6 +39,12 @@ billcraft erp retry ID
 - `invoices accept` accepts nothing if one of the invoices has no vendor, number, date, total or
   currency. `invoices show` lists what BillCraft found in the PDF as `suggestions`. `--incomplete`
   accepts them anyway.
+- Read the warnings of `invoices show` before you accept: `price_notice` for a total much higher than usual,
+  `other_iban` and `not_invoice`. An invoice that shows another IBAN than the one saved for its vendor can only be
+  accepted by a person in the web interface. An invoice with a price notice that a program accepted is listed under
+  **Open Issues**.
+- `questions answer … --same keep-this` or `keep-other` moves the other document to the trash. Only a person can
+  restore it.
 - **Accepting does the same as in the web interface: exports and ERP transfers that are set to run
   automatically start without another question.**
 - `erp send` only takes codes from `erp preview`. A code is valid for 30 minutes and stops working
@@ -60,10 +66,10 @@ the ERP again; `checked_at` is the time of the last look.
 - `bank` is what the bookings prove: `status` is `paid`, `partial`, `unpaid`, `unknown` and so on, as in the
   [read API](#read-api-for-invoices-and-payments). It needs the `finance` scope as well, and a bank
   account connected to the main ERP. Otherwise `bank` is `null`, and `bank_data` says why:
-  `not_permitted` or `not_connected`.
+  `not_permitted` or `not_connected`. It is also `null` for an invoice without a record in the main ERP.
 
 Programs cannot change settings, mappings, tags and rules, bank details of vendors, or how a
-vendor's invoices are accepted. They also cannot delete anything. Answers that say a person checked
+vendor's invoices are accepted. They cannot delete anything for good. Answers that say a person checked
 the ERP stay in the web interface as well.
 
 ## Automation CLI profiles and credentials
@@ -156,7 +162,7 @@ the server and organization the request actually went to, plus:
 | `questions list` | `questions: [{id, kind, detail, document, vendor, invoice_number, state, …}]` |
 | `vendors list`, `tags list` | `vendors`; `tags` (with `label`, such as `Cost center/House`) and `groups` |
 | `erp list`, `mappings` | `connections`; `mappings: [{erp, kind, name, missing, target, …}]` |
-| `erp preview` | `erp`, `invoices: [{id, status, findings, code, transfer_issue, …}]` |
+| `erp preview` | `erp`, `invoices: [{id, status, findings, code, transfer_issue, …}]`, `stopped`: why later invoices are missing, or `null` |
 | `erp send`, `status`, `failed` | `transfers`; `bank_data` and `invoices` (see [States in the ERP](#states-in-the-erp)); `problems: [{erp, problem, entry}]` |
 | `collect` | `run_id`, `mode`, `only` (submission only; follow it with `status`) |
 

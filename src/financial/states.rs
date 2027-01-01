@@ -106,6 +106,13 @@ fn stage(link: Option<&Link>, transfer: Option<&Value>) -> Stage {
         (Some(Record::Draft), _) => Stage::Draft,
         (Some(Record::Posted), _) => Stage::Posted,
         (Some(Record::Cancelled), _) => Stage::Cancelled,
+        // A new transfer can replace a deleted record.
+        (Some(Record::Deleted), Some(transfer)) if transfer["working"] == true => Stage::Sending,
+        (Some(Record::Deleted), Some(transfer))
+            if transfer["record"].is_null() && transfer["update"] != true =>
+        {
+            Stage::Stopped
+        }
         (Some(Record::Deleted), _) => Stage::Deleted,
         (None, None) => Stage::NotSent,
         (None, Some(transfer)) if transfer["working"] == true => Stage::Sending,
