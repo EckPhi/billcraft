@@ -445,6 +445,31 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .pane iframe { width: 100%; flex: 1; min-height: 58vh; border: 0; background: #f5f5f4; }
 .pane .meta { padding: 16px 20px; border-top: 1px solid var(--border); }
 
+/* An accepted invoice: the title with its buttons stays at the top, the details are short. */
+.invoice-head { position: sticky; top: 0; z-index: 3; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 54px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.invoice-title { flex: 1 1 140px; min-width: 0; }
+.invoice-title h2 { margin: 0; font-size: 15px; }
+.invoice-title > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.invoice-head .amount-big { font-size: 17px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.invoice-actions { display: flex; align-items: center; gap: 6px; }
+.invoice-notices { flex: none; padding: 0 20px; }
+.invoice-notices .notice { margin: 12px 0; }
+.invoice-pane iframe { min-height: 50vh; }
+.invoice-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0 0 14px; }
+.invoice-facts dt { color: var(--muted-fg); }
+.invoice-facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+.invoice-code { margin: 0 0 14px; }
+/* Why there is no code matters only to somebody who wants to pay, and the window says it. */
+.invoice-code:not(:has(.btn)) { display: none; }
+.invoice-origin { margin-top: 14px; }
+.invoice-origin > :last-child { margin: 0 !important; }
+
+/* Below menus and dialogs, which can open from the form. */
+.invoice-window { position: fixed; inset: 0; z-index: 30; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding: 24px; background: rgba(12, 10, 9, .45); }
+.invoice-window-box { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); width: min(1500px, 100%); margin: 0 auto; overflow: hidden; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+.invoice-window-box:focus { outline: none; }
+.invoice-window .pane.review-pane { grid-template-columns: minmax(0, 1fr) minmax(380px, 480px); }
+
 .page { overflow: auto; }
 .page-head.flat { position: sticky; }
 .content { max-width: 1060px; margin: 0 auto; padding: 26px 28px 60px; }
@@ -475,6 +500,8 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 @media (max-width: 800px) {
   .shell, .shell.three { grid-template-columns: 1fr; height: auto; }
   .side { border-right: 0; border-bottom: 1px solid var(--border); }
+  /* The whole page scrolls here, so the title stays at the top of it. */
+  .pane.invoice-pane { overflow: visible; }
   .page-head:has(.save-bar), .modal footer:has(.save-note) { flex-wrap: wrap; }
   .save-bar { flex-wrap: wrap; margin-left: auto; } .save-note:not(:empty) { flex-basis: 100%; max-width: none; text-align: right; }
   .rowi .secret { width: 100%; }
@@ -491,6 +518,8 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
   .review-form { display: block; border-left: 0; border-top: 1px solid var(--border); }
   .review-scroll { overflow: visible; }
   .review-bar { position: sticky; bottom: 0; z-index: 3; }
+  .invoice-window { padding: 0; }
+  .invoice-window-box { border: 0; border-radius: 0; }
 }
 
 .tile.on { outline: 2px solid var(--green); background: var(--accent); }
@@ -582,8 +611,8 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .payment-region { position: absolute; border: 2px solid #d39418; background: #e6ad2222; pointer-events: none; }
 @media (max-width: 600px) { .payment-review .grid2 { grid-template-columns: 1fr; } }
 
-.invoice-detail-form, .invoice-detail-rows { display: grid; gap: 12px; }
-.invoice-detail-form h4, .invoice-detail-group h4 { margin: 0 0 8px; }
+.invoice-detail-rows { display: grid; gap: 12px; }
+.invoice-detail-group h4 { margin: 0 0 8px; }
 .invoice-detail-group { min-width: 0; margin-bottom: 12px; }
 .invoice-detail-group > .btn { margin-top: 8px; }
 .invoice-detail-row { min-width: 0; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--border); border-radius: 6px; }
@@ -593,7 +622,7 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .field-source .badge { margin: 2px 0; }
 .payment-selection:not(:empty) { font-weight: 600; margin-inline-start: 6px; }
 .invoice-detail-suggestions:not(:empty) { display: grid; gap: 4px; margin-block: 8px; }
-.invoice-detail-group .grid2, .invoice-detail-form .grid2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+.invoice-detail-group .grid2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
 
 .invoice-template > summary { cursor: pointer; list-style: none; flex-wrap: nowrap; border-radius: 0 0 9px 9px; }
 .invoice-template > summary .d { display: block; }

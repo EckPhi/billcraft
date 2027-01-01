@@ -5669,6 +5669,22 @@ mod tag_tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert!(store.read(|state| state.documents[0].vendor_id.is_none()));
+
+        // The window to edit an accepted invoice has the same list of vendors.
+        for (status, expected) in [
+            (DocStatus::Accepted, StatusCode::OK),
+            (DocStatus::Ignored, StatusCode::CONFLICT),
+        ] {
+            store.update_documents(|state| {
+                state.documents[0].status = status.clone();
+                state.documents[0].vendor_id = None;
+            })?;
+            let select =
+                json!({"action": "select", "previous_vendor_id": null, "vendor_id": vendor["id"]});
+            let (answer, _) = call(&router, "PATCH", path, &org, select).await;
+            assert_eq!(answer, expected, "{status:?}");
+            assert!(store.read(|state| state.documents[0].status == status));
+        }
         Ok(())
     }
 

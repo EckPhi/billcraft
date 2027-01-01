@@ -49,7 +49,7 @@ function harness() {
   return { ctx, inputs, nodes, requests, status, receive: (data) => receiveSuggestions(data, 'org') };
 }
 
-test('the vendor notice follows the form and keeps edits outside the Inbox', async () => {
+test('the vendor notice follows the form, and updating the vendor keeps its edits', async () => {
   const { ctx, nodes, requests, receive } = harness();
   const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
   const notice = () => nodes.filter((node) => node.attrs?.class === 'notice vendor-update').at(-1);
@@ -72,12 +72,13 @@ test('the vendor notice follows the form and keeps edits outside the Inbox', asy
   nodes.findLast((node) => node.attrs['aria-label'] === 'Use printed value ATU12345678 for VAT ID').attrs.onclick();
   assert.match(text(notice()), /ATU12345678/);
 
-  ctx.docPane({ ...invoice, status: 'accepted' });
+  ctx.docPane({ ...invoice, status: 'accepted' }, undefined, {});
   receive(evidence);
   await nodes.findLast((node) => node.tag === 'button' && text(node) === 'Update vendor').onclick();
   assert.equal(requests.at(-1).url, '/api/vendors/v1');
   assert.equal(requests.at(-1).body.vat_id, 'ATU12345678');
-  assert.equal(draws, 0);
+  assert.equal(draws, 1);
+  assert.equal(ctx.S.ui.inboxInvoiceDrafts.get('org:invoice').values.vendor_vat_id, 'ATU12345678');
 });
 
 test('another IBAN is mentioned once in an open Inbox invoice', () => {
@@ -134,7 +135,7 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
   };
   ctx.docPane(invoice, undefined, review);
   assert.equal(review.hasUnsavedChanges(), false);
-  const [vendor, id, date, total, currency] = inputs;
+  const [id, date, total, currency] = inputs;
   date.input();
   const suggestion = (value) => ({ value, ocr: true, evidence: { page: 1 } });
   receive({ invoice_suggestions: {
@@ -142,7 +143,7 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
     amount: suggestion('19.99'), currency: suggestion('EUR'),
     vendor_vat_id: suggestion('ATU12345678'),
   } });
-  assert.deepEqual(inputs.slice(0, 5).map((input) => input.value), ['Existing vendor', '0007', '', '19.99', '']);
+  assert.deepEqual(inputs.slice(0, 4).map((input) => input.value), ['0007', '', '19.99', '']);
   total.value = '';
   total.input();
   receive({ invoice_suggestions: { amount: suggestion('99.99') } });
@@ -152,7 +153,7 @@ test('OCR prefills a pending invoice without replacing saved or manually cleared
   assert.equal(requests[0].body.invoice_vendor_details.vendor_vat_id, 'ATU12345678');
   assert.deepEqual(Array.from(requests[0].body.invoice_ocr_reviewed), ['date', 'amount']);
   assert.equal(requests[0].url, '/api/documents/invoice');
-  assert.equal(vendor.value, 'Existing vendor');
+  assert.ok(!('vendor' in requests[0].body), 'only the vendor list changes the vendor');
   assert.equal(id.value, '0007');
   assert.equal(currency.value, '');
   const reopened = {};
@@ -167,7 +168,7 @@ test('the printed date replaces the day a file arrived, but no saved or edited d
   const date = (change, data = {}, edit) => {
     const { ctx, inputs, receive } = harness();
     ctx.docPane({ id: 'mail', status: 'pending', provider: 'email', date: '2026-12-21', vendor: 'Muster GmbH', invoice_id: '', metadata: {}, ...change }, undefined, {});
-    const input = inputs[2];
+    const input = inputs[1];
     if (edit) {
       input.value = edit;
       input.input();
@@ -447,7 +448,7 @@ test('a heading or a negative total asks for the type and never changes it', asy
   const negative = ctx.docPane({ id: 'negative', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
   receive({ invoice_suggestions: { amount: { value: '-12.00', evidence: { page: 1 } } } });
   assert.match(shown(negative), /Is this a credit note\?.*The total is negative\./);
-  const accepted = ctx.docPane({ id: 'accepted', status: 'accepted', type: 'invoice', amount: -5, metadata: {} });
+  const accepted = ctx.docPane({ id: 'accepted', status: 'accepted', type: 'invoice', amount: -5, metadata: {} }, undefined, {});
   assert.doesNotMatch(shown(accepted), /credit note\?/);
 });
 
@@ -843,14 +844,14 @@ test('an account is matched by its IBAN, not by its bank', async () => {
 });
 
 test('nothing is saved from the form while an answer about the type is saved', async () => {
-  for (const review of [{}, undefined]) {
+  for (const status of ['pending', 'accepted']) {
     const { ctx, nodes, requests } = harness();
     const said = [];
     ctx.toast = (message) => said.push(message);
     ctx.fail = (error) => said.push(error.message);
     const waiting = [];
     ctx.api = (method, url, body) => new Promise((done) => { requests.push({ method, url, body }); waiting.push(done); });
-    ctx.docPane({ id: 'doc', type: 'invoice', status: review ? 'pending' : 'accepted', provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, review);
+    ctx.docPane({ id: 'doc', type: 'invoice', status, provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, {});
     const press = (label) => nodes.filter((node) => node.tag === 'button' && node.children.includes(label)).at(-1).attrs.onclick();
     const answer = press('Credit note');
     await press('Save');
@@ -869,11 +870,11 @@ test('nothing is saved from the form while an answer about the type is saved', a
 });
 
 test('a form that stays open after the answer saves the answered type', async () => {
-  for (const review of [{}, undefined]) {
+  for (const status of ['pending', 'accepted']) {
     const { ctx, nodes, requests } = harness();
     ctx.reload = async () => { throw new Error('offline'); };
     ctx.fail = () => {};
-    ctx.docPane({ id: 'doc', type: 'invoice', status: review ? 'pending' : 'accepted', provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, review);
+    ctx.docPane({ id: 'doc', type: 'invoice', status, provider: 'local', date: '', metadata: {}, type_check: { state: 'asked', signs: [] } }, undefined, {});
     const press = (label) => nodes.filter((node) => node.tag === 'button' && node.children.includes(label)).at(-1).attrs.onclick();
     await press('Credit note');
     await press('Save');
