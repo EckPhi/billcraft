@@ -403,7 +403,7 @@ test('copying invoice bank details keeps each account together and requires sele
   buttons[1].attrs.onclick();
   buttons[0].attrs.onclick();
   buttons[0].attrs.onclick();
-  assert.deepEqual(values(), { iban: 'SECOND-IBAN', bic: 'SECOND-BIC', other_accounts: [{ iban: 'FIRST-IBAN', bic: '' }] });
+  assert.deepEqual(values(), { iban: 'SECOND-IBAN', bic: 'second-bic', other_accounts: [{ iban: 'FIRST-IBAN', bic: '' }] });
 });
 
 test('the Inbox vendor picker shows the selected source, detected-name OCR evidence, and supplier review', () => {

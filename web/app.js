@@ -7494,49 +7494,96 @@ const otherIban = (vendor, ibans) => {
   const saved = vendorIbans(vendor);
   return Boolean(saved.length && ibans?.length) && !ibans.some((iban) => saved.includes(plainIban(iban)));
 };
-// The bank accounts of a vendor as a list that the person can edit. One of them is the default.
-// Nothing is saved until the form is.
+const validIban = (iban) => /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)
+  && [...iban.slice(4) + iban.slice(0, 4)].map((char) => parseInt(char, 36)).join("").match(/.{1,7}/g).reduce((rest, part) => Number(rest + part) % 97, "") === 1;
+const validBic = (bic) => /^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(bic);
+
+// The bank accounts of a vendor: the default one on top, the others below it. The person can change them
+// here, but nothing is saved until the form is.
 function vendorAccounts(vendor) {
-  const list = h("div", { class: "vendor-accounts" });
-  const row = ({ iban, bic }) => ({
-    iban: inp(printIban(iban), { "aria-label": "IBAN", placeholder: "IBAN" }), bic: inp(bic || "", { "aria-label": "BIC", placeholder: "BIC" }),
-  });
-  const rows = [vendor || {}, ...(vendor?.other_accounts || [])].map(row);
-  let chosen = rows[0];
-  const account = ({ iban, bic }) => ({ iban: plainIban(iban.value), bic: plainIban(bic.value) });
-  const filled = () => rows.filter((item) => { const { iban, bic } = account(item); return iban || bic; });
-  const draw = () => list.replaceChildren(...rows.map((item) => h("div", { class: "vendor-account" },
-    h("label", { class: "check" }, h("input", { type: "radio", name: "vendor-default-account", checked: item === chosen,
-      onchange: () => { chosen = item; } }), "Default"),
-    item.iban, item.bic,
-    h("button", { type: "button", class: "btn sm ghost danger", "aria-label": `Delete bank account ${item.iban.value}`.trim(), onclick: () => {
-      rows.splice(rows.indexOf(item), 1);
-      if (!rows.length) rows.push(row({}));
-      if (item === chosen) chosen = filled()[0] || rows[0];
-      draw();
-      add.focus();
-    } }, "Delete"))));
-  const append = (values) => { const item = row(values); rows.push(item); draw(); return item; };
-  const add = h("button", { type: "button", class: "btn sm", onclick: () => append({}).iban.focus() }, "Add bank account");
+  let accounts = [{ iban: vendor?.iban || "", bic: vendor?.bic || "" }, ...(vendor?.other_accounts || []).map((account) => ({ ...account }))].filter(({ iban, bic }) => iban || bic);
+  let editor = null;
+  const body = h("div", { class: "vendor-accounts" });
+  const add = h("button", { type: "button", class: "btn sm ghost vendor-account-add", onclick: () => edit(null) }, icon("plus"), "Add IBAN");
+  const named = (account) => printIban(account.iban) || account.bic;
+  const text = (account, main) => h("div", { class: "vendor-account-text" }, main ? h("div", { class: "small muted" }, "Default account") : null,
+    h("div", { class: "vendor-account-iban" }, printIban(account.iban) || "No IBAN"), h("div", { class: "small muted" }, account.bic || "No BIC"));
+  const row = (account, index) => {
+    if (editor && editor.account === account) return editor.element;
+    return h("div", { class: index ? "vendor-account" : "vendor-account default" }, text(account, !index), h("div", { class: "vendor-account-actions" },
+      index ? h("button", { type: "button", class: "btn sm", "aria-label": `Make ${named(account)} the default`, onclick: () => {
+        if (!settle()) return;
+        accounts = [account, ...accounts.filter((other) => other !== account)];
+        draw();
+        add.focus();
+      } }, "Make default") : null,
+      h("button", { type: "button", class: "icon-btn", title: "Edit", "aria-label": `Edit ${named(account)}`, onclick: () => edit(account) }, icon("pencil")),
+      h("button", { type: "button", class: "icon-btn", title: "Delete", "aria-label": `Delete ${named(account)}`, onclick: () => {
+        accounts = accounts.filter((other) => other !== account);
+        draw();
+        add.focus();
+      } }, icon("trash"))));
+  };
+  const draw = () => {
+    const rows = accounts.map(row);
+    if (editor && !editor.account) rows.push(editor.element);
+    body.replaceChildren(...rows.slice(0, 1), ...(rows.length > 1 ? [h("div", { class: "small muted vendor-account-others" }, "Also accepted"), ...rows.slice(1)] : []));
+    add.hidden = Boolean(editor && !editor.account);
+  };
+  // Takes over what the person typed. An error names what is wrong, and the fields stay open.
+  const commit = () => {
+    if (!editor) return;
+    const { account, iban: ibanInput, bic: bicInput } = editor;
+    const iban = plainIban(ibanInput.value), bic = plainIban(bicInput.value);
+    const untouched = account && iban === plainIban(account.iban) && bic === plainIban(account.bic);
+    if (!untouched && (account || iban || bic)) {
+      if (!iban) throw new Error("Enter an IBAN, or delete the bank account.");
+      if (!validIban(iban)) throw new Error(`${printIban(iban)} is not a valid IBAN. Check it for a typo.`);
+      if (bic && !validBic(bic)) throw new Error(`${bic} is not a valid BIC. Correct it, or leave it empty.`);
+      if (accounts.some((other) => other !== account && plainIban(other.iban) === iban)) throw new Error(`${printIban(iban)} is already in the list.`);
+      if (account) Object.assign(account, { iban, bic });
+      else accounts = [...accounts.filter((other) => other.iban), { iban, bic }];
+    }
+    editor = null;
+  };
+  const settle = () => {
+    try { commit(); } catch (error) {
+      editor.problem.textContent = error.message;
+      editor.iban.focus();
+      return false;
+    }
+    return true;
+  };
+  const edit = (account) => {
+    if (!settle()) return;
+    const done = () => { if (settle()) { draw(); add.focus(); } };
+    const keys = { onkeydown: (event) => { if (event.key === "Enter") { event.preventDefault(); done(); } } };
+    const iban = inp(printIban(account?.iban), { "aria-label": "IBAN", autocomplete: "off", ...keys });
+    const bic = inp(account?.bic, { "aria-label": "BIC", autocomplete: "off", ...keys });
+    const problem = h("div", { class: "small vendor-account-problem", role: "alert" });
+    editor = { account, iban, bic, problem, element: h("div", { class: "vendor-account-editor" },
+      h("label", {}, h("span", { class: "small muted" }, "IBAN"), iban), h("label", {}, h("span", { class: "small muted" }, "BIC (optional)"), bic), problem,
+      h("div", { class: "vendor-account-actions" },
+        h("button", { type: "button", class: "btn sm ghost", onclick: () => { editor = null; draw(); add.focus(); } }, "Cancel"),
+        h("button", { type: "button", class: "btn sm primary", onclick: done }, "Done"))) };
+    draw();
+    iban.focus();
+  };
   draw();
   return {
-    element: h("fieldset", { class: "vendor-account-list" }, h("legend", {}, "Bank accounts"), list, add,
-      h("div", { class: "small muted hint" }, "Invoices with one of these IBANs count as known. The BIC is optional.")),
+    element: h("fieldset", { class: "vendor-account-list" }, h("legend", {}, "Bank accounts"), body, add,
+      h("div", { class: "small muted" }, "Invoices with one of these IBANs count as known.")),
     copy({ iban, bic }) {
-      const used = filled();
-      if (used.some((item) => account(item).iban === plainIban(iban))) return;
-      if (!used.length) rows.length = 0;
-      const item = append({ iban, bic });
-      if (used.length) return;
-      chosen = item;
+      if (!settle()) return;
+      if (!accounts.some((account) => plainIban(account.iban) === plainIban(iban))) accounts = [...accounts.filter((account) => account.iban), { iban: plainIban(iban), bic: bic || "" }];
       draw();
     },
     values() {
-      const used = filled();
-      const main = used.includes(chosen) ? chosen : used[0];
-      const others = used.filter((item) => item !== main).map(account);
-      if (main && others.length && [account(main), ...others].some(({ iban }) => !iban)) throw new Error("Enter an IBAN for each bank account, or delete the account.");
-      return { ...(main ? account(main) : { iban: "", bic: "" }), other_accounts: others };
+      if (editor) { commit(); draw(); }
+      const [main, ...others] = accounts;
+      // BillCraft also kept text as the BIC of the default account that is none. Other accounts cannot have it.
+      const other_accounts = others.filter(({ iban }) => iban).map(({ iban, bic }) => ({ iban: plainIban(iban), bic: validBic(plainIban(bic)) ? plainIban(bic) : "" }));
+      return { iban: plainIban(main?.iban), bic: (main?.bic || "").trim(), other_accounts };
     },
   };
 }
