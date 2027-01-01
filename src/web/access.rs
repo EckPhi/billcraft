@@ -146,9 +146,12 @@ const SECOND_STEP: &[(&str, &str)] = &[
     ("POST", "/api/account/codes"),
 ];
 
+/// Paths for each method.
+type Routes = &'static [(&'static str, &'static [&'static str])];
+
 /// Requests for readers and editors. Every other one needs an administrator, so that a new route
 /// is closed until someone adds it here. `{}` stands for one part of the path.
-const READER: &[(&str, &[&str])] = &[
+const READER: Routes = &[
     (
         "GET",
         &[
@@ -216,7 +219,7 @@ const READER: &[(&str, &[&str])] = &[
     ),
     ("DELETE", &["/api/account/keys/{}"]),
 ];
-const EDITOR: &[(&str, &[&str])] = &[
+const EDITOR: Routes = &[
     (
         "GET",
         &[
@@ -287,7 +290,7 @@ const EDITOR: &[(&str, &[&str])] = &[
 ];
 
 /// Requests for editors whom an administrator gave the right. See `people::RIGHTS`.
-const RIGHTS: &[(&str, &[(&str, &[&str])])] = &[
+const RIGHTS: &[(&str, Routes)] = &[
     (
         "tags:change",
         &[
@@ -357,7 +360,7 @@ fn matches(pattern: &str, path: &str) -> bool {
     }
 }
 
-fn listed(table: &[(&str, &[&str])], method: &Method, path: &str) -> bool {
+fn listed(table: Routes, method: &Method, path: &str) -> bool {
     // axum answers HEAD with the GET handler.
     let method = if method == Method::HEAD {
         "GET"
@@ -587,7 +590,7 @@ mod tests {
     fn a_route_has_the_role_that_the_tables_name() {
         // A pattern with a placeholder must not open a fixed route next to it.
         for (method, path) in routes() {
-            let listed = |table: &[(&str, &[&str])]| {
+            let listed = |table: Routes| {
                 let mut entries = table.iter().filter(|(listed, _)| *listed == method);
                 entries.any(|(_, patterns)| patterns.contains(&path.as_str()))
             };

@@ -585,6 +585,13 @@ async fn an_editor_manages_the_settings_that_they_have_a_right_to() {
             no,
         ),
         ("PATCH", "/api/orgs/first", vat.clone(), ok, no),
+        (
+            "PATCH",
+            "/api/orgs/first",
+            json!({"export_pattern": {}}),
+            no,
+            no,
+        ),
         ("DELETE", "/api/orgs/first", Value::Null, no, no),
         ("PUT", "/api/settings", json!({"theme": "dark"}), no, no),
         ("GET", "/api/people", Value::Null, no, no),
@@ -616,6 +623,7 @@ async fn an_editor_manages_the_settings_that_they_have_a_right_to() {
     assert_eq!(seen.as_array().unwrap().len(), 1);
     assert_eq!(seen[0]["vat_number"], "ATU1");
     assert!(seen[0].get("payment_ocr").is_none());
+    assert!(seen[0].get("export_pattern").is_none());
     let seen = server.get(&editor, "/api/orgs").await.body;
     assert!(seen[0].get("vat_number").is_none());
 

@@ -421,6 +421,8 @@ const STATES = { completed: tr("completed"), failed: tr("failed"), pending: tr("
 const ROLE_LABELS = { admin: tr("Administrator"), editor: tr("Editor"), reader: tr("Read only") };
 let account = { role: "admin", people: false, person: null };
 const can = (role) => ROLES.indexOf(S.state?.role || account.role) >= ROLES.indexOf(role);
+/** A link to a page for administrators. Others see only its text. */
+const adminLink = (href, label) => can("admin") ? h("a", { href }, label) : label;
 const only = (role, element) => can(role) ? element : null;
 /** Whether the person has a right to settings, such as "tags:change". Administrators have all of them. */
 const may = (right) => can("admin") || !!S.state?.rights?.includes(right);
@@ -5189,7 +5191,7 @@ function erpMappings(erp, picker) {
     };
     list.replaceChildren(...[
       connected ? h("div", { class: "row" }, h("span", { class: "muted small" }, tr`${listing.erp} · Company: ${listing.company}`), h("span", { class: "spacer" }), h("button", { "data-reads": true, class: "btn", onclick: () => check(true) }, tr("Check mappings")))
-        : h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to map vendors and tags.`),
+        : h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${adminLink("#/settings/erp", tr("Connect an ERP"))} to map vendors and tags.`),
       h("h2", {}, tr("Tags")),
       h("p", { class: "muted small" }, tr("Exclude keeps all invoices with the tag out of the ERP, for example Private. Exports are not affected.")),
       sections("tag", listing.tags, tr("No tags yet.")),
@@ -5535,7 +5537,7 @@ function erpSync(erp, picker, next) {
   const draw = (sync) => {
     last = sync;
     if (!sync.revision) {
-      body.replaceChildren(h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to send invoices.`));
+      body.replaceChildren(h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${adminLink("#/settings/erp", tr("Connect an ERP"))} to send invoices.`));
       return;
     }
     const backfill = sync.backfill;
@@ -5549,13 +5551,13 @@ function erpSync(erp, picker, next) {
     count();
     const updates = sync.links.filter((link) => link.can_send);
     body.replaceChildren(...[
-      sync.enabled ? null : h("p", { class: "notice" }, trParts`The ERP connection is disabled, so nothing is checked or sent. ${h("a", { href: "#/settings/erp" }, tr("Open the ERP connection"))}`),
+      sync.enabled ? null : h("p", { class: "notice" }, trParts`The ERP connection is disabled, so nothing is checked or sent. ${adminLink("#/settings/erp", tr("Open the ERP connection"))}`),
       h("div", { class: "row" },
         h("span", { class: "muted small" }, `${sync.unattended ? tr("Unattended sync is on") : tr("Unattended sync is off")} · ${tr`${sync.linked} linked`} · ${tr`${sync.active} in progress`}`), h("span", { class: "spacer" }),
         updates.length > 1 ? h("button", { class: "btn", onclick: () => run(async () => {
           for (const link of updates) await api("POST", erpPath(`/api/erp-links/${encodeURIComponent(link.document)}`, erp), { action: "send", version: link.version });
         }, tr("Changes queued for the ERP.")) }, tr`Send all ${updates.length} changes`) : null,
-        sync.enabled ? h("button", { class: "btn", onclick: () => run(() => api("POST", "/api/erp-sync/check", { revision: sync.revision }), tr("Checking the linked invoices…")) }, tr("Check now")) : null),
+        sync.enabled && may("mappings:change") ? h("button", { class: "btn", onclick: () => run(() => api("POST", "/api/erp-sync/check", { revision: sync.revision }), tr("Checking the linked invoices…")) }, tr("Check now")) : null),
       section(tr("Needs a decision"), sync.links.map((link) => h("div", { class: "rowi", "data-entry": link.document }, h("div", { class: "t" }, h("div", {}, name(link)), erpLinkContent(link, act)), link.exists && !link.orphan ? open(link) : null))),
       section(tr("Stopped transfers"), sync.transfers.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)), h("div", { class: "d" }, ERP_TRANSFER_PHASES[row.transfer.phase][0], row.transfer.error ? `: ${serverText(row.transfer.error)}` : "")), open(row)))),
       section(tr("Waiting to be sent"), sync.waiting.map((row) => h("div", { class: "rowi", "data-entry": row.document }, h("div", { class: "t" }, h("div", {}, name(row)),
@@ -5565,14 +5567,14 @@ function erpSync(erp, picker, next) {
       sync.links.length + sync.transfers.length + sync.waiting.length ? null : h("p", { class: "muted" }, tr("Nothing needs a decision.")),
       h("h2", {}, tr("Existing invoices")),
       h("p", { class: "muted small" }, tr("Preview the accepted invoices that the ERP does not have yet. BillCraft sends nothing until you confirm, and you can close this page while it checks.")),
-      backfill ? [
+      lockedUnless(may("mappings:change"), backfill ? [
         h("div", { class: "row" },
           h("span", {}, backfill.pending ? tr`Checking… ${backfill.pending} left` : tr`${backfill.rows.length} checked`, backfill.start ? tr` · from ${fmtDate(backfill.start)}` : "", backfill.sent ? tr` · ${backfill.sent} queued` : ""), h("span", { class: "spacer" }),
           h("button", { class: "btn", onclick: () => run(() => api("DELETE", "/api/erp-backfill", { backfill: backfill.id }), tr("Preview closed. Queued invoices are still sent.")) }, tr("Close preview")),
           backfill.rows.some((row) => row.token) ? send : null),
         backfillRows(sync, backfill),
       ] : h("div", { class: "row" }, h("label", {}, trParts`Only invoices from ${start}`),
-        h("button", { class: "btn", disabled: !sync.enabled, onclick: () => run(() => api("POST", "/api/erp-backfill", { revision: sync.revision, start: start.value || null }), "") }, tr("Preview existing invoices"))),
+        h("button", { class: "btn", disabled: !sync.enabled, onclick: () => run(() => api("POST", "/api/erp-backfill", { revision: sync.revision, start: start.value || null }), "") }, tr("Preview existing invoices")))),
     ].flat(Infinity).filter(Boolean));
   };
   const refresh = async () => {
@@ -5595,7 +5597,7 @@ function erpSync(erp, picker, next) {
   };
   queueMicrotask(refresh);
   return h("div", { class: "content", style: "max-width:900px" },
-    h("p", { class: "muted" }, tr("BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking.")), picker, status, lockedUnless(may("mappings:change"), body));
+    h("p", { class: "muted" }, tr("BillCraft owns the reviewed invoice and the ERP owns its accounting record. BillCraft never changes a posted invoice or overwrites an edit without asking.")), picker, status, body);
 }
 
 // ---------- vendors that are the same in the ERP ----------
@@ -5694,15 +5696,15 @@ function erpVendors() {
   };
   const draw = (sync) => {
     last = sync;
-    const notice = !sync.revision ? [h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${h("a", { href: "#/settings/erp" }, tr("Connect an ERP"))} to sync vendors.`)]
+    const notice = !sync.revision ? [h("p", { class: "notice" }, trParts`This organization has no ERP connection. ${adminLink("#/settings/erp", tr("Connect an ERP"))} to sync vendors.`)]
       : !sync.supported ? [h("p", { class: "notice" }, tr("The installed ERP plugin cannot sync vendors. Update it and the BillCraft module in the ERP."))]
-      : !sync.enabled ? [h("p", { class: "notice" }, trParts`The vendor sync is off. Turn on “Sync vendors with the ERP” on the ${h("a", { href: "#/settings/erp" }, tr("page of the ERP plugin"))}.`)] : null;
+      : !sync.enabled ? [h("p", { class: "notice" }, trParts`The vendor sync is off. Turn on “Sync vendors with the ERP” on the ${adminLink("#/settings/erp", tr("page of the ERP plugin"))}.`)] : null;
     if (notice) { body.replaceChildren(...notice); return; }
     const by = (...conditions) => sync.vendors.filter((row) => conditions.includes(row.condition));
     const fresh = by("start");
     const synced = by("synced").length, reading = by("reading").length;
     body.replaceChildren(...[
-      sync.connected ? null : h("p", { class: "notice" }, trParts`The ERP connection is disabled, so nothing is synced. ${h("a", { href: "#/settings/erp" }, tr("Open the ERP connection"))}`),
+      sync.connected ? null : h("p", { class: "notice" }, trParts`The ERP connection is disabled, so nothing is synced. ${adminLink("#/settings/erp", tr("Open the ERP connection"))}`),
       h("p", { class: "muted small" }, [tr`${synced} the same on both sides`, reading ? tr`${reading} not read yet` : null, tr`${sync.unlinked} not linked`].filter(Boolean).join(" · ")),
       section(tr("Ready to start"), fresh.map((row) => line(row, row.details.length ? details(row.details) : h("div", { class: "d" }, tr("Both sides have the same details.")),
         button(tr("Start"), () => start([row]), tr`Start the sync of ${row.name}`))),
@@ -6918,6 +6920,8 @@ function peopleSettings() {
   }
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
+    // An editor can have added an organization, which their dialog then has to offer.
+    await reload("orgs");
     const { people, server_password: serverPassword, server_password_works: serverPasswordWorks } = await api("GET", "/api/people");
     const orgNames = (person) => person.all_organizations ? tr("All organizations")
       : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || tr("No organization");
@@ -6926,7 +6930,7 @@ function peopleSettings() {
         await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}/devices`);
         if (person.id === S.state.person?.id) return location.reload();
         await refresh();
-      }) }, tr("Lost device")) : null, h("button", { class: "btn sm", "aria-label": tr`Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, tr("Edit")),
+      }) }, tr("Lost device")) : null, h("button", { class: "btn sm", "aria-label": tr`Edit ${person.name}`, onclick: () => refresh().then((people) => { const now = people.find((one) => one.id === person.id); if (now) personDialog(now, refresh); }).catch(fail) }, tr("Edit")),
         h("button", { class: "btn sm danger", "aria-label": tr`Remove ${person.name}`, onclick: () => confirmBox(tr("Remove person"), tr`${person.name} is signed out at once and cannot sign in again.`, tr("Remove"), async () => {
           await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}`);
           if (person.id === S.state.person?.id) return location.reload();
@@ -6936,6 +6940,7 @@ function peopleSettings() {
       ? tr("The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server and restart BillCraft.")
       : !serverPasswordWorks ? tr("The server password no longer works, because there is an administrator. If no administrator can sign in any more, set BC_PASSWORD_RESCUE=1 on the server and restart BillCraft.")
         : tr("Whoever knows the server password can add an administrator, because BC_PASSWORD_RESCUE is set. Remove that setting and restart BillCraft.");
+    return people;
   };
   const note = h("p", { class: "muted small" });
   section.append(h("p", { class: "muted" }, tr("Each person signs in with their own name and password. Backups do not contain people.")),

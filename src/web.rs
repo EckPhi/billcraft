@@ -1343,7 +1343,7 @@ fn organization_view(org: &Organization, caller: &Caller) -> Value {
         return shown;
     }
     match caller.has_right("organizations:read") {
-        // Without the text recognition, which administrators set up.
+        // Without the text recognition and the export, which administrators set up.
         true => keep(
             &mut shown,
             &[
@@ -1355,7 +1355,6 @@ fn organization_view(org: &Organization, caller: &Caller) -> Value {
                 "overdue_after_days",
                 "price_notice_percent",
                 "price_notice_holds",
-                "export_pattern",
                 "created_at",
             ],
         ),
@@ -1438,11 +1437,23 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The names of exported files belong to the export, which only administrators set up.
+fn check_org_change(caller: &Caller, change: &Value) -> Result<(), (StatusCode, Json<Value>)> {
+    if change.get("export_pattern").is_some() && caller.role() != Role::Admin {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only an administrator can change the names of exported files",
+        ));
+    }
+    Ok(())
+}
+
 async fn org_create(
     State(web): S,
     Extension(caller): Extension<Caller>,
     Json(v): Json<Value>,
 ) -> ApiResult {
+    check_org_change(&caller, &v)?;
     let mut o = Organization {
         payment_ocr: Default::default(),
         ocr_page_usage: Default::default(),
@@ -1508,6 +1519,7 @@ async fn org_patch(
     if !caller.sees(&id) {
         return Err(bad("Not found"));
     }
+    check_org_change(&caller, &v)?;
     let saved = web
         .app
         .store
