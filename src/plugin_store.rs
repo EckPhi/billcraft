@@ -19,6 +19,7 @@ mod http_source;
 pub mod included;
 pub mod missing;
 pub mod package;
+pub mod pending;
 pub(crate) mod wasm_archive;
 use package::version;
 use wasm_archive::Package as SourcePackage;

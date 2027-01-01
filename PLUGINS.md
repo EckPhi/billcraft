@@ -332,8 +332,14 @@ field the runner happens to tolerate.
 
 Open **Settings → Plugins** for every kind of plugin: collectors, data providers, ERP plugins and
 exporters. Choose a kind at the top. Each installed plugin shows its status for the selected
-organization, and its menu has the update, edit and delete actions. Data providers and ERP plugins
+organization, and its menu has the edit and delete actions. Data providers and ERP plugins
 have a setup page, which you open with **Set up** or **Settings**.
+
+Available updates are at the top of the page, and the menu shows how many there are. **Update all**
+leaves out the plugins that you edited, because an update replaces your changes. An updated ERP
+plugin or data provider stays paused in each organization until you approve it again, and so does a
+destination whose exporter needs new access. **Finish these updates** lists what is left to do, for
+all organizations.
 
 - **All sources** shows the available packages of every source.
 - **Official** browses the public Invoice Radar collection.

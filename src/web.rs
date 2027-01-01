@@ -552,6 +552,7 @@ fn router_with_rescue(
         .route("/api/plugins", get(plugins).post(plugin_save))
         .route("/api/plugins/example", get(plugin_example))
         .route("/api/plugins/catalog", get(plugin_catalog))
+        .route("/api/plugins/pending", get(plugins_pending))
         .route("/api/plugins/import", post(plugin_import))
         .route("/api/plugins/install", post(plugin_install))
         .route("/api/plugins/{id}", delete(plugin_delete).put(plugin_edit))
@@ -3995,6 +3996,17 @@ struct CatalogQuery {
     refresh: bool,
 }
 
+/// Updates of the installed plugins, and the approvals that earlier updates wait for.
+async fn plugins_pending(State(web): S) -> ApiResult {
+    // Only the official catalog is read from the internet here. Other sources count when a person
+    // checks for updates.
+    let fetch = web.app.store.read(|s| s.settings.check_for_updates);
+    let pending = crate::plugin_store::pending::pending(&web.app.store, fetch).await;
+    pending
+        .map(|pending| Json(json!(pending)))
+        .map_err(storage_failure)
+}
+
 fn plugin_response(mut plugin: PluginEntry) -> Value {
     plugin.wasm_module = Default::default();
     json!(plugin)
@@ -5473,6 +5485,12 @@ mod tag_tests {
             plugin.definition["version"] = json!("2.0.0");
             plugin.version = "2.0.0".into();
         });
+        let (_, pending) = call(&router, "GET", "/api/plugins/pending", other, Value::Null).await;
+        let step = &pending["steps"][0];
+        assert_eq!(step["kind"], "exporter", "{pending}");
+        assert_eq!(step["version"], "2.0.0");
+        assert_eq!(step["organization"]["id"], org);
+        assert_eq!(step["destination"]["id"], saved["id"]);
         let (status, error) =
             call(&router, "POST", &format!("{path}/test"), &org, Value::Null).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);

@@ -63,8 +63,8 @@ const ICONS = {
 function icon(name, cls) { return h("span", { class: cls || "ico", html: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ""}</svg>` }); }
 
 let currentOrg = localStorage.getItem("billcraft-org") || "";
-async function api(method, path, body) {
-  const opts = { method, headers: { "X-Org": currentOrg } };
+async function api(method, path, body, org = currentOrg) {
+  const opts = { method, headers: { "X-Org": org } };
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
   const r = await fetch(instancePath(path), opts);
@@ -72,7 +72,7 @@ async function api(method, path, body) {
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
-  if (r.status === 404 && data && data.error === "Unknown organization" && currentOrg) {
+  if (r.status === 404 && data && data.error === "Unknown organization" && currentOrg && org === currentOrg) {
     // The selected organization was deleted elsewhere: switch to the default and refresh.
     currentOrg = ""; localStorage.removeItem("billcraft-org");
     reload().then(() => { applyHash(); render(); }).catch(fail);
@@ -4516,12 +4516,12 @@ function settingsRoute(page = "general", arg, extra) {
 const SETTINGS_TITLES = { people: "People", notifications: "Notifications", plugins: "Plugins", erp: "ERP", "erp-mappings": "ERP Mappings", "erp-sync": "ERP Sync", "erp-vendors": "ERP Vendors", "erp-bank": "ERP Bank Data" };
 
 function settingsShell(page, arg, extra) {
-  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p || (p === "plugins" && ["plugin", "erp"].includes(page)));
+  const link = (p, ic, label) => sideNavLink("#/settings/" + p, icon(ic), label, page === p);
   const side = h("aside", { class: "side" },
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: "Back" }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
       h("div", { class: "side-head" }, "General"),
-      link("general", "sliders", "Settings"), link("plugins", "box", "Plugins"), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("notifications", "alert", "Notifications"), link("people", "users", "People"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
+      link("general", "sliders", "Settings"), sideNavLink("#/settings/plugins", icon("box"), "Plugins", ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", "Tags"), link("export", "upload", "Export"), link("notifications", "alert", "Notifications"), link("people", "users", "People"), link("server", "server", "Server"), link("backup", "download", "Backup & Restore"),
       h("div", { class: "side-head" }, "ERP"),
       link("erp-mappings", "tag", "Mappings"), link("erp-sync", "upload", "Sync"), link("erp-vendors", "users", "Vendors"), link("erp-bank", "building", "Bank Data"),
       h("div", { class: "side-head" }, h("span", {}, `Your Integrations (${S.integrations.length})`), only("admin", h("button", { class: "icon-btn", style: "width:24px;height:24px", title: "Add Integration", onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")))),
@@ -4694,6 +4694,10 @@ function erpPage(name, page, id) {
 
 // The connection of an ERP plugin. Each plugin keeps its own, and only the current one is the main ERP.
 const erpConnectionOf = (overview, packageId) => [overview.connection, ...overview.parked].find((saved) => saved?.package === packageId) ?? null;
+
+// Each request that an ERP plugin may send, as its purpose and destination.
+const erpRequests = (adapter, origin) => (adapter?.endpoints ?? []).map((endpoint) => [ERP_OPERATIONS[endpoint.operation],
+  `${endpoint.method} ${origin.replace(/\/$/, "")}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`]);
 
 // The setup page of an ERP plugin.
 function erpSetup(packageId, plugin) {
@@ -4881,8 +4885,7 @@ function erpSetup(packageId, plugin) {
     links = () => share?.typed();
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     const address = connection?.origin.replace(/\/$/, "") ?? "";
-    const request = (endpoint) => [ERP_OPERATIONS[endpoint.operation], `${endpoint.method} ${address}${endpoint.path}${endpoint.queryFields?.length ? ` · Query values: ${[...endpoint.queryFields].sort().join(", ")}` : ""}`];
-    const requests = (adapter?.endpoints ?? []).map(request);
+    const requests = erpRequests(adapter, address);
     // Before the approval, every request must be visible.
     const folded = enabled && requests.length > 4 ? requests.splice(3) : [];
     // Without the plugin, unattended sync still queues invoices, so it must be possible to turn it off.
@@ -7000,7 +7003,7 @@ async function checkAllPluginUpdates() {
   const count = (plugin, update, blocked) => {
     if (update) status.updates++;
     else if (!blocked) status.current++;
-    if (blocked) status.blocked.push(`${plugin.name}: ${blockedUpdate(blocked)}`);
+    if (blocked) status.blocked.push({ id: plugin.id, message: `${plugin.name}: ${blockedUpdate(blocked)}` });
   };
   try {
     const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
@@ -7027,6 +7030,7 @@ async function checkAllPluginUpdates() {
       }
     }
     await reload("plugins", "state");
+    await loadPendingPlugins().catch(fail);
   } finally {
     status.running = false;
     renderInPlace();
@@ -7036,16 +7040,177 @@ const pluginPath = (p) => `/api/plugins/${encodeURIComponent(p.id)}`;
 const blockedUpdate = (blocked) => `Version ${displayVersion(blocked.version)} requires BillCraft ${blocked.minimum} or later`;
 const displayVersion = (version) => version.startsWith("sha256:") ? version.slice(7, 19) : version;
 
-// Loads a catalog again while the page still shows the old one, so that the page keeps its height.
-async function reloadCatalog(id) {
-  const catalog = await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(id)}`).catch((error) => ({ error: error.message }));
-  pluginCatalogs.set(id, catalog);
-}
-
 async function refreshPlugins(message) {
   await reload("plugins", "state", "destinations");
+  await loadPendingPlugins().catch(fail);
   renderInPlace();
   toast(message);
+}
+
+// Updates of the installed plugins, and the approvals that earlier updates wait for in any organization.
+let pendingPlugins = null, pendingRequest = 0, pendingLoaded = 0;
+let drawPendingPlugins = null;
+let pluginBadgeNode = null;
+function pluginBadge() {
+  // The settings are drawn again every few seconds, and the menu needs no newer count than this.
+  if (can("admin") && Date.now() - pendingLoaded > 60000) { pendingLoaded = Date.now(); loadPendingPlugins().catch(() => {}); }
+  pluginBadgeNode ??= h("span", { class: "badge" });
+  drawPluginBadge();
+  return pluginBadgeNode;
+}
+function drawPluginBadge() {
+  if (!pluginBadgeNode) return;
+  const count = (pendingPlugins?.updates.length ?? 0) + (pendingPlugins?.steps.length ?? 0);
+  pluginBadgeNode.textContent = count || "";
+  pluginBadgeNode.hidden = !count;
+  pluginBadgeNode.title = count ? "Plugin updates, and approvals that updates wait for" : "";
+}
+async function loadPendingPlugins() {
+  const request = ++pendingRequest;
+  pendingLoaded = Date.now();
+  const pending = await api("GET", "/api/plugins/pending");
+  if (request !== pendingRequest) return;
+  pendingPlugins = pending;
+  drawPluginBadge();
+  drawPendingPlugins?.();
+}
+
+// Installs updates one after the other. The server checks that each is still the one that was listed.
+let pluginUpdating = null;
+async function updatePlugins(updates) {
+  if (pluginUpdating?.running) return;
+  const run = pluginUpdating = { running: true, completed: 0, total: updates.length, updated: [], errors: [] };
+  drawPendingPlugins?.();
+  for (const update of updates) {
+    const plugin = S.plugins.find((p) => p.id === update.id);
+    const name = plugin?.name || update.id;
+    try {
+      const selection = update.sha256 ? `&version=${encodeURIComponent(update.version)}&sha256=${encodeURIComponent(update.sha256)}` : "";
+      const path = `/api/plugins/${encodeURIComponent(update.id)}`;
+      const preview = await api("GET", `${path}/preview?operation=update${selection}`);
+      if (preview.version !== update.version) throw new Error("The available version changed. Check for updates again.");
+      await api("POST", `${path}/update`, { version: preview.version, token: preview.token });
+      run.updated.push(name);
+    } catch (error) { run.errors.push(`${name}: ${error.message || String(error)}`); }
+    run.completed++;
+    drawPendingPlugins?.();
+  }
+  try {
+    await reload("plugins", "state", "destinations");
+    await loadPendingPlugins();
+  } catch (error) { fail(error); } finally {
+    run.running = false;
+    // Its numbers are from before the updates.
+    pluginUpdateCheck = null;
+    renderInPlace();
+  }
+  if (run.updated.length) toast(run.updated.length === 1 ? `${run.updated[0]} updated` : `${run.updated.length} plugins updated`);
+}
+
+const nameList = (names) => names.length > 3 ? `${names.length} organizations` : names.join(", ");
+function updateEffect(update) {
+  if (!update.affects.length) return null;
+  const organizations = nameList(update.affects.map((affected) => affected.organization.name));
+  if (update.kind === "exporter") {
+    const count = update.affects.reduce((sum, affected) => sum + affected.destinations.length, 0);
+    return `If it needs new access, confirm ${count} ${count === 1 ? "destination" : "destinations"} again in ${organizations}`;
+  }
+  return `Pauses until you approve it again in ${organizations}`;
+}
+
+// Opens something that belongs to one organization, which may not be the selected one.
+async function inOrganization(organization, open) {
+  if (organization.id !== currentOrg) {
+    await switchOrg(organization.id, false);
+    toast(`Switched to ${organization.name}`);
+  }
+  renderInPlace();
+  await open();
+}
+async function finishedStep(message) {
+  await reload("state");
+  await loadPendingPlugins();
+  renderInPlace();
+  toast(message);
+}
+async function erpStep(step) {
+  const overview = await api("GET", "/api/erp-connection", undefined, step.organization.id);
+  const connection = erpConnectionOf(overview, step.package);
+  const adapter = overview.adapters.find((a) => a.id === step.package);
+  return { connection: connection?.status === "approval_required" ? connection : null, adapter };
+}
+async function approveErp(step) {
+  const { connection, adapter } = await erpStep(step);
+  if (!connection || !adapter) { await finishedStep("This connection no longer waits for an approval"); return; }
+  modal(`Approve ${step.name} ${displayVersion(step.version)}`, [
+    h("p", {}, `${step.organization.name} uses ${step.name}${connection.copies ? " for copies" : ""}. After the update, BillCraft sends nothing to it until you approve the requests of the new version.`),
+    setupRequests(erpRequests(adapter, connection.origin)),
+  ], [{ label: "Approve and turn on", class: "primary", onclick: async () => {
+    await api("PUT", "/api/erp-connection/enabled", { enabled: true, revision: connection.revision, package_revision: adapter.package_revision, copies: connection.copies, turns_off: null }, step.organization.id);
+    await finishedStep(`${step.name} is on for ${step.organization.name}`);
+  } }], true);
+}
+function turnOffStep(step) {
+  confirmBox(`Turn off ${step.name}`, `Turn off ${step.name} for ${step.organization.name}? You can turn it on again in its settings.`, "Turn off", async () => {
+    if (step.kind === "erp") {
+      const { connection } = await erpStep(step);
+      if (connection) await api("PUT", "/api/erp-connection/enabled", { enabled: false, revision: connection.revision }, step.organization.id);
+    } else await api("PUT", `/api/supplier-providers/${encodeURIComponent(step.id)}`, { enabled: false }, step.organization.id);
+    await finishedStep(`${step.name} is off for ${step.organization.name}`);
+  });
+}
+function stepActions(step) {
+  const setup = () => inOrganization(step.organization, () => { location.hash = pluginSetupPath(step.id); });
+  switch (step.kind) {
+    case "erp": return [pluginButton("Turn off", () => turnOffStep(step)), pluginButton("Approve and turn on", () => approveErp(step), "primary")];
+    case "provider": return [pluginButton("Turn off", () => turnOffStep(step)), pluginButton("Review and turn on", setup, "primary")];
+    case "exporter": return [pluginButton("Confirm access", () => inOrganization(step.organization, () => {
+      const destination = S.destinations.find((d) => d.id === step.destination.id);
+      if (destination) return editDestination(destination);
+      return finishedStep("This destination no longer exists");
+    }), "primary")];
+    default: return [pluginButton("Review", setup, "primary")];
+  }
+}
+
+// The updates and the steps that they leave, above the installed plugins.
+function pendingSections(shows) {
+  if (!pendingPlugins) return [];
+  const installed = (id) => S.plugins.find((p) => p.id === id);
+  const steps = pendingPlugins.steps.filter((step) => shows(installed(step.id) ?? step));
+  const updates = pendingPlugins.updates.filter((update) => installed(update.id) && shows(installed(update.id)));
+  const blocked = pendingPlugins.blocked.filter((entry) => installed(entry.id) && shows(installed(entry.id)));
+  const running = !!pluginUpdating?.running;
+  const heading = (title, count, note, action) => h("div", { class: "row plugin-pending-head" }, h("h2", {}, title), h("span", { class: "badge" }, String(count)), h("span", { class: "muted small" }, note), h("span", { class: "spacer" }), action);
+  const row = (plugin, name, details, note, actions) => h("div", { class: "rowi plugin-row" }, avatar(name, "avatar", plugin?.homepage),
+    h("div", { class: "t" }, h("b", {}, name), h("div", { class: "d" }, details), note ? h("div", { class: "plugin-effect" }, note) : null),
+    h("div", { class: "row plugin-actions" }, actions));
+  const button = (...args) => { const node = pluginButton(...args); node.disabled = running; return node; };
+  const sections = [];
+  if (steps.length) sections.push(h("section", { class: "plugin-pending" },
+    heading("Finish these updates", steps.length, "BillCraft does not use these until you finish"),
+    h("div", { class: "plugin-list" }, steps.map((step) => row(installed(step.id), step.name,
+      [step.kind === "exporter" ? `Version ${displayVersion(step.version)} needs new access for the destination “${step.destination.name || step.name}”` : `Version ${displayVersion(step.version)} needs your approval`, " · ", h("b", {}, step.organization.name)],
+      null, [h("span", { class: "pill warn" }, "Paused"), stepActions(step)])))));
+  if (updates.length || blocked.length || running) {
+    // An update replaces the edits of a person, so it needs a look first.
+    const safe = updates.filter((update) => !installed(update.id).is_modified);
+    sections.push(h("section", { class: "plugin-pending" },
+      heading("Updates", updates.length, running ? `Updating ${Math.min(pluginUpdating.completed + 1, pluginUpdating.total)} of ${pluginUpdating.total}…` : pendingPlugins.verified_at ? `Catalog from ${fmtTime(pendingPlugins.verified_at)}` : "",
+        safe.length > 1 ? button(`Update all ${safe.length}`, () => updatePlugins(safe), "primary") : null),
+      updates.length ? h("div", { class: "plugin-list" }, updates.map((update) => {
+        const plugin = installed(update.id);
+        const review = () => previewPlugin(plugin, "update", update.sha256 ? update : null);
+        const edited = plugin.is_modified ? "You edited this plugin. The update replaces your changes." : null;
+        return row(plugin, plugin.name, [pluginKindLabel(plugin.kind), " · ", displayVersion(plugin.version), " → ", h("b", {}, displayVersion(update.version))],
+          [edited, updateEffect(update)].filter(Boolean).join(" ") || null,
+          edited ? [button("Review", review)] : [button("Changes", review, "ghost"), button("Update", () => updatePlugins([update]))]);
+      })) : null,
+      blocked.map((entry) => h("p", { class: "muted small" }, `${installed(entry.id).name}: ${blockedUpdate(entry)}`))));
+  }
+  if (!running && pluginUpdating?.errors.length) sections.push(h("div", { class: "notice", role: "alert" },
+    h("p", {}, "Some plugins were not updated."), h("ul", {}, pluginUpdating.errors.map((error) => h("li", {}, error)))));
+  return sections;
 }
 
 // Installs a package, first asking to confirm its service terms if the server requires it.
@@ -7180,19 +7345,7 @@ function pluginsSettings(type = "", focus = "") {
   const inView = (p, collector) => !type || pluginType(p, collector) === type;
   const sources = S.pluginSources.filter((s) => tab === "all" || s.id === tab);
   const search = inp(focus || S.ui.pluginSearch || "", { type: "search", "aria-label": "Search plugins", placeholder: "Search plugins" });
-  const missing = h("div"), installed = h("div"), available = h("div");
-  const indexedButtons = new Map();
-  const indexedUpdate = (plugin) => {
-    const update = pluginCatalogs.get(plugin.source_category)?.updates?.[plugin.id];
-    return update?.installed === plugin.version ? update : null;
-  };
-  const updateIndexedButtons = () => {
-    for (const [plugin, target] of indexedButtons) {
-      const version = indexedUpdate(plugin)?.version;
-      target.style.display = version ? "" : "none";
-      target.textContent = version ? `Update to ${displayVersion(version)}` : "Update";
-    }
-  };
+  const missing = h("div"), pending = h("div"), installed = h("div"), available = h("div");
   const matches = (...values) => values.join(" ").toLowerCase().includes(search.value.trim().toLowerCase());
   const count = (n, one, many, none) => n ? [`${n} ${n === 1 ? one : many}`, "on"] : [none, ""];
   // The status and main action of a plugin; the rest is in its menu.
@@ -7215,12 +7368,10 @@ function pluginsSettings(type = "", focus = "") {
   };
   const pluginMenu = (p) => {
     const path = pluginPath(p);
-    const indexed = S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
     const items = [
       p.definition?.wasmAbiVersion ? null : ["Edit", () => editPlugin(p.definition, p)],
       pluginCheckable(p) ? ["Check for update", async () => {
         const result = await api("POST", path + "/check");
-        if (indexed) await reloadCatalog(p.source_category);
         const version = result.latest_version && displayVersion(result.latest_version);
         const blocked = result.blocked_update && blockedUpdate(result.blocked_update);
         const message = result.catalog_warning
@@ -7243,18 +7394,11 @@ function pluginsSettings(type = "", focus = "") {
     const [state, action] = pluginState(p);
     target.replaceChildren(...[state ? h("span", { class: `pill ${state[1]}` }, state[0]) : null, action].filter(Boolean));
   };
+  const drawPending = () => pending.replaceChildren(...pendingSections((p) => inView(p, isInvoiceCollector) && matches(p.name, p.file_path, p.description)));
   const drawInstalled = () => {
-    indexedButtons.clear();
     stateControls.clear();
     const plugins = S.plugins.filter((p) => inView(p, isInvoiceCollector) && matches(p.name, p.file_path, p.description));
     const rows = plugins.map((p) => {
-      const checkable = pluginCheckable(p);
-      const indexed = checkable && S.pluginSources.some((source) => source.id === p.source_category && source.source_type === "index");
-      const update = checkable && (indexed || p.latest_version) ? pluginButton("Update", () => {
-        const selected = indexed ? indexedUpdate(p) : null;
-        if (!indexed || selected) return previewPlugin(p, "update", selected);
-      }) : null;
-      if (indexed) indexedButtons.set(p, update);
       const state = h("div", { class: "row" });
       drawState(p, state);
       stateControls.set(p, state);
@@ -7262,7 +7406,7 @@ function pluginsSettings(type = "", focus = "") {
         h("div", { class: "t" }, h("b", {}, p.name),
           h("div", { class: "d" }, [pluginKindLabel(p.kind), p.included ? "Included with BillCraft" : displayVersion(p.version), p.is_modified ? "Locally edited" : "", p.definition?.adapter ? "Legacy provider" : ""].filter(Boolean).join(" · ")),
           p.conflict ? h("div", { class: "plugin-incompatible" }, p.conflict) : null),
-        h("div", { class: "row plugin-actions" }, update, state, p.included ? null : pluginMenu(p)));
+        h("div", { class: "row plugin-actions" }, state, p.included ? null : pluginMenu(p)));
     });
     if ((!type || type === "collector") && matches("Email", "IMAP inbox")) {
       const [label, kind] = count(S.integrations.filter((i) => i.kind === "email").length, "integration", "integrations", "No integration");
@@ -7308,7 +7452,6 @@ function pluginsSettings(type = "", focus = "") {
       h("p", { class: "muted" }, "The settings and saved data stay. Work continues after you install the plugin, and a changed plugin needs your approval first."), h("div", { class: "plugin-list" }, rows)] : []);
   };
   const drawAvailable = (refresh = false) => {
-    updateIndexedButtons();
     drawMissing();
     available.replaceChildren(h("div", { class: "row plugin-available" }, h("h2", {}, "Available"), h("span", { class: "spacer" }), stores,
       sources.length ? pluginButton("Refresh catalog", () => { sources.forEach((s) => pluginCatalogs.delete(s.id)); drawAvailable(true); }) : null));
@@ -7322,6 +7465,8 @@ function pluginsSettings(type = "", focus = "") {
           if (pluginCatalogs.get(source.id) !== request) return;
           pluginCatalogs.set(source.id, result);
           drawPluginCatalogs();
+          // The server now has this catalog, so it knows the updates in it.
+          if (source.source_type === "index") loadPendingPlugins().catch(() => {});
         };
         api("GET", `/api/plugins/catalog?source=${encodeURIComponent(source.id)}${refresh && source.source_type === "index" ? "&refresh=true" : ""}`)
           .then(settled, (error) => settled({ error: error.message }));
@@ -7349,9 +7494,11 @@ function pluginsSettings(type = "", focus = "") {
   search.addEventListener("input", () => {
     S.ui.pluginSearch = search.value;
     if (focus) history.replaceState(null, "", `#/settings/plugins/${type}`);
+    drawPending();
     drawInstalled();
     drawAvailable();
   });
+  const blockedElsewhere = (pluginUpdateCheck?.blocked ?? []).filter(({ id }) => !pendingPlugins?.blocked.some((entry) => entry.id === id));
   const wrap = h("div", { class: "content plugins-page" },
     h("div", { class: "row plugin-toolbar" },
       h("nav", { class: "seg", "aria-label": "Plugin type" }, [["", "All"], ...Object.entries(PLUGIN_TYPES)].map(([id, label]) =>
@@ -7364,14 +7511,18 @@ function pluginsSettings(type = "", focus = "") {
       pluginUpdateCheck.catalogWarning && pluginUpdateCheck.unchecked
         ? h("p", { class: "notice" }, "The official catalog could not be refreshed. Updates from the last verified catalog are still shown.")
         : null,
-      pluginUpdateCheck.blocked.length ? h("div", { class: "notice" },
+      // The list of updates already names those of the official catalog.
+      blockedElsewhere.length ? h("div", { class: "notice" },
         h("p", {}, "Some updates need a newer BillCraft version."),
-        h("ul", {}, pluginUpdateCheck.blocked.map((message) => h("li", {}, message)))) : null,
+        h("ul", {}, blockedElsewhere.map(({ message }) => h("li", {}, message)))) : null,
       pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
         h("p", {}, "Some plugins could not be checked. Try checking them again."),
         h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
-    missing, installed, available);
+    missing, pending, installed, available);
   drawPluginCatalogs = drawAvailable;
+  drawPendingPlugins = drawPending;
+  drawPending();
+  if (!pluginUpdating?.running && !pluginUpdateCheck?.running) loadPendingPlugins().catch(fail);
   drawInstalled();
   drawAvailable();
   loadPluginStates().then(() => { if (org === currentOrg) for (const [p, target] of stateControls) drawState(p, target); });
@@ -7394,7 +7545,6 @@ async function previewPlugin(plugin, operation, selected) {
   ], [{ label: updating ? "Update" : "Reset", class: "primary", onclick: async () => {
     if (updating) {
       await api("POST", path + "/update", { version: preview.version, token: preview.token });
-      if (pluginCatalogs.get(plugin.source_category)?.updates) await reloadCatalog(plugin.source_category);
     } else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token));
     await refreshPlugins(updating ? "Plugin updated" : "Plugin reset");
   } }], true);
