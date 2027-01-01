@@ -20,7 +20,7 @@ function harness() {
     currentOrg: 'org1',
     S: { orgs: [{ id: 'org1', name: 'Example', vat_number: 'AT123', skip_before: '' }], settings: {} },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => ({}),
-    icon: () => null, iconUrl: () => '', rowItem: (...args) => args,
+    icon: () => null, iconUrl: () => '', rowItem: (...args) => args, languageRow: () => null,
     api: async (method, path, body) => { if (method === 'GET' && path === '/api/payment-ocr') return undefined; calls.push({ method, path, body: JSON.parse(JSON.stringify(body)) }); },
     reload: async (...keys) => { refreshes.push(keys); },
     render: () => { renders++; }, toast: () => {}, fail: (error) => { errors.push(error); },

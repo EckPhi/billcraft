@@ -6379,7 +6379,7 @@ function generalSettings() {
     h("div", { class: "section-title" }, icon("download"), tr("Download Settings")),
     h("div", { class: "rows" }, rowItem(tr("Skip documents before this date"), tr("Documents older than this date will not be downloaded"), skip)),
     h("div", { class: "section-title" }, icon("sparkle"), tr("Appearance")),
-    h("div", { class: "rows" }, rowItem(tr("Theme"), tr("Choose your preferred color theme"), theme),
+    h("div", { class: "rows" }, rowItem(tr("Theme"), tr("Choose your preferred color theme"), theme), languageRow(),
       rowItem(tr("Show vendor invoice filters"), tr("Show vendors in the invoice sidebar alongside your integrations."), vendorFilters),
       rowItem(tr("App icon"), tr("Grey and purple switch between their dark and light version with the theme."), h("div", { class: "row" },
         [["green", tr("Green")], ["grey", tr("Grey")], ["purple", tr("Purple")]].map(([k, l]) => h("button", {
@@ -6722,6 +6722,45 @@ function noAccessPage() {
   return h("main", { class: "main" }, pageHead(tr("Settings")), h("div", { class: "page-body" }, h("div", { class: "card empty" }, h("h3", {}, tr("Only for administrators")), h("div", {}, tr("Ask an administrator if something here needs a change.")))));
 }
 
+/** Chooses the language in this browser. The person's sign-in remembers it for their other devices. */
+function languageChoice(attrs) {
+  const choose = async (wanted) => {
+    choice.disabled = true;
+    try {
+      // Nobody is signed in on the sign-in page. `keepLanguage` saves it after that.
+      if (loginVisible) sessionStorage.setItem("billcraft-language-chosen", "yes");
+      else if (S.state?.person) await api("PUT", "/api/account/language", { language: wanted });
+      localStorage.setItem("billcraft-language", wanted);
+      location.reload();
+    } catch (error) { fail(error); choice.value = language; choice.disabled = false; }
+  };
+  const choice = sel(language, Object.entries(LANGUAGES), { "aria-label": tr("Language"), ...attrs, onchange: () => {
+    const wanted = choice.value;
+    // The page opens again, which drops changes that are not saved.
+    if (!S.ui.inboxInvoiceDrafts.size && ![...paymentDrafts.values()].some((draft) => Object.keys(draft.changes).length)) return choose(wanted);
+    choice.value = language;
+    confirmBox(tr("Change the language?"), tr("You changed invoices, but did not save them. The changes are lost."), tr("Discard changes"), () => choose(wanted));
+  } });
+  return choice;
+}
+/** Brings the languages of the browser and the signed-in person together. True if the page opens again in another one. */
+async function keepLanguage() {
+  const person = S.state.person;
+  if (!person) return false;
+  const chosenNow = sessionStorage.getItem("billcraft-language-chosen");
+  sessionStorage.removeItem("billcraft-language-chosen");
+  if (!chosenNow && person.language && person.language !== language && LANGUAGES[person.language]) {
+    localStorage.setItem("billcraft-language", person.language);
+    location.reload();
+    return true;
+  }
+  if (chosenLanguage && person.language !== language && (chosenNow || !person.language)) {
+    await api("PUT", "/api/account/language", { language }).then(() => { person.language = language; }, () => {});
+  }
+  return false;
+}
+const languageRow = () => rowItem(tr("Language"), tr("Messages from the server and texts of plugins are still in English."), languageChoice());
+
 /** What the person can change about their own access. */
 function accountPage() {
   const person = S.state.person;
@@ -6742,7 +6781,7 @@ function accountPage() {
       toast(tr("Password changed. Your other devices have to sign in again."));
     } catch (error) { fail(error); } finally { change.disabled = false; }
   } }, tr("Change password"));
-  body.append(h("div", { class: "rows" }, rowItem(tr("Name"), tr("An administrator can change it."), h("span", {}, person.name)), rowItem(tr("Role"), ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role]))),
+  body.append(h("div", { class: "rows" }, rowItem(tr("Name"), tr("An administrator can change it."), h("span", {}, person.name)), rowItem(tr("Role"), ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role])), languageRow()),
     h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), tr("Password")),
       h("div", { class: "rows" }, rowItem(tr("Current password"), null, current), rowItem(tr("New password"), tr("At least 10 characters."), secretField(next)), rowItem(tr("Repeat the new password"), null, again)),
       h("div", { class: "row", style: "margin-top:14px" }, change)), ...signInWays());
@@ -9557,7 +9596,7 @@ function showLogin() {
   name?.addEventListener("keydown", enter);
   pw.addEventListener("keydown", enter);
   const hint = h("div", { class: "muted small" }, !name ? tr("Enter the password of this server.") : account.serverPassword ? tr("Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server.") : tr("Enter your name and password."));
-  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("Welcome to BillCraft")), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, tr("Sign in")), passkey)));
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("Welcome to BillCraft")), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, tr("Sign in")), passkey, languageChoice({ style: "margin-top:16px" }))));
   (name || pw).focus();
 }
 
@@ -9688,6 +9727,7 @@ async function start() {
     if (auth.needsAdministrator) return showNewAdministrator();
     if (auth.needsSecondStep) return showSecondStep();
     await reload();
+    if (await keepLanguage()) return;
     loginVisible = false;
     if (!await openFromErp()) {
       applyHash();

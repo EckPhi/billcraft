@@ -650,6 +650,14 @@ fn migrate(db: &mut Connection) -> Result<()> {
     if !has_digest {
         tx.execute_batch("ALTER TABLE notifications ADD COLUMN digest TEXT NOT NULL DEFAULT '';")?;
     }
+    let has_language: bool = tx.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('people') WHERE name = 'language'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_language {
+        tx.execute_batch("ALTER TABLE people ADD COLUMN language TEXT NOT NULL DEFAULT '';")?;
+    }
     tx.commit()?;
     Ok(())
 }

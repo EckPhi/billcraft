@@ -439,6 +439,20 @@ async fn changes_to_a_person_count_at_once() {
         assert_eq!(short.status, StatusCode::BAD_REQUEST);
     }
     let second_device = server.sign_in("Person").await;
+    let language = |code| json!({ "language": code });
+    let choose = |code| {
+        server.send(
+            &cookie,
+            "PUT",
+            "/api/account/language",
+            None,
+            language(code),
+        )
+    };
+    assert_eq!(choose("de").await.status, StatusCode::OK);
+    assert_eq!(choose("<b>").await.status, StatusCode::BAD_REQUEST);
+    let saved = server.app.store.person(&id).unwrap().unwrap();
+    assert_eq!(saved.language, "de");
     let new = json!({"current": "long enough", "new": "even longer than before"});
     let new = server.send(&cookie, "PUT", own, None, new).await;
     assert_eq!(new.status, StatusCode::OK);
@@ -505,4 +519,15 @@ fn names_and_passwords_are_checked() {
     assert!(person("Ben", "long enough", "unknown").is_err());
     assert!(save(json!({"name": "Ben", "role": "reader"})).is_err());
     assert_eq!(server.app.store.people().unwrap().len(), 1);
+}
+
+#[test]
+fn people_of_an_earlier_version_have_no_language_yet() {
+    let server = Server::new(None);
+    let id = server.add("Person", "reader", &["first"]);
+    let store = &server.app.store;
+    let older = "ALTER TABLE people DROP COLUMN language;";
+    store.db.lock().unwrap().execute_batch(older).unwrap();
+    crate::database::open(&store.dir, crate::secrets::Keys::None).unwrap();
+    assert_eq!(store.person(&id).unwrap().unwrap().language, "");
 }

@@ -38,7 +38,7 @@ for (const [code, translations] of Object.entries(load().TRANSLATIONS)) {
   });
 }
 
-test('a saved choice decides, and German is not offered yet', () => {
+test('a saved choice decides, and English is the default', () => {
   assert.equal(load(['de-AT', 'en']).language, 'en');
   assert.equal(load(['de-AT', 'en']).locale, undefined);
   const german = load(['en-AT'], 'de');
