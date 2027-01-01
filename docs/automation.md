@@ -178,6 +178,7 @@ only administrators can give to a key.
 - An administrator has to choose the folder first, under **Settings → Backup & Restore**.
 - The backup contains all organizations, and it counts as one of the backups to keep, so the oldest one can be removed.
   Don't create them in a loop.
+- After a server was restored from a backup, backups are paused until an administrator saves the settings there again.
 - Downloading and restoring a backup, and changing the schedule, stay in the web interface. The commands show neither the
   folder nor the reason of a failure, which can name an invoice.
 
@@ -351,7 +352,7 @@ A duplicate upload succeeds with `duplicate: true` and the existing `document_id
 | 3 | `config` | No profile selected, unknown profile, invalid configuration, or missing/unsafe credential |
 | 4 | `auth` | Credential rejected (401) or lacks the scope or organization (403) |
 | 5 | `not_found` | Unknown organization or integration (404) |
-| 6 | `conflict` | A collection is already running on the server (409), retry later; or the invoice, question or preview changed in the meantime, read it again |
+| 6 | `conflict` | A collection or a backup is already running on the server (409), retry later; or the invoice, question or preview changed in the meantime, read it again |
 | 7 | `network` | Server unreachable or timed out |
 | 8 | `server` | Server error, redirect, or unreadable response |
 

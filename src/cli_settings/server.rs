@@ -3,7 +3,7 @@ use super::{by_name, done, patch, Output};
 use crate::{
     api_client::ApiClient,
     cli_commands::{str_of, Args},
-    cli_error::{fail, ErrorKind::*},
+    cli_error::{fail, kind_of, ErrorKind::*},
     cli_work::{find, get, list, post},
 };
 use anyhow::{bail, ensure, Result};
@@ -160,6 +160,7 @@ fn describe(state: &Value) -> String {
     }
     text += &match state["next"].as_str() {
         Some(next) => format!("\nNext: {next}"),
+        None if settings["paused"] == true => format!("\n{PAUSED}"),
         None => "\nNo schedule is active".to_owned(),
     };
     text + &format!("\nThe server keeps {} backups", settings["keep"])
@@ -174,6 +175,8 @@ fn file(backup: &Value) -> String {
     )
 }
 
+const PAUSED: &str = "Backups are paused because this server was restored from a backup. An administrator can turn them on again in the web interface: save the settings under Settings, Backup & Restore";
+
 async fn create(client: &ApiClient) -> Result<Output> {
     const PATH: &str = "/api/backup/schedule";
     let before = get(client, PATH).await?;
@@ -181,14 +184,28 @@ async fn create(client: &ApiClient) -> Result<Output> {
         let message = "The server has no backup folder yet. An administrator can choose one in the web interface under Settings, Backup & Restore";
         return fail(Rejected, message);
     }
+    if before["settings"]["paused"] == true {
+        return fail(Rejected, PAUSED);
+    }
     if before["running"] == true {
         return fail(Conflict, "A backup is already running. See: backups show");
     }
-    let mut state = post(client, &format!("{PATH}/run"), json!({})).await?;
+    let mut state = match post(client, &format!("{PATH}/run"), json!({})).await {
+        Err(error) if unclear(&error) => Value::Null,
+        answer => answer?,
+    };
     let started = std::time::Instant::now();
-    while state["running"] == true && started.elapsed() < WAIT {
+    while state["running"] != false && started.elapsed() < WAIT {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        state = get(client, PATH).await?;
+        // The backup goes on without this command, so a lost answer does not end it.
+        state = match get(client, PATH).await {
+            Err(error) if unclear(&error) => Value::Null,
+            answer => answer?,
+        };
+    }
+    if state.is_null() {
+        let message = "The server stopped answering, so it is unknown whether the backup worked. Before you start another one, see: backups show";
+        return fail(Network, message);
     }
     let finished = state["running"] == false;
     if finished && state["last"] == before["last"] {
@@ -202,4 +219,9 @@ async fn create(client: &ApiClient) -> Result<Output> {
         },
         value: json!({"finished": finished, "backup": finished.then_some(&state["last"])}),
     })
+}
+
+/// Whether the server may have done what it was asked for.
+fn unclear(error: &anyhow::Error) -> bool {
+    matches!(kind_of(error), Network | Server)
 }
