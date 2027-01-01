@@ -140,8 +140,8 @@ pub(super) async fn create_administrator(
         organizations: vec![],
         password: Some(body.password),
     };
-    let store = web.app.store.clone();
-    let person = blocking(move || store.save_person(None, &input, true)).await?;
+    let (store, rescue) = (web.app.store.clone(), web.password_rescue);
+    let person = blocking(move || store.create_administrator(&input, rescue)).await?;
     let mut sessions = web.sessions.lock().unwrap();
     if let Some(session) = session_cookie(&headers).and_then(|token| sessions.get_mut(&token)) {
         session.person = Some((person.id, person.stamp));

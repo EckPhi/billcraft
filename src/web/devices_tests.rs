@@ -572,3 +572,30 @@ async fn the_server_password_only_creates_the_first_administrator() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn a_request_that_started_before_the_second_step_changes_nothing() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Anna", "admin", &[]);
+    let store = &server.app.store;
+    // How a request sees Anna that was let in now, while its content arrives later.
+    let before = store.person(&id).unwrap().unwrap();
+    let cookie = server.sign_in("Anna").await;
+    server.add_passkey(&cookie).await;
+    let secret = crate::people::devices::new_secret().unwrap();
+    let code = crate::totp::now_code(&secret).unwrap();
+    assert!(store.use_codes(&before, true, &secret, &code).is_err());
+    assert!(!server.devices(&id).codes);
+    let create = |name: &str, rescue| {
+        let input = json!({"name": name, "role": "admin", "password": PASSWORD});
+        let input = serde_json::from_value(input).unwrap();
+        store.create_administrator(&input, rescue)
+    };
+    assert!(create("Eve", false).is_err());
+    assert!(create("Rescue", true).is_ok());
+    // Anna herself still can.
+    server.use_codes(&cookie).await;
+    // And nothing counts that was let in before her sign-ins ended.
+    store.stop_codes(&id).unwrap();
+    assert!(store.use_codes(&before, false, &secret, &code).is_err());
+}

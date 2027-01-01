@@ -151,3 +151,13 @@ test('the server password leads to a sign-in of their own', async () => {
   assert.deepEqual(sent[1], ['/api/administrator', '{"name":"Anna","password":"long enough"}']);
   assert.equal(vm.runInContext('loginVisible', app.context), 'setup');
 });
+
+test('the login page follows what changed since the page was opened', async () => {
+  const app = harness();
+  const auth = { required: true, signedIn: false, people: true, serverPassword: false };
+  app.context.fetch = async (path) => path === '/api/auth' ? { json: async () => auth } : { status: 401 };
+  await assert.rejects(app.context.api('GET', '/api/state'), /Please sign in/);
+  await new Promise(setImmediate);
+  // First only the password, then also the name.
+  assert.equal(app.inputs.length, 3);
+});

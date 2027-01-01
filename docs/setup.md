@@ -84,8 +84,8 @@ A server with people always asks for a sign-in, even if you remove the server pa
 
 If no administrator can sign in any more, set `BC_PASSWORD_RESCUE=1` next to `BC_PASSWORD` and recreate the container.
 Leave the name empty, enter the server password and create another administrator under a new name. With it, open
-**Settings → People** and choose **Lost device** or set a new password for the others. Then remove the setting and
-recreate the container again.
+**Settings → People**: choose **Lost device** for someone who lost their passkey or codes, and set a new password for
+someone who forgot it. Then remove the setting and recreate the container again.
 
 Backups contain no people. Set `BC_PASSWORD` before you start a server with a restored folder, because without people
 and without that password everyone can open it. Then add the people again. Everyone has to sign in again after a restart.
@@ -106,7 +106,11 @@ People add these on the same page as their password. Each change asks for the pa
 **Administrators** need one of the two. Without one, they can only set it up after they entered their password,
 and nothing else. This also applies to administrators from before BillCraft 2.16.0 and to people who become one.
 An administrator with a passkey and no codes cannot sign in with the password, so it is best to set up both.
-Codes work on every address, also without HTTPS.
+Codes work on every address, also without HTTPS. If BillCraft [encrypts credentials](#encrypt-saved-credentials), its
+key must be readable before someone can turn on codes.
+
+**Before you update to 2.16.0:** if an administrator has a passkey and no codes, turn on codes first, unless the passkey
+works on the address that they use. The password alone no longer signs them in.
 
 For editors and read-only people, both are optional. Their password still signs in beside a passkey, so they turn on
 codes too if a password alone should not be enough. If they lost their passkey, they sign in with their password and remove it.
@@ -432,7 +436,7 @@ use the web interface, unless [people](#people-and-roles) have their own access.
 | Variable | Meaning |
 |---|---|
 | `BC_PASSWORD` / `BC_PASSWORD_FILE` | Password that protects the web interface and creates the [first administrator](#people-and-roles). An explicitly empty `BC_PASSWORD` turns this password off, even if `BC_PASSWORD_FILE` is set. When `BC_PASSWORD` is unset, the password file is used. Restart the server after changing this. |
-| `BC_PASSWORD_RESCUE` | `1` lets the server password create another administrator. Only for when [no administrator can sign in](#people-and-roles) any more. |
+| `BC_PASSWORD_RESCUE` | `1` or `true` lets the server password create another administrator. Only for when [no administrator can sign in](#people-and-roles) any more. |
 | `BC_SECRET_KEY_FILE` | File with the key that [encrypts saved credentials](#encrypt-saved-credentials). It must not be in the data folder. Restart the server after changing this. |
 | `BC_PORT`, `BC_HOST` | Where the web interface listens (8080, 0.0.0.0 in Docker) |
 | `BC_DATA_DIR` | Data folder (`/data` in Docker) |

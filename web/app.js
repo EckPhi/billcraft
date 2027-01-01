@@ -68,7 +68,7 @@ async function api(method, path, body) {
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
   const r = await fetch(instancePath(path), opts);
-  if (r.status === 401) { showLogin(); throw new Error("Please sign in"); }
+  if (r.status === 401) { showLogin(); refreshLogin(); throw new Error("Please sign in"); }
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -6522,6 +6522,7 @@ function peopleSettings() {
     list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? person.passkeys === 1 ? "1 passkey" : `${person.passkeys} passkeys` : null, person.codes ? "Codes" : null, person.role === "admin" && !person.passkeys && !person.codes ? "Sets up a second step at the next sign-in" : null].filter(Boolean).join(" · "),
       h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": `${person.name} lost their device`, onclick: () => confirmBox("Lost device", `This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.${person.role === "admin" ? " They then set up a new second step." : ""}`, "Remove passkeys and codes", async () => {
         await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}/devices`);
+        if (person.id === S.state.person?.id) return location.reload();
         await refresh();
       }) }, "Lost device") : null, h("button", { class: "btn sm", "aria-label": `Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, "Edit"),
         h("button", { class: "btn sm danger", "aria-label": `Remove ${person.name}`, onclick: () => confirmBox("Remove person", `${person.name} is signed out at once and cannot sign in again.`, "Remove", async () => {
@@ -9027,6 +9028,18 @@ function showLogin() {
   const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server." : "Enter your name and password.");
   $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"), passkey)));
   (name || pw).focus();
+}
+
+/** What the login page offers can have changed since this page was opened. */
+async function refreshLogin() {
+  const auth = await fetch(instancePath("/api/auth")).then((reply) => reply.json()).catch(() => null);
+  const now = auth && { people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword };
+  if (!now || loginVisible !== "login" || Object.keys(now).every((key) => now[key] === !!account[key])) return;
+  // Not while somebody types.
+  if ([...document.querySelectorAll(".login input")].some((input) => input.value)) return;
+  account = { ...account, ...now };
+  loginVisible = false;
+  showLogin();
 }
 
 /** Someone entered the server password, which only creates an administrator. */

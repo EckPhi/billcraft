@@ -126,6 +126,35 @@ pub(super) fn needs_code(db: &Connection, person: &str) -> Result<bool> {
 const SECURED: &str = "role = 'admin' AND (id IN (SELECT person FROM person_passkeys)
     OR id IN (SELECT person FROM person_codes))";
 
+fn has_secured(db: &Connection) -> Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM people WHERE {SECURED})");
+    Ok(db.query_row(&sql, [], |row| row.get(0))?)
+}
+
+/// For someone who only entered the server password. Checked where it is saved, because a request
+/// can start long before its content arrives.
+pub(super) fn nobody_secured(db: &Connection) -> Result<()> {
+    ensure!(
+        !has_secured(db)?,
+        "There is an administrator now. Sign in with your own name"
+    );
+    Ok(())
+}
+
+fn is_secured(db: &Connection, person: &str) -> Result<bool> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM people WHERE id = ?1 AND {SECURED})");
+    Ok(db.query_row(&sql, [person], |row| row.get(0))?)
+}
+
+/// For someone who only entered their password, in the same way.
+fn still_first(db: &Connection, person: &Person, first: bool) -> Result<()> {
+    ensure!(
+        !first || !is_secured(db, &person.id)?,
+        "You already have a second step. Sign in with it"
+    );
+    Ok(())
+}
+
 pub(super) fn remove_all(db: &Connection, person: &str) -> Result<()> {
     for table in TABLES {
         let sql = format!("DELETE FROM {table} WHERE person = ?1");
@@ -144,15 +173,13 @@ impl Store {
     /// Whether an administrator has a passkey or codes.
     pub fn has_secured_administrator(&self) -> Result<bool> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
-        let sql = format!("SELECT EXISTS (SELECT 1 FROM people WHERE {SECURED})");
-        Ok(db.query_row(&sql, [], |row| row.get(0))?)
+        has_secured(&db)
     }
 
     /// Whether this administrator has a passkey or codes.
     pub fn is_secured_administrator(&self, person: &str) -> Result<bool> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
-        let sql = format!("SELECT EXISTS (SELECT 1 FROM people WHERE id = ?1 AND {SECURED})");
-        Ok(db.query_row(&sql, [person], |row| row.get(0))?)
+        is_secured(&db, person)
     }
 
     pub fn devices(&self, person: &str) -> Result<Devices> {
@@ -199,10 +226,12 @@ impl Store {
         Ok(saved.is_some_and(|saved| matches(password, &saved)))
     }
 
-    /// Not if the person's sign-ins ended since they started this.
+    /// Not if the person's sign-ins ended since they started this. With `first`, only if they are
+    /// an administrator without a second step.
     pub fn add_passkey(
         &self,
         person: &Person,
+        first: bool,
         name: &str,
         origin: &str,
         credential: &PasskeyCredential,
@@ -214,6 +243,7 @@ impl Store {
         );
         let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let tx = db.transaction()?;
+        still_first(&tx, person, first)?;
         let sql = "SELECT count(*) FROM person_passkeys WHERE person = ?1";
         let count: i64 = tx.query_row(sql, [&person.id], |row| row.get(0))?;
         ensure!(count < MAX_PASSKEYS, "Remove a passkey first");
@@ -292,10 +322,11 @@ impl Store {
     }
 
     /// From now on, the password also needs a code. Returns the recovery codes and the stamp for
-    /// later sign-ins, or None if the code does not fit the secret.
+    /// later sign-ins, or None if the code does not fit the secret. `first` as for a passkey.
     pub fn use_codes(
         &self,
-        person: &str,
+        person: &Person,
+        first: bool,
         secret: &str,
         code: &str,
     ) -> Result<Option<(Vec<String>, String)>> {
@@ -309,19 +340,25 @@ impl Store {
         };
         // State comes before database.
         let vault = self.read(|state| state.secrets.vault.clone());
-        let (text, key) = vault.seal(&person_place(person), secret)?;
+        let (text, key) = vault.seal(&person_place(&person.id), secret)?;
         let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let tx = db.transaction()?;
+        still_first(&tx, person, first)?;
+        let now = super::load(&tx, "id", &person.id)?;
         ensure!(
-            !needs_code(&tx, person)?,
+            now.is_some_and(|now| now.stamp == person.stamp),
+            "Sign in again"
+        );
+        ensure!(
+            !needs_code(&tx, &person.id)?,
             "Codes are already on. Turn them off first"
         );
         tx.execute(
             "INSERT INTO person_codes (person, secret, key_id, last_step) VALUES (?1, ?2, ?3, ?4)",
-            params![person, text, key, step],
+            params![person.id, text, key, step],
         )?;
-        let codes = new_recovery_codes(&tx, person)?;
-        let stamp = renew(&tx, person)?;
+        let codes = new_recovery_codes(&tx, &person.id)?;
+        let stamp = renew(&tx, &person.id)?;
         tx.commit()?;
         Ok(Some((codes, stamp)))
     }

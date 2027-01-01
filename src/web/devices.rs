@@ -219,6 +219,7 @@ pub(super) async fn add(
     headers: HeaderMap,
     Json(body): Json<AddAnswer>,
 ) -> ApiResult {
+    let first = matches!(caller, Caller::Unsecured(_));
     let caller = own(caller)?;
     let open = finish(&web.add_ceremonies, &body.id);
     let Some(Ceremony {
@@ -237,7 +238,7 @@ pub(super) async fn add(
     })?;
     let store = &web.app.store;
     store
-        .add_passkey(&person, &body.name, &origin, &credential)
+        .add_passkey(&person, first, &body.name, &origin, &credential)
         .map_err(refused)?;
     second_step_done(&web, &headers, &person.id);
     Ok(Json(json!(store.devices(&person.id).map_err(refused)?)))
@@ -297,10 +298,11 @@ pub(super) async fn use_codes(
     headers: HeaderMap,
     Json(body): Json<UseCodes>,
 ) -> ApiResult {
+    let first = matches!(caller, Caller::Unsecured(_));
     let person = own(caller)?;
     confirm(&web, &person, body.password).await?;
     let store = &web.app.store;
-    let used = store.use_codes(&person.id, &body.secret, &body.code);
+    let used = store.use_codes(&person, first, &body.secret, &body.code);
     let Some((codes, stamp)) = used.map_err(refused)? else {
         return Err(bad(
             "This code does not fit. Enter the one that the app shows now",

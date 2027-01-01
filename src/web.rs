@@ -241,7 +241,8 @@ pub fn router(app: Arc<App>) -> Router {
     router_with_rescue(
         app,
         password_from_env(),
-        std::env::var("BC_PASSWORD_RESCUE").is_ok_and(|value| value.trim() == "1"),
+        std::env::var("BC_PASSWORD_RESCUE")
+            .is_ok_and(|value| ["1", "true"].contains(&value.trim())),
         std::env::var("BC_UPLOAD_TOKEN")
             .ok()
             .filter(|token| !token.trim().is_empty()),
@@ -707,7 +708,7 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
     }
 }
 
-/// Whether a person or the server password may change everything. Automation never may.
+/// Whether the sender may change everything. Automation never may.
 fn is_admin(caller: &Option<Extension<Caller>>) -> bool {
     caller
         .as_ref()
@@ -927,7 +928,7 @@ async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
                 match access::server_password_works(&web) {
                     Ok(true) => (None, false),
                     Ok(false) => {
-                        let message = "The server password no longer works here, because there is an administrator. Use your own name";
+                        let message = "The server password no longer works here, because there is an administrator. Use your own name. If nobody can sign in any more, set BC_PASSWORD_RESCUE=1 on the server";
                         return err(StatusCode::UNAUTHORIZED, message).into_response();
                     }
                     Err(error) => {
@@ -992,7 +993,7 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<(Person, bool),
             // They have a passkey, but no codes.
             let store = &web.app.store;
             if store.is_secured_administrator(&person.id).map_err(failed)? {
-                let message = "Administrators need more than a password. Sign in with your passkey. If you lost it, another administrator can help under Settings, People";
+                let message = "Administrators need more than a password. Sign in with your passkey, on the address where you added it. If that is not possible, another administrator chooses Lost device under Settings, People, or you set BC_PASSWORD_RESCUE=1 on the server";
                 return Err(err(StatusCode::UNAUTHORIZED, message).into_response());
             }
             return Ok((person, false));
