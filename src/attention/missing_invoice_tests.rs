@@ -79,7 +79,7 @@ fn a_late_invoice_is_listed_until_it_arrives() {
     assert_eq!(found[0].vendor_id.as_deref(), Some("v"));
     assert_eq!(
         found[0].detail,
-        "The monthly invoice expected around 2026-07-05 did not arrive. The last one is R-6 from \
+        "The monthly invoice expected around 2026-07-05 did not arrive. The last one, R-6, is from \
          2026-06-05"
     );
     // It is not about the last invoice, so nobody should take its values for the missing one.
