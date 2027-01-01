@@ -1,6 +1,6 @@
 //! Drive the automation CLI against a real BillCraft server with managed, scoped credentials.
 mod common;
-use common::{command, Server, PASSWORD};
+use common::{command, Server};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -10,20 +10,7 @@ use std::{
 /// Sign in as administrator; returns the session cookie and the first organization's ID.
 async fn admin(server: &Server) -> (String, String) {
     let http = reqwest::Client::new();
-    let login = http
-        .post(format!("{}/api/login", server.url))
-        .json(&json!({"password": PASSWORD}))
-        .send()
-        .await
-        .unwrap();
-    assert!(login.status().is_success());
-    let cookie = login.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
+    let cookie = server.sign_in(&http).await;
     let orgs: Value = http
         .get(format!("{}/api/orgs", server.url))
         .header("cookie", &cookie)

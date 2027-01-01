@@ -122,6 +122,10 @@ pub(super) fn needs_code(db: &Connection, person: &str) -> Result<bool> {
     Ok(db.query_row(sql, [person], |row| row.get(0))?)
 }
 
+/// Administrators with a passkey or codes, in the table `people`.
+const SECURED: &str = "role = 'admin' AND (id IN (SELECT person FROM person_passkeys)
+    OR id IN (SELECT person FROM person_codes))";
+
 pub(super) fn remove_all(db: &Connection, person: &str) -> Result<()> {
     for table in TABLES {
         let sql = format!("DELETE FROM {table} WHERE person = ?1");
@@ -135,6 +139,20 @@ impl Store {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let sql = "SELECT EXISTS (SELECT 1 FROM person_passkeys)";
         Ok(db.query_row(sql, [], |row| row.get(0))?)
+    }
+
+    /// Whether an administrator has a passkey or codes.
+    pub fn has_secured_administrator(&self) -> Result<bool> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM people WHERE {SECURED})");
+        Ok(db.query_row(&sql, [], |row| row.get(0))?)
+    }
+
+    /// Whether this administrator has a passkey or codes.
+    pub fn is_secured_administrator(&self, person: &str) -> Result<bool> {
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM people WHERE id = ?1 AND {SECURED})");
+        Ok(db.query_row(&sql, [person], |row| row.get(0))?)
     }
 
     pub fn devices(&self, person: &str) -> Result<Devices> {

@@ -35,6 +35,7 @@ pub(super) async fn list(State(web): S, headers: HeaderMap) -> ApiResult {
         "people": people,
         // Without it, the last administrator has to stay.
         "server_password": web.password.is_some(),
+        "server_password_works": access::server_password_works(&web).map_err(refused)?,
     })))
 }
 
@@ -94,9 +95,7 @@ pub(super) async fn change_password(
     Json(change): Json<PasswordChange>,
 ) -> ApiResult {
     let Caller::Person(person) = caller else {
-        return Err(bad(
-            "The server password can only be changed where BillCraft is set up",
-        ));
+        return Err(bad("Without a sign-in, there is no password to change"));
     };
     crate::people::check_new_password(&change.new).map_err(bad)?;
     web.slowdown.own.start(&person.id)?;
@@ -116,6 +115,47 @@ pub(super) async fn change_password(
 
 pub(super) fn storage(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     err(StatusCode::INTERNAL_SERVER_ERROR, error)
+}
+
+#[derive(Deserialize)]
+pub(super) struct Administrator {
+    name: String,
+    password: String,
+}
+
+/// Someone who entered the server password creates their own sign-in and goes on with it.
+pub(super) async fn create_administrator(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    Json(body): Json<Administrator>,
+) -> ApiResult {
+    if !matches!(caller, Caller::Setup) {
+        return Err(bad("Add people under Settings, People"));
+    }
+    let input = Input {
+        name: body.name,
+        role: Role::Admin,
+        all_organizations: true,
+        organizations: vec![],
+        password: Some(body.password),
+    };
+    let store = web.app.store.clone();
+    let person = blocking(move || store.save_person(None, &input, true)).await?;
+    let mut sessions = web.sessions.lock().unwrap();
+    if let Some(session) = session_cookie(&headers).and_then(|token| sessions.get_mut(&token)) {
+        session.person = Some((person.id, person.stamp));
+    }
+    ok()
+}
+
+/// The person just proved that they have a passkey or codes.
+pub(super) fn second_step_done(web: &Web, headers: &HeaderMap, person: &str) {
+    let mut sessions = web.sessions.lock().unwrap();
+    let session = session_cookie(headers).and_then(|token| sessions.get_mut(&token));
+    if let Some(session) = session {
+        session.second_step |= session.person.as_ref().is_some_and(|(id, _)| id == person);
+    }
 }
 
 /// After a new password, the person's other sessions end by themselves. The one that made the

@@ -34,7 +34,7 @@ The configuration file is `~/Library/Application Support/BillCraft/cli-profiles.
 `$XDG_CONFIG_HOME/billcraft/cli-profiles.json` (default `~/.config/billcraft/cli-profiles.json`) on Linux,
 and `%APPDATA%/BillCraft/cli-profiles.json` on Windows. Set `BC_CLI_CONFIG` to select another file.
 
-To provision a credential, set `BC_PASSWORD`, sign in to the web interface, and open
+To provision a credential, set `BC_PASSWORD`, sign in to the web interface as an administrator, and open
 **Settings → Server → Automation credentials**. Select one organization and any combination of:
 
 | Scope | Permits |

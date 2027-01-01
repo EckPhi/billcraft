@@ -225,20 +225,7 @@ async fn credential_management_requires_an_actual_admin_session_and_custom_heade
     let org = store.org("").id;
     let (app, _) = App::new(store.clone(), true);
     let router = router_with_credentials(app, Some("password".into()), None);
-    let login = router
-        .clone()
-        .oneshot(
-            Request::post("/api/login")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"password":"password"}"#))?,
-        )
-        .await?;
-    let cookie = login.headers()[header::SET_COOKIE]
-        .to_str()?
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
+    let cookie = administrator(&router, "password").await;
     let create = || {
         Request::post("/api/credentials")
             .header(header::COOKIE, &cookie)
@@ -546,20 +533,7 @@ async fn proxy_basic_auth_and_stale_orgs_keep_browser_sessions_working() -> anyh
     let org = store.org("").id;
     let (app, _) = App::new(store.clone(), true);
     let router = router_with_credentials(app, Some("password".into()), None);
-    let login = router
-        .clone()
-        .oneshot(
-            Request::post("/api/login")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(r#"{"password":"password"}"#))?,
-        )
-        .await?;
-    let cookie = login.headers()[header::SET_COOKIE]
-        .to_str()?
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
+    let cookie = administrator(&router, "password").await;
     // A reverse proxy forwarding Basic credentials must not displace the session cookie,
     // and an organization deleted elsewhere falls back instead of breaking the interface.
     for (path, authorization) in [

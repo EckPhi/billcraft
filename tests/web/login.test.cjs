@@ -102,3 +102,52 @@ test('a successful poll already in flight cannot overwrite a new login screen', 
   assert.equal(app.root.children[0], login);
   assert.equal(app.timers.size, 0);
 });
+
+test('an administrator without a second step only sees its setup', async () => {
+  const app = harness();
+  app.context.passkeysWork = () => false;
+  app.context.showLogin();
+  const login = app.root.children[0];
+  let reloads = 0;
+  app.context.reload = async () => { reloads++; };
+  app.context.fetch = async () => ({ json: async () => ({ required: true, signedIn: true, needsSecondStep: true }) });
+  await app.context.start();
+  const setup = app.root.children[0];
+  assert.notEqual(setup, login, 'the setup replaces the login form');
+  assert.equal(reloads, 0);
+  assert.equal(app.timers.size, 0);
+  // The session can end while the setup is open.
+  app.context.fetch = async () => ({ status: 401 });
+  await assert.rejects(app.context.api('GET', '/api/account/devices'), /Please sign in/);
+  assert.notEqual(app.root.children[0], setup, 'the login form replaces the setup');
+});
+
+test('a refused request opens the setup of the second step', async () => {
+  const app = harness();
+  const refused = { error: 'Set one up first', needsSecondStep: true };
+  app.context.fetch = async () => ({ status: 403, ok: false, text: async () => JSON.stringify(refused) });
+  await assert.rejects(app.context.api('GET', '/api/state'), /Set one up first/);
+  assert.equal(vm.runInContext('loginVisible', app.context), 'setup');
+});
+
+test('the server password leads to a sign-in of their own', async () => {
+  const app = harness();
+  app.context.showLogin();
+  app.context.fetch = async () => ({ json: async () => ({ required: true, signedIn: true, needsAdministrator: true }) });
+  await app.context.start();
+  assert.equal(vm.runInContext('loginVisible', app.context), 'administrator');
+  const [name, password, again] = app.inputs.slice(-3);
+  const sent = [];
+  app.context.toast = (message) => sent.push(message);
+  app.context.api = async (method, path, body) => { sent.push([path, JSON.stringify(body)]); };
+  app.context.fetch = async () => ({ json: async () => ({ required: true, signedIn: true, needsSecondStep: true }) });
+  app.context.passkeysWork = () => false;
+  name.value = 'Anna'; password.value = 'long enough'; again.value = 'different';
+  const press = async (input) => { input.keydown('Enter'); await new Promise(setImmediate); };
+  await press(again);
+  assert.deepEqual(sent, ['The passwords are different']);
+  again.value = 'long enough';
+  await press(again);
+  assert.deepEqual(sent[1], ['/api/administrator', '{"name":"Anna","password":"long enough"}']);
+  assert.equal(vm.runInContext('loginVisible', app.context), 'setup');
+});
