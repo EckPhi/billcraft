@@ -579,6 +579,7 @@ impl Books {
                         .or(kept.website),
                     iban: kept.iban,
                     bic: kept.bic,
+                    other_accounts: kept.other_accounts,
                 };
                 vendor.version.revision = crate::model::new_id();
                 Data::UpdateVendor(Box::new(vendor.clone()))

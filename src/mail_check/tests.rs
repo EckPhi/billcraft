@@ -514,7 +514,7 @@ mod intake {
         assert_eq!(mail.exports(), 0);
 
         // A person updates the vendor, but only if nobody else changed it meanwhile.
-        let update = |expected: &str| json!({"iban": OTHER, "expected": {"iban": expected}});
+        let update = |expected: &str| json!({"other_accounts": [{"iban": OTHER, "bic": ""}], "expected": {"iban": expected}});
         let (status, _) = mail.ask("PATCH", "/api/vendors/acme", update("")).await;
         assert_eq!(status, StatusCode::CONFLICT);
         let saved = SAVED.replace(' ', "");

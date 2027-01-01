@@ -327,6 +327,17 @@ impl Limits {
     }
 }
 
+/// The text with real spaces. Some fonts give a control character instead, so that words and labels
+/// would not be recognized.
+pub(crate) fn printable(text: String) -> String {
+    let hidden = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}');
+    if text.contains(hidden) {
+        text.replace(hidden, " ")
+    } else {
+        text
+    }
+}
+
 pub(crate) fn has_text(page: &str) -> bool {
     page.chars().filter(|c| c.is_alphanumeric()).count() >= MIN_PAGE_TEXT
 }

@@ -24,7 +24,7 @@ that. Nothing leaves your computer for this check. Each PDF gets one of three re
 - **Not sure.** It waits under **To review**, also for a vendor with Auto Accept. A PDF without readable text, such
   as a scan without text recognition, always ends up here.
 
-An invoice that shows only other IBANs than the one saved for its vendor also stays under **To review**, even with
+An invoice that shows only other IBANs than those saved for its vendor also stays under **To review**, even with
 Auto Accept. BillCraft compares the IBANs in the text. IBANs in e-invoice data count only if no page shows one. It does
 not see an IBAN that is only in a QR code or on a page that could not be read.
 
@@ -131,6 +131,21 @@ There you can also let Auto Accept leave such invoices in the Inbox. This is off
 reason ends, for example because the service period is read later, Auto Accept goes on. It only works if BillCraft can
 read the total in the PDF. For one vendor, choose **Vendors → Edit → Much higher invoices → Do not point out**.
 
+## Accepted invoices without a total
+
+Some websites do not tell the total of an invoice, and nobody sees such an invoice in the Inbox. Without a total, it
+can't be sent to the ERP. **Open Issues** lists these invoices under **No total**.
+
+Choose **Fill in totals** there. BillCraft reads the totals and currencies in the PDFs and shows each one with the line
+it was printed in. Compare them with the PDF, correct or untick what is wrong, and save. Nothing is saved before that.
+
+- **No clear total.** If a PDF shows several totals or none, the field stays empty and you can enter the total yourself.
+- **Credit notes.** Their total is saved without a minus, because the type already says that it is a credit note. If the
+  total of an invoice is negative, the field stays empty, because the document may be a credit note.
+- **After saving.** The invoices are not sent by this step itself. If automatic sending to the ERP is on, it
+  can take those that it was waiting for.
+- **Up to 200 invoices** are shown at once. Those whose PDF shows a clear total come first. Open the list again for the rest.
+
 ## E-invoices
 
 Some invoices carry their data in a form that a program can read. BillCraft reads ZUGFeRD and Factur-X, where the
@@ -213,14 +228,21 @@ directory and email matching rules are managed separately.
 If the invoice has details that its vendor does not have, or has in another way, a notice lists them. It
 compares the email, website, address, tax ID, VAT ID and IBAN. Tick the ones to take over and choose **Update
 vendor**. Missing details are already ticked. The vendor's name never changes. To keep the vendor as it is, accept
-the invoice without updating. Before another IBAN replaces the saved one, BillCraft asks again: check with the vendor
-first, because criminals send invoices with their own IBAN.
+the invoice without updating.
+
+A vendor can have **several bank accounts**: one main account and others. If an invoice shows an IBAN that is not saved,
+**Update vendor** adds it next to the saved ones, or replaces the main one if the vendor no longer uses that. BillCraft
+asks again before it does either: check with the vendor first, because criminals send invoices with their own IBAN. You
+can also enter accounts under **Vendors → Edit → Other bank accounts**, for example one from which the vendor collects
+money and that is on no invoice. Every saved IBAN counts as known, for Auto Accept, the warning about another IBAN and the
+QR code to pay. With the [vendor sync](financial-integrations.md), the ERP gets them too, and uses them to match bank
+bookings with invoices.
 
 To join two vendors that are the same company, open **Vendors** and choose **Merge** next to the one that stays.
 Select the duplicate, choose which details to keep where the two differ, and confirm. Its invoices, tagging rules,
 sender addresses, email domains, remembered decisions and ERP mapping move, and the duplicate is removed. BillCraft
 never merges vendors by itself, and a merge cannot be undone. Invoices in the Inbox stay there. Both names stay known
-under **Other names**, so new invoices with the old spelling belong to the vendor that stays. A name and an address
+under **Other names**, and the IBANs of both stay saved, so new invoices with the old spelling belong to the vendor that stays. A name and an address
 from different company register entries cannot be combined, because a vendor shows one source.
 
 The same form in Inbox and Invoices also covers due date, payment terms, purchase
@@ -299,7 +321,7 @@ If there is no code, the page says why:
   payee, it has the name of the vendor and says so. The invoice total
   never replaces a missing amount to pay. An account outside the European Economic Area also needs the BIC, and one
   outside SEPA gets no code.
-- **Another IBAN.** The IBAN differs from the one saved for the vendor, or the vendor has other bank details in the ERP and
+- **Another IBAN.** The IBAN is not one of those saved for the vendor, or the vendor has other bank details in the ERP and
   nobody has decided which ones are right.
 - **Nothing to pay.** The invoice is saved as **Direct debit** or **Already paid**, or it is paid, cancelled or without an open amount in the ERP. Credit notes and ignored documents
   have no code either, and neither has an invoice while a question is open: whether it is a credit note, or the same

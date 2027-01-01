@@ -52,18 +52,22 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         let saved = store.read(|state| {
             let mut vendors = state.vendors.iter();
             let vendor = vendors.find(|known| known.id == *vendor && known.org_id == doc.org_id)?;
-            Some((vendor.name.clone(), vendor.profile.iban.clone()))
+            let ibans: Vec<_> = vendor.profile.ibans().map(str::to_owned).collect();
+            Some((vendor.name.clone(), ibans))
         });
-        let saved = saved.filter(|(_, iban)| !iban.trim().is_empty());
-        if let Some((name, iban)) = saved {
+        let saved = saved.filter(|(_, ibans)| !ibans.is_empty());
+        if let Some((name, ibans)) = saved {
             compared = true;
-            if normalize("iban", &iban).as_ref() != Some(&transfer.iban) {
+            let same = |iban: &String| normalize("iban", iban).as_ref() == Some(&transfer.iban);
+            if !ibans.iter().any(same) {
                 problems.push(format!(
-                    "The IBAN is not the one saved for {name}. Check with the vendor which one is right."
+                    "The IBAN is not one of those saved for {name}. Check with the vendor which one is right."
                 ));
             }
         }
-        if vendors::bank_waits(store, &doc.org_id, vendor).map_err(financial::refused)? {
+        if vendors::bank_waits(store, &doc.org_id, vendor, &transfer.iban)
+            .map_err(financial::refused)?
+        {
             problems.push(
                 "The vendor has other bank details in the ERP. Decide which ones are right first."
                     .into(),

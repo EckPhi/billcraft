@@ -441,7 +441,10 @@ impl Connection {
                 )?;
                 // Only a person in the ERP can change these there.
                 require(
-                    values.iban.is_none() && values.bic.is_none() && vendor_values(values),
+                    values.iban.is_none()
+                        && values.bic.is_none()
+                        && values.other_accounts.is_none()
+                        && vendor_values(values),
                     HostError::InvalidRequest,
                 )?;
             }
@@ -898,10 +901,13 @@ fn require(condition: bool, error: HostError) -> HostResult<()> {
 
 /// The longest vendor detail in bytes.
 const MAX_VENDOR_VALUE: usize = 2048;
+/// The bank accounts of a vendor besides the main one. Together, they are one vendor detail.
+pub const MAX_OTHER_ACCOUNTS: usize = 40;
 
 /// Details without an extreme length. Everything else about them is only text.
 fn vendor_values(values: &VendorValues) -> bool {
-    values.texts().all(|text| text.len() <= MAX_VENDOR_VALUE)
+    let others = values.other_accounts.as_ref().map_or(0, Vec::len);
+    others <= MAX_OTHER_ACCOUNTS && values.texts().all(|text| text.len() <= MAX_VENDOR_VALUE)
 }
 
 fn valid_id(id: &str) -> bool {

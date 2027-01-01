@@ -733,7 +733,7 @@ pub fn pdf_text(db: &Connection, org_id: &str, hash: &str) -> Result<PdfText> {
                     row.get::<_, Option<String>>(8)?,
                     Extraction {
                         status: TextStatus::Failed,
-                        text: row.get(1)?,
+                        text: crate::pdf_text::printable(row.get(1)?),
                         pages: row.get(2)?,
                         ocr_pages: row.get(3)?,
                         ocr_text_pages: Vec::new(),

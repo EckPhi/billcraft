@@ -167,6 +167,7 @@ impl Settings {
                 | Kind::HigherPrice
                 | Kind::MissingTag
                 | Kind::MissingPdf
+                | Kind::MissingTotal
                 | Kind::ExportFailed
                 | Kind::ErpSync
                 | Kind::VendorSync
@@ -191,6 +192,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::HigherPrice => "Invoices that are much higher than usual",
         Kind::MissingTag => "Invoices without a needed tag",
         Kind::MissingPdf => "Invoices without a PDF",
+        Kind::MissingTotal => "Invoices without a total",
         Kind::MissingInvoice => "Regular invoices that did not arrive",
         Kind::ExportFailed => "Failed exports",
         Kind::MonthlyExport => "Monthly exports that need a review",

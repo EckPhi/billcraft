@@ -129,7 +129,7 @@ impl Linked {
         let decide = |detail: &Detail| {
             detail.step == Step::Conflict
                 || detail.name_taken
-                || detail.step == Step::FromErp && detail.field == Field::Bank
+                || detail.step == Step::FromErp && detail.field.is_bank()
         };
         let remote = row.remote.as_ref();
         let condition = match remote {
@@ -161,7 +161,7 @@ impl Linked {
     /// Why a person has to look at it in BillCraft. A start is not urgent, and concerns many at once.
     fn attention(&self) -> Option<&'static str> {
         let unsent = matches!(self.problem, Some(Problem::NotAllowed | Problem::Refused));
-        let by_hand = |detail: &Detail| detail.by_hand && detail.field != Field::Bank;
+        let by_hand = |detail: &Detail| detail.by_hand && !detail.field.is_bank();
         Some(match self.condition {
             Condition::Shared => "Several vendors are linked to the same ERP vendor",
             Condition::Missing => "The linked ERP vendor no longer exists",
@@ -225,8 +225,9 @@ pub(crate) fn attention(
     Ok(found.collect())
 }
 
-/// Whether the vendor has other bank details in the ERP, and a person still has to choose.
-pub fn bank_waits(store: &Store, org: &str, vendor: &str) -> Result<bool, Error> {
+/// Whether a person still has to choose about bank details in the ERP that concern this IBAN: another
+/// main account, or the ERP no longer has the one with this IBAN.
+pub fn bank_waits(store: &Store, org: &str, vendor: &str, iban: &str) -> Result<bool, Error> {
     with_org(store, org, |state, db| {
         let Some(record) = connections::connection(db, org)? else {
             return Ok(false);
@@ -235,11 +236,19 @@ pub fn bank_waits(store: &Store, org: &str, vendor: &str) -> Result<bool, Error>
             return Ok(false);
         }
         let linked = linked(state, db, org, &record)?;
-        let mut details = linked
-            .iter()
-            .filter(|linked| linked.vendor == vendor)
-            .flat_map(|linked| &linked.details);
-        Ok(details.any(|detail| detail.field == Field::Bank && detail.step != Step::ToErp))
+        let Some(linked) = linked.iter().find(|linked| linked.vendor == vendor) else {
+            return Ok(false);
+        };
+        let mut details = linked.details.iter();
+        if details.any(|detail| detail.field == Field::Bank && detail.step != Step::ToErp) {
+            return Ok(true);
+        }
+        // The list of details can leave the other accounts out.
+        let row = storage::get(db, &scope(org, &record), vendor, &linked.record)?;
+        let own = sync::vendor_of(state, org, vendor);
+        Ok(row
+            .zip(own)
+            .is_some_and(|(row, own)| row.account_gone(own, iban)))
     })
 }
 
@@ -402,6 +411,11 @@ fn compared(
         remote.values.get(&decision.field) == Some(&decision.erp)
             && decision.field.of(vendor) == decision.billcraft
     });
+    let same = same
+        && saved
+            .row
+            .steps(vendor)
+            .any(|(field, ..)| field == decision.field);
     let usable = saved.row.started
         && saved.row.problem != Some(Problem::Missing)
         && !shared.contains(&saved.record);
@@ -459,9 +473,17 @@ fn accept(store: &Store, org: &str, revision: &str, decision: &Decision) -> Resu
                 "BillCraft cannot save this value. Correct it in the ERP.",
             ));
         }
-        saved
-            .row
-            .agree(field, field.of(vendor), decision.erp.clone());
+        let taken = field.of(vendor);
+        if field == Field::Bank && !field.same(&taken, &decision.erp) {
+            // Without the main account, the next one took its place. The ERP does not have that one.
+            let common = Common {
+                billcraft: None,
+                erp: Some(decision.erp.clone()),
+            };
+            saved.row.base.insert(field, common);
+        } else {
+            saved.row.agree(field, taken, decision.erp.clone());
+        }
         if field == Field::Name {
             let name = vendor.name.clone();
             sync::rename_documents(state, org, &decision.vendor, &name);
@@ -542,15 +564,18 @@ pub struct Loose {
 
 /// What a vendor can have in common with one on the other side. The VAT ID says more than the IBAN.
 fn keys(vendor: &Unlinked) -> impl Iterator<Item = (Reason, String)> + '_ {
-    vendor.details.iter().filter_map(|(field, value)| {
-        let (reason, key) = match field {
-            Field::VatId => (Reason::VatId, plan::letters(value)),
+    let all = vendor
+        .details
+        .iter()
+        .flat_map(|(field, value)| match field {
+            Field::VatId => vec![(Reason::VatId, plan::letters(value))],
             // The same account can have a BIC on only one side, and a BIC alone is no account.
-            Field::Bank => (Reason::Iban, plan::split(value).0.to_owned()),
-            _ => return None,
-        };
-        (!key.is_empty()).then_some((reason, key))
-    })
+            field if field.is_bank() => plan::split_all(value)
+                .map(|(iban, _)| (Reason::Iban, iban.to_owned()))
+                .collect(),
+            _ => vec![],
+        });
+    all.filter(|(_, key)| !key.is_empty())
 }
 
 /// Adds the suggestions to both lists.
@@ -730,7 +755,7 @@ async fn create_from(
         ..Default::default()
     };
     for (field, value) in &remote.values {
-        if *field == Field::Bank && !bank {
+        if field.is_bank() && !bank {
             continue;
         }
         // An IBAN that is not valid stays in the ERP, and then waits for a decision.

@@ -622,7 +622,7 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
         }
     }
     if doc["other_iban"] == true {
-        text += "\nWarning: it shows another IBAN than the one saved for the vendor. Only a person can accept it";
+        text += "\nWarning: it shows another IBAN than those saved for the vendor. Only a person can accept it";
     }
     if doc["not_invoice"] == true {
         text += "\nWarning: it is probably not an invoice";

@@ -29,6 +29,7 @@ mod devices;
 mod financial;
 #[cfg(test)]
 mod mcp_tests;
+mod missing_totals;
 mod notifications;
 mod payment;
 #[cfg(test)]
@@ -331,6 +332,10 @@ fn router_with_rescue(
             get(same_invoice::compare).post(same_invoice::answer),
         )
         .route("/api/documents/check-types", post(docs_check_types))
+        .route(
+            "/api/documents/missing-totals",
+            get(missing_totals::list).post(missing_totals::save),
+        )
         .route("/api/documents/{id}/is-invoice", post(doc_is_invoice))
         .route("/api/documents/tags", post(docs_tags_bulk))
         .route("/api/documents/{id}/tags", post(doc_tag_add))
@@ -1712,18 +1717,18 @@ fn safe_document(doc: &Document) -> Value {
         "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
 }
 
-/// Whether a document shows another IBAN than the one saved for its vendor.
+/// Whether a document shows another IBAN than those saved for its vendor.
 fn compare_iban(web: &Web, doc: &Document) -> crate::iban_check::Comparison {
-    let saved = web.app.store.read(|s| {
+    let profile = web.app.store.read(|s| {
         let mut vendors = s.vendors.iter();
         let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
-        vendor.map_or_else(String::new, |vendor| vendor.profile.iban.clone())
+        vendor.map(|vendor| vendor.profile.clone())
     });
-    if saved.is_empty() {
+    let Some(profile) = profile.filter(|profile| profile.ibans().next().is_some()) else {
         return crate::iban_check::Comparison::Fine;
-    }
+    };
     let found = crate::iban_check::of_document(&web.app.store, doc);
-    crate::iban_check::compare(&saved, found.as_deref())
+    crate::iban_check::compare(&profile, found.as_deref())
 }
 
 /// One document as automation sees it, with its questions. Whoever may accept it also gets the
@@ -1759,7 +1764,7 @@ fn check_automatic_accept(web: &Web, docs: &[Document]) -> Result<(), (StatusCod
             Comparison::Differs => {
                 return Err(err(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("{} shows another IBAN than the one saved for its vendor. Only a person can do this, in the web interface", doc.id),
+                    format!("{} shows another IBAN than those saved for its vendor. Only a person can do this, in the web interface", doc.id),
                 ))
             }
             Comparison::Unknown => {
@@ -5710,6 +5715,27 @@ mod tag_tests {
         .await;
         assert_eq!(status, StatusCode::OK, "{vendor}");
         assert_eq!(vendor["iban"], "AT611904300234573201");
+        let path = format!("/api/vendors/{}", vendor["id"].as_str().unwrap());
+        let accounts = |ibans: &[&str]| {
+            let accounts = ibans.iter().map(|iban| json!({"iban": iban, "bic": ""}));
+            json!({"other_accounts": accounts.collect::<Vec<_>>()})
+        };
+        let (status, wrong) = call(&router, "PATCH", &path, &org, accounts(&["AT00"])).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+        let more = [
+            "DE89 3704 0044 0532 0130 00",
+            "de89370400440532013000",
+            "AT611904300234573201",
+        ];
+        let (status, _) = call(&router, "PATCH", &path, &org, accounts(&more)).await;
+        assert_eq!(status, StatusCode::OK);
+        let saved = store.read(|state| state.vendors[0].profile.other_accounts.clone());
+        assert_eq!(
+            saved.len(),
+            1,
+            "each account once, and the main one not again"
+        );
+        assert_eq!(saved[0].iban, "DE89370400440532013000");
         assert_eq!(vendor["sender_addresses"], json!(["bills@example.com"]));
         assert_eq!(vendor["acceptance"], "manual_review");
         let (status, _) = call(
