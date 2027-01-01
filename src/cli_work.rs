@@ -206,9 +206,9 @@ pub enum Answer {
 pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Work>> {
     let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
     for id in words.iter().skip(2) {
-        // Names of vendors are never part of an address.
+        // Names of vendors, tags and rules are never part of an address.
         ensure!(
-            matches!(words[0], "vendors" | "questions") || id.bytes().all(plain),
+            matches!(words[0], "vendors" | "questions" | "tags" | "rules") || id.bytes().all(plain),
             "Invalid ID"
         );
     }

@@ -160,15 +160,17 @@ async fn profile_override_reaches_the_selected_server_and_organization() {
 fn malformed_automation_flags_never_fall_through_to_local_startup() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("profiles.json");
-    for args in [
-        vec!["--profile=one", "status"],
-        vec!["--token", "sentinel-secret", "status"],
+    for (args, reason) in [
+        (vec!["--profile=one", "status"], "Unknown profile"),
+        (vec!["--profil=one", "--profile", "one"], "Unknown option"),
+        (vec!["--token", "sentinel-secret"], "Unknown option"),
+        (vec!["--token=sentinel-secret", "status"], "Unknown option"),
     ] {
         let output = command(&config).args(args).output().unwrap();
         assert!(!output.status.success());
         let text = String::from_utf8_lossy(&output.stderr);
         assert!(
-            text.contains("Unknown option"),
+            text.contains(reason),
             "Unexpected local startup or error: {text}"
         );
         assert!(!text.contains("sentinel-secret"));

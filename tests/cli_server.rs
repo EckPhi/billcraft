@@ -426,7 +426,7 @@ async fn tags_and_rules_are_managed_without_the_web_page() {
     let add = ["rules", "add", "Acme", "--vendor", "acme", "--tag"];
     let rule = cli.json(&[&add[..], &["House,Checked"]].concat(), 0);
     assert_eq!(rule["rule"]["enabled"], true);
-    let texts = ["--pdf-text", "- a, b", "--pdf-text", "c", "--subject", "d"];
+    let texts = ["--pdf-text=- a, b", "--pdf-text", "c", "--subject", "d"];
     let other = ["rules", "add", "Other", "--tag", "House", "--disabled"];
     cli.json(&[&other[..], &texts].concat(), 0);
     cli.json(&["rules", "move", "other", "--to", "1"], 0);
@@ -456,6 +456,7 @@ async fn tags_and_rules_are_managed_without_the_web_page() {
     cli.json(&["rules", "set", "Acme", "--tag", "House"], 0);
     cli.fails(&["rules", "apply", old], 6, "conflict");
     cli.fails(&["rules", "apply", "x"], 2, "usage");
+    cli.fails(&["rules", "set", "Acme", "--tag", ","], 2, "usage");
     let preview = cli.json(&["rules", "preview"], 0);
     let code = preview["code"].as_str().unwrap();
     let applied = cli.json(&["rules", "apply", code], 0);

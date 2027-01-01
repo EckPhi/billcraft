@@ -111,7 +111,11 @@ billcraft rules apply CODE
 - An invoice has to meet all conditions of a rule. `--subject` and `--pdf-text` can be given several times.
 - `rules set` with a condition replaces all conditions of the rule, and `--tag` replaces all of its tags.
 - A changed rule only affects new invoices. `rules preview` and `rules apply` run the rules again on existing ones. Tags
-  that somebody chose stay. The code stops working if invoices, tags or rules change in the meantime.
+  that somebody chose stay. The code stops working if the result would be another one by then. With `--since`, invoices without a date are
+  included, unless you add `--without-undated`.
+- Removing a tag also takes it off rules and off invoices in the trash, which the question does not count.
+- Write a value that starts with a dash as `--name=-VALUE`, and a name after `--`: `billcraft tags add -- -NAME`. If names
+  of tags contain a comma, use the IDs of `tags list`.
 
 ### States in the ERP
 
@@ -127,7 +131,7 @@ the ERP again; `checked_at` is the time of the last look.
   account connected to the main ERP. Otherwise `bank` is `null`, and `bank_data` says why:
   `not_permitted` or `not_connected`. It is also `null` for an invoice without a record in the main ERP.
 
-These commands cannot change settings, mappings, tags and rules, bank details of vendors, or how a
+These commands cannot change settings, mappings, bank details of vendors, or how a
 vendor's invoices are accepted. They cannot delete anything for good. Answers that say a person checked
 the ERP stay in the web interface as well.
 
@@ -181,7 +185,7 @@ organization, or in all that you see, including new ones. You can change its per
 | Payment data | `finance` | The [read API for invoices and payments](#read-api-for-invoices-and-payments): amounts, tags, service periods and payment status, without files or bank details |
 | Notices from the ERP | `notify` | Tell BillCraft that something changed in the ERP (`POST /api/erp-changes`). It returns no data. See [Notifications from the ERP](financial-integrations.md#notifications-from-the-erp) |
 | Tags: Change | `tags:change` | Create, rename and delete tags and their groups |
-| Tagging rules: Read | `rules:read` | Read the tagging rules, and the tags that they name |
+| Tagging rules: Read | `rules:read` | Read the tagging rules, and all tags and groups, with how many invoices have them |
 | Tagging rules: Change | `rules:change` | Create, change, order and delete tagging rules, and apply them to existing invoices |
 
 - **Never more than its owner.** Every request checks the role, the rights and the organizations of the person again.

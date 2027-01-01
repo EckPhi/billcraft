@@ -4,7 +4,7 @@ use crate::{
     api_client::ApiClient,
     cli_commands::{str_of, Args, Output},
     cli_error::{fail, kind_of, ErrorKind::*},
-    cli_work::{find, get, list, names, plain, post, tag_names, tags},
+    cli_work::{find, get, list, names, post, tag_names, tags},
 };
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::Method;
@@ -20,7 +20,7 @@ pub const HELP: &str = "Settings (the credential needs scopes such as tags:chang
 Settings, Server, Programs may read and change settings; add --json for programs):
   billcraft tags add NAME [--group GROUP]
   billcraft tags rename TAG --name NAME
-  billcraft tags remove TAG [--yes]       --yes also takes it off invoices
+  billcraft tags remove TAG [--yes]       --yes takes it off invoices that have it
   billcraft tags group add NAME [--requirement optional|warning|error]
                             error holds exports until an invoice has a tag of the group
   billcraft tags group set GROUP [--name NAME] [--requirement optional|warning|error]
@@ -34,7 +34,10 @@ Settings, Server, Programs may read and change settings; add --json for programs
   billcraft rules move RULE --to POSITION
   billcraft rules preview [--since DATE] [--without-undated]
                             what the rules would change on existing invoices, and a code
-  billcraft rules apply CODE";
+                            includes invoices without a date, unless you add --without-undated
+  billcraft rules apply CODE
+
+A value that starts with a dash is written as --option=-VALUE, and a name after --: billcraft tags add -- -NAME";
 
 #[derive(Debug)]
 pub enum Settings {
@@ -60,7 +63,8 @@ pub struct Rule {
     vendor: Option<String>,
     /// Conditions on texts, as the server reads them.
     texts: Vec<Value>,
-    tags: Vec<String>,
+    /// Names, separated by commas, or one name that contains a comma.
+    tags: Option<String>,
 }
 
 /// The invoices that `rules preview` looked at. It is part of the code, so `apply` takes the same.
@@ -107,7 +111,7 @@ fn group(args: &mut Args, name: Option<String>) -> Result<Value> {
     Ok(change.into())
 }
 
-fn rule(args: &mut Args, name: Option<String>) -> Rule {
+fn rule(args: &mut Args, name: Option<String>) -> Result<Rule> {
     let mut texts = Vec::new();
     for (option, field) in [
         ("--subject", "subject_contains"),
@@ -117,13 +121,18 @@ fn rule(args: &mut Args, name: Option<String>) -> Rule {
         let given = given.lines().filter(|text| !text.trim().is_empty());
         texts.extend(given.map(|text| json!({"field": field, "text": text})));
     }
-    Rule {
+    let tags = args.take("--tag");
+    ensure!(
+        tags.is_none() || !names(tags.clone()).is_empty(),
+        "Name at least one tag with --tag"
+    );
+    Ok(Rule {
         name,
         enabled: None,
         vendor: args.take("--vendor"),
         texts,
-        tags: names(args.take("--tag")),
-    }
+        tags,
+    })
 }
 
 /// The command, or `None` if these words are none about settings.
@@ -153,23 +162,23 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Settings>> {
         ["tags", "group", "remove", group] => Settings::RemoveGroup(owned(group)),
         ["rules", "list"] => Settings::Rules,
         ["rules", "add", name] => {
-            let mut rule = rule(args, Some(owned(name)));
+            let mut rule = rule(args, Some(owned(name)))?;
             rule.enabled = Some(!args.flag("--disabled"));
             ensure!(
                 rule.vendor.is_some() || !rule.texts.is_empty(),
                 "Add a condition: --vendor, --subject or --pdf-text"
             );
-            ensure!(!rule.tags.is_empty(), "Choose the tags with --tag");
+            ensure!(rule.tags.is_some(), "Choose the tags with --tag");
             Settings::AddRule(rule)
         }
         ["rules", "set", name] => {
             let new_name = args.take("--name");
-            let change = rule(args, new_name);
+            let change = rule(args, new_name)?;
             ensure!(
                 change.name.is_some()
                     || change.vendor.is_some()
                     || !change.texts.is_empty()
-                    || !change.tags.is_empty(),
+                    || change.tags.is_some(),
                 "Say what to change; use --help"
             );
             Settings::SetRule {
@@ -370,7 +379,9 @@ async fn rule_body(client: &ApiClient, rule: Rule) -> Result<Value> {
         let id = match vendors(client).await? {
             Some(vendors) => find(&vendors, &vendor, "vendor", by_name)?,
             // The server checks it.
-            None if vendor.len() == 16 && vendor.bytes().all(plain) => vendor,
+            None if vendor.len() == 16 && vendor.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                vendor
+            }
             None => {
                 let message = "The credential may not read vendors. Use the ID of the vendor, or add the scope edit";
                 return fail(Auth, message);
@@ -381,13 +392,32 @@ async fn rule_body(client: &ApiClient, rule: Rule) -> Result<Value> {
     if !conditions.is_empty() {
         body.insert("conditions".into(), conditions.into());
     }
-    if !rule.tags.is_empty() {
+    if let Some(given) = rule.tags {
         let (known, _) = tags(client).await?;
-        let ids = rule.tags.iter();
-        let ids = ids.map(|tag| find(&known, tag, "tag", tag_names));
-        body.insert("tags".into(), ids.collect::<Result<Vec<_>>>()?.into());
+        body.insert("tags".into(), chosen_tags(&known, given)?.into());
     }
     Ok(body.into())
+}
+
+/// The IDs of the tags. A comma separates names, but can also be part of one.
+fn chosen_tags(known: &[Value], given: String) -> Result<Vec<String>> {
+    let parts = names(Some(given.clone()));
+    let several = parts.iter().map(|tag| find(known, tag, "tag", tag_names));
+    let several: Result<Vec<String>> = several.collect();
+    let parts: Vec<String> = parts.iter().map(|part| part.to_lowercase()).collect();
+    let with_comma = known.iter().flat_map(tag_names).any(|name| {
+        let name = names(Some(name.to_lowercase()));
+        name.len() > 1 && parts.windows(name.len()).any(|run| run == name)
+    });
+    match (find(known, &given, "tag", tag_names), several) {
+        (Ok(one), Err(_)) => Ok(vec![one]),
+        (_, Ok(_)) if with_comma => {
+            let message =
+                "--tag can mean a tag with a comma in its name or several tags. Use their IDs";
+            fail(Usage, message)
+        }
+        (_, several) => several,
+    }
 }
 
 /// The name for an ID, or the ID itself if it is not known.
@@ -492,7 +522,7 @@ async fn reevaluation(
         text += &format!("\n{undecided} invoices have no readable PDF text for a rule");
     }
     if let Some(code) = &code {
-        text += &format!("\nApply it: billcraft rules apply {code}");
+        text += &format!("\nApply it with the same profile: rules apply {code}");
     }
     if let Some(report) = report.as_object_mut() {
         report.remove("token");
@@ -506,6 +536,20 @@ async fn reevaluation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comma_separates_tags_or_belongs_to_one() {
+        let tag = |id: &str, name: &str| json!({"id": id, "name": name, "label": name});
+        let mut known = vec![tag("1", "Rent, House"), tag("2", "Rent")];
+        let chosen = |known: &[Value], given: &str| chosen_tags(known, given.into());
+        assert_eq!(chosen(&known, "rent, house").unwrap(), ["1"]);
+        assert_eq!(chosen(&known, "1,Rent").unwrap(), ["1", "2"]);
+        assert!(chosen(&known, "Rent,Hose").is_err());
+        known.push(tag("3", "House"));
+        assert!(chosen(&known, "Rent, House").is_err());
+        assert!(chosen(&known, "House,Rent,House").is_err());
+        assert_eq!(chosen(&known, "House,Rent").unwrap(), ["3", "2"]);
+    }
 
     #[test]
     fn a_code_names_the_invoices_of_its_preview() {

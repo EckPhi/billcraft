@@ -35,9 +35,20 @@ const VALUES: &[&str] = &[
     "--theme",
 ];
 
-fn takes_value(option: &str) -> bool {
-    let lists = [VALUES, cli_work::VALUES, cli_settings::VALUES];
-    lists.iter().any(|list| list.contains(&option))
+/// An option that takes a value, and the value if it is given as `--option=VALUE`.
+fn value_option(arg: &str) -> Option<(&str, Option<&str>)> {
+    let (name, value) = match arg.split_once('=') {
+        Some((name, value)) => (name, Some(value)),
+        None => (arg, None),
+    };
+    let lists = [
+        VALUES,
+        cli_work::VALUES,
+        cli_settings::VALUES,
+        cli_settings::REPEATED,
+    ];
+    let known = lists.iter().any(|list| list.contains(&name));
+    known.then_some((name, value))
 }
 
 pub(crate) struct Args {
@@ -59,20 +70,28 @@ impl Args {
                 name if cli_settings::FLAGS.contains(&name) => {
                     ensure!(result.flags.insert(arg.clone()), "Duplicate option");
                 }
-                name if cli_settings::REPEATED.contains(&name) => {
-                    let value = args.next().filter(|v| !v.starts_with("--") && !v.trim().is_empty()).context("Missing option value")?;
-                    let value = value.replace(['\r', '\n'], " ");
-                    let values = result.values.entry(arg.clone()).or_default();
-                    if !values.is_empty() {
-                        values.push('\n');
-                    }
-                    *values += &value;
-                }
-                name if takes_value(name) => {
+                "--" => result.words.extend(args.by_ref().cloned()),
+                _ if value_option(arg).is_some() => {
+                    let (name, value) = value_option(arg).unwrap_or_default();
                     // A credit note has a negative amount.
                     let number = |v: &str| v.strip_prefix('-').is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
-                    let value = args.next().filter(|v| (!v.starts_with('-') || number(v)) && !v.is_empty()).context("Missing option value")?;
-                    ensure!(result.values.insert(arg.clone(), value.clone()).is_none(), "Duplicate option");
+                    let value = match value {
+                        Some(value) => Some(value),
+                        None => args.next().map(String::as_str).filter(|v| !v.starts_with('-') || number(v)),
+                    };
+                    let repeated = cli_settings::REPEATED.contains(&name);
+                    // A space empties a field of an invoice or a vendor.
+                    let value = value.filter(|v| !v.is_empty() && !(repeated && v.trim().is_empty()));
+                    let value = value.context("Missing option value. Write one that starts with a dash as --option=VALUE")?;
+                    if repeated {
+                        let values = result.values.entry(name.into()).or_default();
+                        if !values.is_empty() {
+                            values.push('\n');
+                        }
+                        *values += &value.replace(['\r', '\n'], " ");
+                    } else {
+                        ensure!(result.values.insert(name.into(), value.into()).is_none(), "Duplicate option");
+                    }
                 }
                 _ if arg.starts_with('-') => bail!("Unknown option; use --help (credential values must never be passed as arguments)"),
                 _ => result.words.push(arg.clone()),
@@ -122,7 +141,7 @@ pub fn run_cli() -> Result<bool> {
             "--data" | "--data-dir" | "--host" | "--port" | "--instance" => {
                 words.next();
             }
-            _ if takes_value(arg) || cli_settings::REPEATED.contains(&arg) => {
+            _ if value_option(arg).is_some_and(|(_, value)| value.is_none()) => {
                 words.next();
             }
             _ if arg.starts_with('-') => {}
@@ -157,8 +176,10 @@ pub fn run_cli() -> Result<bool> {
     if !remote {
         return Ok(false);
     }
-    let json = args.iter().any(|a| a == "--json");
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    // What follows "--" is never an option.
+    let options = || args.iter().take_while(|a| *a != "--");
+    let json = options().any(|a| a == "--json");
+    if options().any(|a| a == "--help" || a == "-h") {
         let help = help();
         // Keep the --json contract: stdout is always exactly one JSON document.
         if json {
@@ -699,6 +720,25 @@ mod tests {
                 .expect("must reject invalid arguments");
             assert!(!error.to_string().contains("sentinel-secret"));
         }
+    }
+
+    #[test]
+    fn values_and_names_can_start_with_a_dash() {
+        let parse = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(|arg| arg.to_string()).collect();
+            Args::parse(&args)
+        };
+        let mut args = parse(&["tags", "add", "--group=-a=b", "--", "-x", "--yes"]).unwrap();
+        assert_eq!(args.take("--group").as_deref(), Some("-a=b"));
+        assert_eq!(args.words, ["tags", "add", "-x", "--yes"]);
+        let mut args = parse(&["--subject=--- a", "--subject", "b"]).unwrap();
+        assert_eq!(args.take("--subject").as_deref(), Some("--- a\nb"));
+        assert!(parse(&["--group", "-a"]).is_err());
+        assert!(parse(&["--group="]).is_err());
+        assert!(parse(&["--subject", " "]).is_err());
+        let mut args = parse(&["--note", " "]).unwrap();
+        assert_eq!(args.take("--note").as_deref(), Some(" "));
+        assert!(parse(&["--group", "a", "--group=b"]).is_err());
     }
 
     #[test]
