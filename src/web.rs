@@ -1752,19 +1752,15 @@ async fn doc_get(
 }
 
 /// A changed IBAN is a common fraud, so a program cannot accept such an invoice.
-fn check_automatic_accept(web: &Web, ids: &[String]) -> Result<(), (StatusCode, Json<Value>)> {
+fn check_automatic_accept(web: &Web, docs: &[Document]) -> Result<(), (StatusCode, Json<Value>)> {
     use crate::iban_check::Comparison;
-    let docs: Vec<Document> = web.app.store.read(|s| {
-        let docs = s.documents.iter().filter(|doc| ids.contains(&doc.id));
-        docs.cloned().collect()
-    });
-    for doc in &docs {
+    for doc in docs {
         match compare_iban(web, doc) {
             Comparison::Fine => {}
             Comparison::Differs => {
                 return Err(err(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("{} shows another IBAN than the one saved for its vendor. Only a person can accept it, in the web interface", doc.id),
+                    format!("{} shows another IBAN than the one saved for its vendor. Only a person can do this, in the web interface", doc.id),
                 ))
             }
             Comparison::Unknown => {
@@ -1849,7 +1845,11 @@ async fn docs_status(
 ) -> ApiResult {
     org_of_documents(&web, &headers, &b.ids)?;
     if credential.is_some() && b.status == DocStatus::Accepted {
-        check_automatic_accept(&web, &b.ids)?;
+        let docs: Vec<Document> = web.app.store.read(|s| {
+            let docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
+            docs.cloned().collect()
+        });
+        check_automatic_accept(&web, &docs)?;
     }
     web.app
         .store
@@ -1859,8 +1859,10 @@ async fn docs_status(
                 if b.status == DocStatus::Accepted && crate::same_invoice::open(d) {
                     continue;
                 }
+                let by_person = credential.is_none()
+                    || (d.status == DocStatus::Accepted && d.accepted_by_person);
                 d.status = b.status.clone();
-                d.accepted_by_person = credential.is_none() && b.status == DocStatus::Accepted;
+                d.accepted_by_person = by_person && b.status == DocStatus::Accepted;
                 crate::mail_check::stop_auto_accept(d);
                 crate::same_invoice::stop_accept(d);
             }
@@ -2448,6 +2450,17 @@ async fn doc_patch(
         ),
         None => vendor,
     };
+    // Otherwise a program could accept the invoice first and name the vendor later.
+    if let Some(vendor) = &vendor {
+        if credential.is_some()
+            && current.status == DocStatus::Accepted
+            && current.vendor_id.as_ref() != Some(&vendor.id)
+        {
+            let mut changed = current.clone();
+            changed.vendor_id = Some(vendor.id.clone());
+            check_automatic_accept(&web, &[changed])?;
+        }
+    }
     let mut answered = None;
     web
         .app

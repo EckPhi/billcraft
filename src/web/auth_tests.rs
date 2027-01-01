@@ -1029,7 +1029,21 @@ async fn a_program_cannot_accept_an_invoice_with_another_iban() -> anyhow::Resul
     assert_eq!(accept("other", token).await, StatusCode::OK);
     let by_person = |index: usize| store.read(|state| state.documents[index].accepted_by_person);
     assert!(!by_person(1));
+    // Naming the vendor later does not get around it.
+    let text_of_other = store.read(|state| state.documents[1].pdf_sha256.clone());
+    store.save_text(&org, &text_of_other, &text)?;
+    let request = Request::patch("/api/documents/other")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+        .body(Body::from(json!({"vendor_id": vendor}).to_string()))?;
+    let status = router.clone().oneshot(request).await?.status();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(store.read(|state| state.documents[1].vendor_id.is_none()));
     assert_eq!(accept("known", None).await, StatusCode::OK);
+    assert!(by_person(0));
+    // A program that accepts it again does not hide that a person did.
+    store.update(|state| state.vendors[0].profile.iban.clear());
+    assert_eq!(accept("known", token).await, StatusCode::OK);
     assert!(by_person(0));
     Ok(())
 }
