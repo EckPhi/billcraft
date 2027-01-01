@@ -55,6 +55,8 @@ impl Options {
 
 /// The time between two frames of an animation.
 const FRAME: Duration = Duration::from_millis(80);
+/// The error (EIO) of a terminal that was closed.
+const NO_TERMINAL: i32 = 5;
 /// How long quitting waits for a change that is on its way.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -97,7 +99,11 @@ pub async fn run(
     // This also puts the terminal back in order if BillCraft stops with an error.
     let mut terminal = ratatui::try_init().context("Could not open the terminal")?;
     let result = drive(&mut terminal, client, name, credential, &options, &look).await;
-    ratatui::restore();
+    // The window can be closed by now. `restore` and dropping the terminal would print that, which
+    // panics without a terminal.
+    if terminal.show_cursor().is_err() | ratatui::try_restore().is_err() {
+        std::mem::forget(terminal);
+    }
     result
 }
 
@@ -136,6 +142,7 @@ async fn drive(
     frames.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut changed = true;
     let mut leaving = None;
+    let mut gone = false;
     loop {
         if app.quit {
             // A change that is on its way is finished first, but not for ever.
@@ -145,10 +152,17 @@ async fn drive(
             }
         }
         worker.start(app.tick(Instant::now()));
-        if changed {
+        if changed && !gone {
             let mut room = None;
-            terminal.draw(|frame| room = view::draw(frame, &app, look))?;
-            app.room = room;
+            match terminal.draw(|frame| room = view::draw(frame, &app, look)) {
+                Ok(_) => app.room = room,
+                // The window was closed. A change that is on its way still gets its time.
+                Err(error) if error.raw_os_error() == Some(NO_TERMINAL) => {
+                    gone = true;
+                    app.quit = true;
+                }
+                Err(error) => return Err(error).context("Could not draw in the terminal"),
+            }
         }
         changed = tokio::select! {
             Some(message) = messages.recv() => {
@@ -160,6 +174,7 @@ async fn drive(
                 true
             }
             _ = closed.recv() => {
+                gone = true;
                 app.quit = true;
                 false
             }

@@ -229,7 +229,7 @@ impl Painter<'_, '_> {
         let used: usize = line.iter().map(Span::width).sum();
         self.write(area.x, area.y, area.width, line);
 
-        let (text, color) = if app.loading || app.busy > 0 {
+        let (text, color) = if app.loading || app.busy + app.opening > 0 {
             (format!(" {} loading ", self.spinner()), t.amber)
         } else if app.offline.is_some() {
             (" ○ offline ".to_owned(), t.red)

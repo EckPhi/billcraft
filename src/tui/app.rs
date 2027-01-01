@@ -179,6 +179,8 @@ pub struct App {
     ignored: Option<String>,
     /// Changes that are on their way.
     pub busy: usize,
+    /// Files that are on their way to another program. Quitting does not wait for them.
+    pub opening: usize,
     pub loading: bool,
     pub frame: usize,
     pub quit: bool,
@@ -188,6 +190,8 @@ pub struct App {
     page_of: Option<String>,
     /// Documents whose text BillCraft did not read yet.
     unread: HashSet<String>,
+    /// Documents whose failures were tried again since the last load.
+    tried: HashSet<String>,
     due: Option<Instant>,
     refreshed: Instant,
 }
@@ -223,12 +227,14 @@ impl App {
             notice: None,
             ignored: None,
             busy: 0,
+            opening: 0,
             loading: true,
             frame: 0,
             quit: false,
             again: false,
             page_of: None,
             unread: HashSet::new(),
+            tried: HashSet::new(),
             due: None,
             refreshed: Instant::now(),
         }
@@ -364,6 +370,7 @@ impl App {
         let compares = matches!(self.dialog, Some(Dialog::Same { found: None, .. }));
         self.loading
             || self.busy > 0
+            || self.opening > 0
             || waits
             || compares
             || self.transfers.iter().any(|transfer| !transfer.done)
@@ -437,17 +444,25 @@ impl App {
     }
 
     /// What is missing of the selected document.
-    fn details(&self) -> Vec<Job> {
+    fn details(&mut self) -> Vec<Job> {
         let Some(id) = self.document() else {
             return Vec::new();
         };
+        let again = self.tried.insert(id.clone());
         let mut jobs = Vec::new();
-        if !self.shown.contains_key(&id) {
+        let shown = self.shown.get(&id);
+        if shown.is_none_or(|shown| again && !shown["error"].is_null()) {
             jobs.push(Job::Show(id.clone()));
         }
         if self.text_view() {
-            if !self.texts.contains_key(&id) {
-                jobs.push(Job::Text(id));
+            let text = self.texts.get(&id);
+            if text.is_none_or(|text| again && !is_read(text)) {
+                jobs.push(Job::Text(id.clone()));
+            }
+            // Some files have no pages at all, but everything else can pass.
+            let error = self.no_page.get(&id);
+            if again && error.is_some_and(|error| !error.contains("Unknown source page")) {
+                jobs.push(Job::Page(id, 1));
             }
         } else if self.current_page().is_none() {
             jobs.push(Job::Page(id, self.page));
@@ -545,15 +560,9 @@ impl App {
                 let at = self.position();
                 self.loading = false;
                 self.loaded = true;
-                if self.offline.take().is_some() {
-                    self.no_page.clear();
-                }
-                // What failed gets another try.
-                self.shown.retain(|_, shown| shown["error"].is_null());
-                let read = |text: &Answered<Value>| {
-                    text.as_ref().is_ok_and(|value| value["text"].is_string())
-                };
-                self.texts.retain(|_, text| read(text));
+                self.offline = None;
+                // What failed gets another try, and stays on the screen until then.
+                self.tried.clear();
                 // A document that changed elsewhere is loaded again.
                 for doc in &docs {
                     let id = text_of(&doc["id"]);
@@ -586,7 +595,7 @@ impl App {
                 self.shown.insert(id, shown);
             }
             Message::Text(id, text) => {
-                let read = text.as_ref().is_ok_and(|value| value["text"].is_string());
+                let read = is_read(&text);
                 if !read {
                     self.unread.insert(id.clone());
                 } else if self.unread.remove(&id) {
@@ -598,6 +607,7 @@ impl App {
             }
             Message::Page(id, number, Ok((image, of))) => {
                 let marks = Job::Marks(id.clone(), number);
+                self.no_page.remove(&id);
                 self.pages
                     .retain(|page| page.id != id || page.number != number);
                 self.pages.push_back(Page {
@@ -614,6 +624,7 @@ impl App {
             }
             Message::Page(id, number, Err(error)) => {
                 if number == 1 {
+                    self.tried.insert(id.clone());
                     self.no_page.insert(id, error);
                     self.due = Some(Instant::now());
                 } else if self.document() == Some(id) && self.page == number {
@@ -720,7 +731,7 @@ impl App {
             }
             Message::Transfer(id, state) => return self.moved(&id, state),
             Message::Opened(Ok(())) => {
-                self.busy = self.busy.saturating_sub(1);
+                self.opening = self.opening.saturating_sub(1);
             }
             Message::Opened(Err(error)) => {
                 self.busy = self.busy.saturating_sub(1);
@@ -876,7 +887,12 @@ impl App {
             return Vec::new();
         }
         match key.code {
-            KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('q') => {
+                self.quit = true;
+                if self.busy > 0 {
+                    self.say("Finishing the last change. Ctrl+C quits now", Tone::Plain);
+                }
+            }
             KeyCode::Down | KeyCode::Char('j') => self.step(1),
             KeyCode::Up | KeyCode::Char('k') => self.step(-1),
             KeyCode::Home | KeyCode::Char('g') => self.select(0),
@@ -918,7 +934,7 @@ impl App {
             }
             KeyCode::Char('o') => {
                 if let Some(id) = self.document() {
-                    self.busy += 1;
+                    self.opening += 1;
                     return vec![Job::Open(id)];
                 }
             }
@@ -1238,6 +1254,11 @@ fn step(erp: &Value, patient: bool) -> Step {
             })
         }
     }
+}
+
+/// Whether BillCraft has read the text of a document.
+fn is_read(text: &Answered<Value>) -> bool {
+    text.as_ref().is_ok_and(|value| value["text"].is_string())
 }
 
 #[cfg(test)]
@@ -1589,13 +1610,44 @@ pub mod tests {
     fn a_text_that_is_read_later_brings_the_picture_back() {
         let mut app = app();
         let unread = json!({"status": "pending", "text": null});
-        app.message(Message::Page("one".into(), 1, Err("Unknown".into())));
+        app.message(Message::Page(
+            "one".into(),
+            1,
+            Err("Unknown source page".into()),
+        ));
         app.message(Message::Text("one".into(), Ok(unread)));
         app.message(Message::Loaded(Ok((app.docs.clone(), Vec::new()))));
         let jobs = app.tick(Instant::now() + REST);
         assert!(matches!(&jobs[..], [Job::Text(id)] if id == "one"));
         app.message(Message::Text("one".into(), Ok(json!({"text": "Invoice"}))));
         assert!(!app.text_view());
+    }
+
+    #[test]
+    fn a_short_failure_of_the_first_page_is_tried_once_per_load() {
+        let mut app = app();
+        app.message(Message::Page("one".into(), 1, Err("HTTP 500".into())));
+        app.message(Message::Text("one".into(), Ok(json!({"text": "Invoice"}))));
+        app.tick(Instant::now() + REST);
+        app.message(Message::Loaded(Ok((app.docs.clone(), Vec::new()))));
+        let jobs = app.tick(Instant::now() + REST);
+        assert!(matches!(&jobs[..], [Job::Page(id, 1)] if id == "one"));
+        // The text stays until the page is there, and another failure waits for the next load.
+        assert!(app.text_view());
+        app.message(Message::Page("one".into(), 1, Err("HTTP 500".into())));
+        assert!(app.tick(Instant::now() + REST).is_empty());
+    }
+
+    #[test]
+    fn quitting_waits_for_changes_but_not_for_opened_files() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!((app.busy, app.opening), (0, 1));
+        app.message(Message::Opened(Ok(())));
+        assert_eq!(app.opening, 0);
+        press(&mut app, KeyCode::Char('i'));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.quit && app.busy == 1 && app.notice.is_some());
     }
 
     #[test]
