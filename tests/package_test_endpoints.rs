@@ -1,7 +1,7 @@
 //! Drive a real server that has `BILLCRAFT_TEST_ENDPOINTS` set. Only builds with the
 //! `package-test` feature may follow it.
 mod common;
-use common::{command, Server, PASSWORD};
+use common::{command, Server};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -64,14 +64,7 @@ impl Session {
         cmd.env(VARIABLE, endpoints.to_string());
         let server = Server::start_with_command("serve", "127.0.0.1", 0, cmd);
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let login = http
-            .post(format!("{}/api/login", server.url))
-            .json(&json!({"password": PASSWORD}))
-            .send()
-            .await
-            .unwrap();
-        let cookie = login.headers()["set-cookie"].to_str().unwrap();
-        let cookie = cookie.split(';').next().unwrap().to_owned();
+        let cookie = server.sign_in(&http).await;
         Self {
             server,
             http,

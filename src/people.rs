@@ -264,6 +264,25 @@ impl Store {
         input: &Input,
         server_password: bool,
     ) -> Result<Person> {
+        self.save_person_if(id, input, server_password, |_| Ok(()))
+    }
+
+    /// Adds an administrator for someone who only entered the server password. Without `rescue`,
+    /// not if another one already has a second step.
+    pub fn create_administrator(&self, input: &Input, rescue: bool) -> Result<Person> {
+        self.save_person_if(None, input, true, |db| match rescue {
+            true => Ok(()),
+            false => devices::nobody_secured(db),
+        })
+    }
+
+    fn save_person_if(
+        &self,
+        id: Option<&str>,
+        input: &Input,
+        server_password: bool,
+        allowed: impl Fn(&Connection) -> Result<()>,
+    ) -> Result<Person> {
         let name = input.name.trim();
         ensure!(
             !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control),
@@ -280,6 +299,7 @@ impl Store {
             );
             let mut db = self.db.lock().unwrap_or_else(|p| p.into_inner());
             let tx = db.transaction()?;
+            allowed(&tx)?;
             let taken: Option<String> = tx
                 .query_row(
                     "SELECT id FROM people WHERE sign_in_name = ?1",

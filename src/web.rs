@@ -78,6 +78,8 @@ pub struct Web {
     sign_in_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
     add_ceremonies: Mutex<HashMap<String, devices::Ceremony>>,
     password: Option<String>,
+    /// The server password creates another administrator although an administrator has a second step.
+    password_rescue: bool,
     upload_token: Option<String>,
     /// When each credential sent its notifications of the last minute.
     notified: Mutex<HashMap<String, VecDeque<Instant>>>,
@@ -236,18 +238,30 @@ pub fn password_from_env() -> Option<String> {
 }
 
 pub fn router(app: Arc<App>) -> Router {
-    router_with_credentials(
+    router_with_rescue(
         app,
         password_from_env(),
+        std::env::var("BC_PASSWORD_RESCUE")
+            .is_ok_and(|value| ["1", "true"].contains(&value.trim())),
         std::env::var("BC_UPLOAD_TOKEN")
             .ok()
             .filter(|token| !token.trim().is_empty()),
     )
 }
 
+#[cfg(test)]
 fn router_with_credentials(
     app: Arc<App>,
     password: Option<String>,
+    upload_token: Option<String>,
+) -> Router {
+    router_with_rescue(app, password, false, upload_token)
+}
+
+fn router_with_rescue(
+    app: Arc<App>,
+    password: Option<String>,
+    password_rescue: bool,
     upload_token: Option<String>,
 ) -> Router {
     let web = Arc::new(Web {
@@ -258,6 +272,7 @@ fn router_with_credentials(
         sign_in_ceremonies: Default::default(),
         add_ceremonies: Default::default(),
         password,
+        password_rescue,
         upload_token,
         notified: Default::default(),
     });
@@ -272,6 +287,7 @@ fn router_with_credentials(
             "/api/people/{id}",
             patch(people::edit).delete(people::remove),
         )
+        .route("/api/administrator", post(people::create_administrator))
         .route("/api/people/{id}/devices", delete(devices::reset))
         .route("/api/account/password", put(people::change_password))
         .route("/api/account/devices", get(devices::list))
@@ -692,7 +708,7 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
     }
 }
 
-/// Whether a person or the server password may change everything. Automation never may.
+/// Whether the sender may change everything. Automation never may.
 fn is_admin(caller: &Option<Extension<Caller>>) -> bool {
     caller
         .as_ref()
@@ -881,9 +897,11 @@ async fn auth_status(State(web): S, headers: HeaderMap) -> ApiResult {
     Ok(Json(json!({
         "required": web.password.is_some() || people,
         "signedIn": caller.is_some(),
+        "needsAdministrator": matches!(caller, Some(Caller::Setup)),
+        "needsSecondStep": matches!(caller, Some(Caller::Unsecured(_))),
         "role": caller.map(|caller| caller.role()),
         "people": people,
-        "serverPassword": web.password.is_some(),
+        "serverPassword": access::server_password_works(&web).map_err(|_| access::storage_unavailable())?,
         "passkeys": web.app.store.has_passkeys().map_err(|_| access::storage_unavailable())?,
     })))
 }
@@ -904,34 +922,52 @@ const WRONG_PASSWORD_DELAY: std::time::Duration = std::time::Duration::from_mill
 const ACCESS_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
-    let person = if b.name.trim().is_empty() {
+    let (person, second_step) = if b.name.trim().is_empty() {
         match (&web.password, access::protected(&web)) {
-            (Some(p), _) if constant_eq(p.as_bytes(), b.password.as_bytes()) => None,
+            (Some(p), _) if constant_eq(p.as_bytes(), b.password.as_bytes()) => {
+                match access::server_password_works(&web) {
+                    Ok(true) => (None, false),
+                    Ok(false) => {
+                        let message = "The server password no longer works here, because there is an administrator. Use your own name. If nobody can sign in any more, set BC_PASSWORD_RESCUE=1 on the server";
+                        return err(StatusCode::UNAUTHORIZED, message).into_response();
+                    }
+                    Err(error) => {
+                        eprintln!("Could not read who has access: {error:#}");
+                        return access::storage_unavailable().into_response();
+                    }
+                }
+            }
             (None, Ok(false)) => return Json(json!({"ok": true})).into_response(),
             _ => return wrong_password("Wrong password").await,
         }
     } else {
         match person_with_password(&web, b).await {
-            Ok(person) => Some((person.id, person.stamp)),
+            Ok((person, second_step)) => (Some((person.id, person.stamp)), second_step),
             Err(refused) => return refused,
         }
     };
-    signed_in(&web, person)
+    signed_in(&web, person, second_step)
 }
 
-/// Starts a session for a person, or for the server password.
-fn signed_in(web: &Web, person: Option<(String, String)>) -> Response {
+/// Starts a session for a person, or for someone who entered the server password.
+fn signed_in(web: &Web, person: Option<(String, String)>, second_step: bool) -> Response {
     let token = format!("{}{}", new_id(), new_id());
     let since = Instant::now();
     let mut sessions = web.sessions.lock().unwrap();
     sessions.retain(|_, old| old.since.elapsed().as_secs() < access::SESSION_SECONDS);
-    sessions.insert(token.clone(), access::Session { person, since });
+    let session = access::Session {
+        person,
+        second_step,
+        since,
+    };
+    sessions.insert(token.clone(), session);
     let age = access::SESSION_SECONDS;
     let cookie = format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}");
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
 }
 
-async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Response> {
+/// The person, and whether they also entered a code.
+async fn person_with_password(web: &Web, b: LoginBody) -> Result<(Person, bool), Response> {
     let failed = |error: anyhow::Error| {
         eprintln!("Could not check a sign-in: {error:#}");
         access::storage_unavailable().into_response()
@@ -954,7 +990,13 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Respons
         SignIn::WrongPassword => return Err(wrong_password("Wrong name or password").await),
         SignIn::Accepted(person) => {
             slowdown.passwords.succeeded(&name);
-            return Ok(person);
+            // They have a passkey, but no codes.
+            let store = &web.app.store;
+            if store.is_secured_administrator(&person.id).map_err(failed)? {
+                let message = "Administrators need more than a password. Sign in with your passkey, on the address where you added it. If that is not possible, another administrator chooses Lost device under Settings, People, or you set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server";
+                return Err(err(StatusCode::UNAUTHORIZED, message).into_response());
+            }
+            return Ok((person, false));
         }
         SignIn::NeedsCode(person) => person,
     };
@@ -969,7 +1011,7 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Respons
     match web.app.store.use_code(&person, &code).map_err(failed)? {
         Code::Right => {
             slowdown.codes.succeeded(&person.id);
-            Ok(person)
+            Ok((person, true))
         }
         Code::Wrong => Err(wrong_password("Wrong code. Each code works only once").await),
         Code::Unreadable => {
@@ -983,6 +1025,36 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<Person, Respons
 async fn wrong_password(message: &str) -> Response {
     tokio::time::sleep(WRONG_PASSWORD_DELAY).await;
     err(StatusCode::UNAUTHORIZED, message).into_response()
+}
+
+/// Creates an administrator with codes through the server password, and returns their cookie.
+#[cfg(test)]
+async fn administrator(router: &Router, password: &str) -> String {
+    use tower::ServiceExt;
+    let send = async |cookie: &str, path: &str, body: Value| {
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, cookie)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response
+    };
+    let login = send("", "/api/login", json!({"password": password})).await;
+    let cookie = login.headers()[header::SET_COOKIE].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let own = "long enough";
+    let person = json!({"name": "Administrator", "password": own});
+    send(cookie, "/api/administrator", person).await;
+    let codes = send(cookie, "/api/account/codes/start", json!({})).await;
+    let codes = axum::body::to_bytes(codes.into_body(), 1 << 20).await;
+    let codes: Value = serde_json::from_slice(&codes.unwrap()).unwrap();
+    let secret = codes["secret"].as_str().unwrap();
+    let code = crate::totp::now_code(secret).unwrap();
+    let codes = json!({"password": own, "secret": secret, "code": code});
+    send(cookie, "/api/account/codes", codes).await;
+    cookie.to_owned()
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1048,8 +1120,10 @@ async fn state(
     };
     s["role"] = json!(caller.role());
     s["person"] = match &caller {
-        Caller::Server => Value::Null,
-        Caller::Person(person) => json!({"id": person.id, "name": person.name}),
+        Caller::Server | Caller::Setup => Value::Null,
+        Caller::Person(person) | Caller::Unsecured(person) => {
+            json!({"id": person.id, "name": person.name})
+        }
     };
     s["running"] = json!(app.is_running());
     s["browserFound"] = json!(crate::cdp::find_chrome().is_some());
@@ -4827,19 +4901,8 @@ mod backup_tests {
             .oneshot(Request::builder().uri(backup_url).body(Body::empty())?)
             .await?;
         assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
-        let login = router
-            .clone()
-            .oneshot(
-                Request::post("/api/login")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"password":"test-password"}"#))?,
-            )
-            .await?;
-        let cookie = login.headers()[header::SET_COOKIE]
-            .to_str()?
-            .split(';')
-            .next()
-            .unwrap();
+        let cookie = administrator(&router, "test-password").await;
+        let cookie = cookie.as_str();
         let response = router
             .clone()
             .oneshot(

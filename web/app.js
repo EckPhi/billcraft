@@ -68,7 +68,7 @@ async function api(method, path, body) {
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
   const r = await fetch(instancePath(path), opts);
-  if (r.status === 401) { showLogin(); throw new Error("Please sign in"); }
+  if (r.status === 401) { showLogin(); refreshLogin(); throw new Error("Please sign in"); }
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -78,6 +78,9 @@ async function api(method, path, body) {
     reload().then(() => { applyHash(); render(); }).catch(fail);
     throw new Error("This organization no longer exists. Switched to another organization; please try again.");
   }
+  // Someone with the server password may only become an administrator, and then sets up a second step.
+  if (r.status === 403 && data?.needsAdministrator) showNewAdministrator();
+  if (r.status === 403 && data?.needsSecondStep) showSecondStep();
   if (!r.ok) throw Object.assign(new Error((data && data.error) || `Request failed (${r.status})`), { data, status: r.status });
   return data;
 }
@@ -6032,7 +6035,7 @@ function backupSettings() {
       const response = await fetch(instancePath("/api/backup/restore"), {
         method: "POST", headers: { "Content-Type": "application/zip" }, body: archive,
       });
-      if (response.status === 401) { showLogin(); return; }
+      if (response.status === 401) { showLogin(); refreshLogin(); return; }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not restore the backup.");
       file.value = "";
@@ -6521,7 +6524,7 @@ function accountPage() {
   const body = h("div", { class: "page-body" });
   const main = h("main", { class: "main" }, pageHead("Your account", null), body);
   if (!person) {
-    body.append(h("p", { class: "muted" }, "You use BillCraft with the server password or without a sign-in. Administrators can give each person their own access under ", h("a", { href: "#/settings/people" }, "Settings → People"), "."));
+    body.append(h("p", { class: "muted" }, "You use BillCraft without a sign-in. Administrators can give each person their own access under ", h("a", { href: "#/settings/people" }, "Settings → People"), "."));
     return main;
   }
   const secret = (label, autocomplete) => inp("", { type: "password", "aria-label": label, autocomplete, maxlength: 1000 });
@@ -6543,7 +6546,7 @@ function accountPage() {
 }
 
 const ROLE_HINTS = {
-  admin: "Can do everything in all organizations, including all settings.",
+  admin: "Can do everything in all organizations, including all settings. Needs a passkey or codes from an app.",
   editor: "Can add, review, edit, delete and export invoices, edit vendors and start collecting. No settings.",
   reader: "Can see and download invoices. Cannot change anything.",
 };
@@ -6559,17 +6562,18 @@ async function adminRequest(method, path, body) {
 function peopleSettings() {
   const section = h("div", { class: "page-body" });
   if (!S.state.passwordProtected) {
-    section.append(h("p", { class: "muted" }, "Everyone who can open this BillCraft can do everything. To give people their own access, set BC_PASSWORD on the server, restart it and sign in with that password."));
+    section.append(h("p", { class: "muted" }, "Everyone who can open this BillCraft can do everything. To give people their own access, set BC_PASSWORD on the server, restart it and enter that password. You then create your own sign-in first."));
     return section;
   }
   const list = h("div", { class: "rows", "aria-live": "polite" });
   const refresh = async () => {
-    const { people, server_password: serverPassword } = await api("GET", "/api/people");
+    const { people, server_password: serverPassword, server_password_works: serverPasswordWorks } = await api("GET", "/api/people");
     const orgNames = (person) => person.all_organizations ? "All organizations"
       : person.organizations.map((id) => S.orgs.find((org) => org.id === id)?.name).filter(Boolean).join(", ") || "No organization";
-    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? person.passkeys === 1 ? "1 passkey" : `${person.passkeys} passkeys` : null, person.codes ? "Codes" : null].filter(Boolean).join(" · "),
-      h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": `${person.name} lost their device`, onclick: () => confirmBox("Lost device", `This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.`, "Remove passkeys and codes", async () => {
+    list.replaceChildren(...people.map((person) => rowItem([person.name, person.id === S.state.person?.id ? h("span", { class: "pill", style: "margin-left:8px" }, "You") : null], [ROLE_LABELS[person.role], orgNames(person), person.passkeys ? person.passkeys === 1 ? "1 passkey" : `${person.passkeys} passkeys` : null, person.codes ? "Codes" : null, person.role === "admin" && !person.passkeys && !person.codes ? "Sets up a second step at the next sign-in" : null].filter(Boolean).join(" · "),
+      h("div", { class: "row" }, person.passkeys || person.codes ? h("button", { class: "btn sm", "aria-label": `${person.name} lost their device`, onclick: () => confirmBox("Lost device", `This removes the passkeys and codes of ${person.name} and signs them out. Their password alone signs them in again, so set a new one if somebody else could know it.${person.role === "admin" ? " They then set up a new second step." : ""}`, "Remove passkeys and codes", async () => {
         await adminRequest("DELETE", `/api/people/${encodeURIComponent(person.id)}/devices`);
+        if (person.id === S.state.person?.id) return location.reload();
         await refresh();
       }) }, "Lost device") : null, h("button", { class: "btn sm", "aria-label": `Edit ${person.name}`, onclick: () => personDialog(person, refresh) }, "Edit"),
         h("button", { class: "btn sm danger", "aria-label": `Remove ${person.name}`, onclick: () => confirmBox("Remove person", `${person.name} is signed out at once and cannot sign in again.`, "Remove", async () => {
@@ -6577,10 +6581,10 @@ function peopleSettings() {
           if (person.id === S.state.person?.id) return location.reload();
           await refresh();
         }) }, "Remove")))));
-    if (!people.length) list.append(h("p", { class: "muted" }, "Nobody has their own access yet. Everyone signs in with the server password."));
-    note.textContent = !people.length ? "" : serverPassword
-      ? "The server password still signs in as an administrator. To turn that off once an administrator is in this list, set BC_PASSWORD to an empty value and restart BillCraft. If nobody can sign in any more, set a password there again."
-      : "The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and restart BillCraft.";
+    note.textContent = !serverPassword
+      ? "The server has no password of its own. If no administrator can sign in any more, set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server and restart BillCraft."
+      : !serverPasswordWorks ? "The server password no longer works, because there is an administrator. If no administrator can sign in any more, set BC_PASSWORD_RESCUE=1 on the server and restart BillCraft."
+        : "Whoever knows the server password can add an administrator, because BC_PASSWORD_RESCUE is set. Remove that setting and restart BillCraft.";
   };
   const note = h("p", { class: "muted small" });
   section.append(h("p", { class: "muted" }, "Each person signs in with their own name and password. Backups do not contain people."),
@@ -6675,18 +6679,20 @@ function signInWays() {
   const passkeys = h("div", { class: "rows" }), codes = h("div", { class: "rows" });
   const load = async () => {
     const found = await api("GET", "/api/account/devices");
-    const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch(fail); return reply; };
+    const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch((error) => { if (!error.data?.needsSecondStep) fail(error); }); return reply; };
+    // What is left after one of them is gone. Administrators never get by with the password alone.
+    const admin = can("admin"), setUpAgain = "Administrators need a passkey or codes, so you then set one up again.";
     passkeys.replaceChildren(...found.passkeys.map((key) => rowItem(key.name, `${new URL(key.origin).host} · Added ${fmtTime(key.created_at)} · ${key.used_at ? `Last used ${fmtTime(key.used_at)}` : "Never used"}`,
-      h("button", { class: "btn sm danger", "aria-label": `Remove ${key.name}`, onclick: () => confirmWithPassword("Remove passkey", `“${key.name}” no longer signs you in. Your other devices have to sign in again.`, "Remove",
+      h("button", { class: "btn sm danger", "aria-label": `Remove ${key.name}`, onclick: () => confirmWithPassword("Remove passkey", `“${key.name}” no longer signs you in. Your other devices have to sign in again.${admin && !found.codes && found.passkeys.length === 1 ? ` ${setUpAgain}` : ""}`, "Remove",
         (password) => post(`/api/account/passkeys/${encodeURIComponent(key.id)}/remove`, password)) }, "Remove"))),
     rowItem("Add a passkey", passkeysWork() ? "Sign in with your fingerprint, face or PIN instead of a password." : "This needs an address with HTTPS and a browser with passkeys.",
       h("button", { class: "btn sm", disabled: !passkeysWork(), onclick: () => passkeyDialog(load) }, "Add passkey")));
     codes.replaceChildren(...found.codes ? [
-      rowItem("Codes from an authenticator app", "BillCraft asks for a code after your password. Passkeys need none.", h("button", { class: "btn sm danger", onclick: () => confirmWithPassword("Turn off codes", "Your password alone signs you in again.", "Turn off",
+      rowItem("Codes from an authenticator app", "BillCraft asks for a code after your password. Passkeys need none.", h("button", { class: "btn sm danger", onclick: () => confirmWithPassword("Turn off codes", !admin ? "Your password alone signs you in again." : found.passkeys.length ? "Then only your passkeys sign you in." : setUpAgain, "Turn off",
         (password) => post("/api/account/codes/remove", password)) }, "Turn off")),
       rowItem("Recovery codes", `${found.recovery_codes} left. Each works once if you lose your phone.`, h("button", { class: "btn sm", onclick: () => confirmWithPassword("New recovery codes", "The earlier ones stop working.", "Create",
         async (password) => showRecoveryCodes((await post("/api/account/recovery-codes", password)).recovery_codes)) }, "New codes")),
-    ] : [rowItem("Codes from an authenticator app", "Off. Your password alone signs you in.", h("button", { class: "btn sm", onclick: () => codesDialog(load).catch(fail) }, "Set up"))]);
+    ] : [rowItem("Codes from an authenticator app", !admin ? "Off. Your password alone signs you in." : "Off. Only your passkeys sign you in. Turn codes on too, so that you can still sign in if you lose them.", h("button", { class: "btn sm", onclick: () => codesDialog(load).catch(fail) }, "Set up"))]);
   };
   queueMicrotask(() => load().catch(fail));
   return [h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), "Passkeys"), passkeys),
@@ -6777,7 +6783,7 @@ function serverSettings() {
     h("div", { class: "rows" },
       rowItem("Browser for website integrations", S.state.browserFound ? "Found" : "Not found: install Chromium or set CHROME_PATH (the Docker image includes it)", h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? "Ready" : "Missing")),
       rowItem("PDF text for tagging rules", pdfTextSummary(), h("span", { class: "badge " + (S.state.pdfTools ? "green" : "amber") }, S.state.pdfTools ? "Ready" : "Missing")),
-      rowItem("Web interface password", S.state.passwordProtected ? "Protected with BC_PASSWORD" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
+      rowItem("Sign-in", S.state.passwordProtected ? "People sign in with their own name" : "Not protected: set BC_PASSWORD before putting this on the internet", h("span", { class: "badge " + (S.state.passwordProtected ? "green" : "amber") }, S.state.passwordProtected ? "On" : "Off")),
       credentialStorageRow(S.state.credentialStorage),
       versionRow(S.state.version, S.state.newerRelease),
       rowItem("Check for new versions", "Looks on GitHub once a day and tells you about a new stable version. BillCraft never installs it by itself.", updatesOn)), apiCredentialsSettings());
@@ -9036,11 +9042,12 @@ function integrationPage(id) {
 }
 
 // ---------- login & start ----------
+// The page that stands in for the app until the sign-in is complete, or false.
 let loginVisible = false;
 function showLogin() {
   clearTimeout(pollTimer);
-  if (loginVisible) return;
-  loginVisible = true;
+  if (loginVisible === "login") return;
+  loginVisible = "login";
   const name = account.people ? h("input", { type: "text", placeholder: "Name", "aria-label": "Name", autocomplete: "username", style: "width:100%;margin:12px 0 0" }) : null;
   const pw = h("input", { type: "password", placeholder: "Password", "aria-label": "Password", autocomplete: "current-password", style: "width:100%;margin:12px 0" });
   // Someone else can sign in here than before.
@@ -9060,7 +9067,7 @@ function showLogin() {
       hint.textContent = "Enter the code from your authenticator app, or one of your recovery codes.";
       pw.after(code);
       code.focus();
-    } catch (e) { fail(e); } finally { sending = false; }
+    } catch (e) { fail(e); refreshLogin(); } finally { sending = false; }
   };
   const passkey = account.passkeys && passkeysWork() ? h("button", { class: "btn", style: "width:100%;justify-content:center;margin-top:8px", onclick: async () => {
     passkey.disabled = true;
@@ -9069,9 +9076,65 @@ function showLogin() {
   const enter = (e) => { if (e.key === "Enter") go(); };
   name?.addEventListener("keydown", enter);
   pw.addEventListener("keydown", enter);
-  const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Leave the name empty to use the password of this server." : "Enter your name and password.");
+  const hint = h("div", { class: "muted small" }, !name ? "Enter the password of this server." : account.serverPassword ? "Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server." : "Enter your name and password.");
   $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Welcome to BillCraft"), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, "Sign in"), passkey)));
   (name || pw).focus();
+}
+
+/** What the login page offers can have changed since this page was opened. */
+async function refreshLogin() {
+  const auth = await fetch(instancePath("/api/auth")).then((reply) => reply.json()).catch(() => null);
+  const now = auth && { people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword };
+  if (!now || loginVisible !== "login" || Object.keys(now).every((key) => now[key] === !!account[key])) return;
+  const field = (label) => $(`.login input[aria-label="${label}"]`);
+  if (field("Code")) return;
+  const typed = ["Name", "Password"].map((label) => [label, field(label)?.value]);
+  account = { ...account, ...now };
+  loginVisible = false;
+  showLogin();
+  for (const [label, value] of typed) if (value && field(label)) field(label).value = value;
+}
+
+/** Someone entered the server password, which only creates an administrator. */
+function showNewAdministrator() {
+  clearTimeout(pollTimer);
+  if (loginVisible === "administrator") return;
+  loginVisible = "administrator";
+  const input = (label, attrs) => h("input", { type: "password", placeholder: label, "aria-label": label, maxlength: 1000, autocomplete: "new-password", style: "width:100%;margin-top:8px", ...attrs });
+  const name = input("Your name", { type: "text", maxlength: 100, autocomplete: "username" }), password = input("New password"), again = input("Repeat the password");
+  const go = async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      if (!name.value.trim()) throw new Error("Enter a name");
+      if (password.value !== again.value) throw new Error("The passwords are different");
+      await api("POST", "/api/administrator", { name: name.value, password: password.value });
+      await start();
+    } catch (error) { fail(error); } finally { button.disabled = false; }
+  };
+  const button = h("button", { class: "btn primary", style: "width:100%;justify-content:center;margin:12px 0 8px", onclick: go }, "Continue");
+  for (const field of [name, password, again]) field.addEventListener("keydown", (event) => { if (event.key === "Enter") go(); });
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Create your sign-in"),
+    h("p", { class: "muted small" }, account.people ? "The password of this server only adds an administrator. If you already have your own sign-in, sign out and enter your name."
+      : "The password of this server is only for the setup. From now on, you sign in as an administrator with your own name and a second step."),
+    name, password, again, h("p", { class: "muted small" }, "The password needs at least 10 characters."), button,
+    h("button", { class: "btn ghost", onclick: signOut }, "Sign out"))));
+  name.focus();
+}
+
+/** An administrator signed in, but has to set up a passkey or codes before anything else. */
+function showSecondStep() {
+  clearTimeout(pollTimer);
+  if (loginVisible === "setup") return;
+  loginVisible = "setup";
+  const saved = async () => { S.state = null; await start(); };
+  const wide = "width:100%;justify-content:center;margin-top:8px", works = passkeysWork();
+  $("#root").replaceChildren(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, "Set up a second step"),
+    h("p", { class: "muted small" }, "Administrators can change everything, so a password alone is not enough for them. Choose one now. You can add the other one later under your account."),
+    h("button", { class: `btn${works ? " primary" : ""}`, style: wide, disabled: !works, onclick: () => passkeyDialog(saved) }, icon("key"), "Add a passkey"),
+    h("button", { class: `btn${works ? "" : " primary"}`, style: wide, onclick: () => codesDialog(saved).catch(fail) }, "Use codes from an app"),
+    h("p", { class: "muted small" }, works ? "A passkey uses your fingerprint, face or PIN on this address." : "Passkeys need an address with HTTPS and a browser with passkeys."),
+    h("button", { class: "btn ghost", onclick: signOut }, "Sign out"))));
 }
 
 /** Someone signed in, but sees no organization yet. */
@@ -9136,6 +9199,8 @@ async function start() {
     const auth = await fetch(instancePath("/api/auth")).then((r) => r.json());
     account = { ...account, people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword, role: auth.role || "admin" };
     if (auth.required && !auth.signedIn) return showLogin();
+    if (auth.needsAdministrator) return showNewAdministrator();
+    if (auth.needsSecondStep) return showSecondStep();
     await reload();
     loginVisible = false;
     if (!await openFromErp()) {
@@ -9144,6 +9209,7 @@ async function start() {
     }
     poll();
   } catch (e) {
+    if (e.data?.needsAdministrator || e.data?.needsSecondStep) return;
     if (e.status === 403) { loginVisible = false; showNoOrganization(e.message); }
     else if (e.message !== "Please sign in") $("#root").replaceChildren(h("div", { class: "boot" }, "Could not load: " + e.message));
   }

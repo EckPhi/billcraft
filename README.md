@@ -14,7 +14,7 @@ sevdesk, Lexware Office, or an email address.
 docker compose up -d --build
 ```
 
-Open `http://<server>:8080` and sign in. Set up HTTPS before exposing BillCraft to the internet.
+Open `http://<server>:8080`, enter that password and create your own sign-in. Set up HTTPS before exposing BillCraft to the internet.
 Invoices, settings, and browser sign-ins are stored in the `billcraft-data` Docker volume.
 
 **Desktop.** Download a build from [GitHub Releases](https://github.com/EckPhi/billcraft/releases).

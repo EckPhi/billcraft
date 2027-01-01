@@ -40,7 +40,8 @@ async fn mcp_requires_its_own_token_on_a_password_protected_web_server() -> anyh
         .as_str()
         .unwrap()
         .to_owned();
-    let web = serve(router_with_credentials(app, Some("password".into()), None)).await?;
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let web = serve(router.clone()).await?;
     let client = reqwest::Client::new();
     let endpoint = format!("{}/mcp", web.origin);
     let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
@@ -64,16 +65,7 @@ async fn mcp_requires_its_own_token_on_a_password_protected_web_server() -> anyh
             .status(),
         StatusCode::UNAUTHORIZED
     );
-    let login = client
-        .post(format!("{}/api/login", web.origin))
-        .json(&json!({"password":"password"}))
-        .send()
-        .await?;
-    let cookie = login.headers()[header::SET_COOKIE]
-        .to_str()?
-        .split(';')
-        .next()
-        .unwrap();
+    let cookie = administrator(&router, "password").await;
     assert_eq!(
         client
             .post(&endpoint)

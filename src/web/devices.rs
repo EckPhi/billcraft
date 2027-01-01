@@ -1,6 +1,8 @@
 //! Sign-in with a passkey, and the passkeys and codes of a person's own account.
 use super::access::Caller;
-use super::people::{blocking, refused, stay_signed_in, storage};
+use super::people::{
+    blocking, refused, second_step_done, second_step_used, stay_signed_in, storage,
+};
 use super::*;
 use crate::people::Person;
 use passkey_auth::{
@@ -102,7 +104,7 @@ pub(super) struct SignInAnswer {
 
 pub(super) async fn sign_in(State(web): S, Json(body): Json<SignInAnswer>) -> Response {
     match passkey_person(&web, &body) {
-        Ok(Some(person)) => signed_in(&web, Some((person.id, person.stamp))),
+        Ok(Some(person)) => signed_in(&web, Some((person.id, person.stamp)), true),
         Ok(None) => wrong_password("This passkey does not sign in here").await,
         Err(error) => {
             eprintln!("Could not check a passkey: {error:#}");
@@ -139,8 +141,8 @@ fn passkey_person(web: &Web, body: &SignInAnswer) -> anyhow::Result<Option<Perso
 
 fn own(caller: Caller) -> Result<Person, (StatusCode, Json<Value>)> {
     match caller {
-        Caller::Person(person) => Ok(person),
-        Caller::Server => Err(bad("The server password has no passkeys or codes")),
+        Caller::Person(person) | Caller::Unsecured(person) => Ok(person),
+        _ => Err(bad("Without a sign-in, there are no passkeys or codes")),
     }
 }
 
@@ -216,8 +218,10 @@ pub(super) struct AddAnswer {
 pub(super) async fn add(
     State(web): S,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     Json(body): Json<AddAnswer>,
 ) -> ApiResult {
+    let first = !second_step_used(&web, &headers);
     let caller = own(caller)?;
     let open = finish(&web.add_ceremonies, &body.id);
     let Some(Ceremony {
@@ -236,8 +240,9 @@ pub(super) async fn add(
     })?;
     let store = &web.app.store;
     store
-        .add_passkey(&person, &body.name, &origin, &credential)
+        .add_passkey(&person, first, &body.name, &origin, &credential)
         .map_err(refused)?;
+    second_step_done(&web, &headers, &person.id);
     Ok(Json(json!(store.devices(&person.id).map_err(refused)?)))
 }
 
@@ -295,16 +300,18 @@ pub(super) async fn use_codes(
     headers: HeaderMap,
     Json(body): Json<UseCodes>,
 ) -> ApiResult {
+    let first = !second_step_used(&web, &headers);
     let person = own(caller)?;
     confirm(&web, &person, body.password).await?;
     let store = &web.app.store;
-    let used = store.use_codes(&person.id, &body.secret, &body.code);
+    let used = store.use_codes(&person, first, &body.secret, &body.code);
     let Some((codes, stamp)) = used.map_err(refused)? else {
         return Err(bad(
             "This code does not fit. Enter the one that the app shows now",
         ));
     };
     stay_signed_in(&web, &headers, &person.id, &stamp);
+    second_step_done(&web, &headers, &person.id);
     Ok(Json(json!({"recovery_codes": codes})))
 }
 

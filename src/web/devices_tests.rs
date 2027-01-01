@@ -137,7 +137,7 @@ impl Server {
     }
 
     /// Turns codes on and returns the secret, the code that confirmed it, and the recovery codes.
-    async fn use_codes(&self, cookie: &str) -> (String, String, Vec<String>) {
+    pub async fn use_codes(&self, cookie: &str) -> (String, String, Vec<String>) {
         let started = self
             .post(cookie, "/api/account/codes/start", json!({}))
             .await;
@@ -305,7 +305,8 @@ async fn an_administrator_helps_after_a_lost_device() {
     let cookie = server.sign_in("Anna").await;
     server.add_passkey(&cookie).await;
     server.use_codes(&cookie).await;
-    let admin = server.sign_in("").await;
+    server.add("Ben", "admin", &[]);
+    let admin = server.sign_in_secured("Ben").await;
     let people = server.get(&admin, "/api/people").await.body;
     assert_eq!(people["people"][0]["passkeys"], 1);
     assert_eq!(people["people"][0]["codes"], true);
@@ -323,9 +324,6 @@ async fn an_administrator_helps_after_a_lost_device() {
     server.use_codes(&cookie).await;
     assert!(server.app.store.remove_person(&id, true).unwrap());
     assert!(!server.app.store.has_passkeys().unwrap());
-    // The server password has no devices.
-    let own = server.get(&admin, "/api/account/devices").await;
-    assert_eq!(own.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -408,4 +406,196 @@ fn attempts_count_before_their_check() {
         assert!(attempts.start(&long).is_ok());
     }
     assert!(attempts.start(&long).is_err());
+}
+
+#[tokio::test]
+async fn an_administrator_sets_up_a_second_step_first() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Anna", "admin", &[]);
+    let [cookie, other] = [server.sign_in("Anna").await, server.sign_in("Anna").await];
+    for (method, path) in [
+        ("GET", "/api/state"),
+        ("GET", "/api/people"),
+        ("GET", "/api/backup"),
+        ("GET", "/vnc/ws"),
+        ("POST", "/api/invoices"),
+        ("PUT", "/api/account/password"),
+        ("POST", "/api/account/codes/remove"),
+        ("DELETE", &format!("/api/people/{id}/devices")),
+    ] {
+        let refused = server.send(&cookie, method, path, None, json!({})).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(refused.body["needsSecondStep"], true, "{method} {path}");
+    }
+    let auth = server.get(&cookie, "/api/auth").await.body;
+    assert_eq!(auth["signedIn"], true);
+    assert_eq!(auth["needsSecondStep"], true);
+    let devices = server.get(&cookie, "/api/account/devices").await;
+    assert_eq!(devices.status, StatusCode::OK);
+
+    let mut device = server.add_passkey(&cookie).await;
+    let auth = server.get(&cookie, "/api/auth").await.body;
+    assert_eq!(auth["needsSecondStep"], false);
+    let status = |cookie| server.get(cookie, "/api/people");
+    assert_eq!(status(&cookie).await.status, StatusCode::OK);
+    // This one only entered the password, and cannot add a second step of its own any more.
+    assert_eq!(status(&other).await.status, StatusCode::UNAUTHORIZED);
+    let start = server.post(&other, "/api/account/codes/start", json!({}));
+    assert_eq!(start.await.status, StatusCode::UNAUTHORIZED);
+
+    // From now on, the password alone is not enough.
+    let refused = server.sign_in_with_code(PASSWORD, None).await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert!(refused.body["error"].as_str().unwrap().contains("passkey"));
+    let (signed, _) = server.use_passkey(&mut device, HOME, VERIFIED).await;
+    let signed = signed.cookie.unwrap();
+    assert_eq!(status(&signed).await.status, StatusCode::OK);
+
+    // Without the last one, the setup comes again.
+    let path = format!("/api/account/passkeys/{}/remove", text(ID));
+    let removed = server.post(&signed, &path, json!({"password": PASSWORD}));
+    assert_eq!(removed.await.status, StatusCode::OK);
+    assert_eq!(status(&signed).await.body["needsSecondStep"], true);
+    server.use_codes(&signed).await;
+    assert_eq!(status(&signed).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_new_administrator_needs_more_than_the_password() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Anna", "editor", &["first"]);
+    let promote = |role: &str| {
+        let input = serde_json::from_value(json!({"name": "Anna", "role": role})).unwrap();
+        server
+            .app
+            .store
+            .save_person(Some(&id), &input, true)
+            .unwrap();
+    };
+    let password = server.sign_in("Anna").await;
+    let status = |cookie| server.get(cookie, "/api/state");
+    promote("admin");
+    assert_eq!(status(&password).await.body["needsSecondStep"], true);
+    promote("editor");
+    let own = server.sign_in("Anna").await;
+    server.add_passkey(&own).await;
+    // Editors can still choose the password.
+    let password = server.sign_in("Anna").await;
+    promote("admin");
+    assert_eq!(status(&own).await.status, StatusCode::OK);
+    assert_eq!(status(&password).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_server_password_only_creates_the_first_administrator() {
+    let server = Server::new(Some("server"));
+    let [cookie, other] = [server.sign_in("").await, server.sign_in("").await];
+    for (method, path) in [
+        ("GET", "/api/state"),
+        ("GET", "/api/people"),
+        ("POST", "/api/people"),
+        ("GET", "/api/backup"),
+        ("GET", "/api/account/devices"),
+        ("POST", "/api/account/codes/start"),
+        ("GET", "/api/administrator"),
+    ] {
+        let refused = server.send(&cookie, method, path, None, json!({})).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(refused.body["needsAdministrator"], true, "{method} {path}");
+    }
+    let auth = server.get(&cookie, "/api/auth").await.body;
+    assert_eq!(auth["needsAdministrator"], true);
+    let create = |cookie, name: &str, password: &str| {
+        let body = json!({"name": name, "password": password});
+        server.send(cookie, "POST", "/api/administrator", None, body)
+    };
+    assert_eq!(
+        create("", "Anna", PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        create(&cookie, "Anna", "short").await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        create(&cookie, "Anna", PASSWORD).await.status,
+        StatusCode::OK
+    );
+    // The same browser goes on as that person, who still needs a second step.
+    let status = |cookie| server.get(cookie, "/api/people");
+    assert_eq!(status(&cookie).await.body["needsSecondStep"], true);
+    let login = || server.post("", "/api/login", json!({"password": "server"}));
+    assert_eq!(login().await.status, StatusCode::OK);
+    // The second step of an editor changes nothing.
+    server.add("Ben", "editor", &["first"]);
+    server.sign_in_secured("Ben").await;
+    assert_eq!(login().await.status, StatusCode::OK);
+    server.use_codes(&cookie).await;
+    let people = status(&cookie).await;
+    assert_eq!(people.status, StatusCode::OK);
+    assert_eq!(people.body["server_password_works"], false);
+
+    // Now the server password is of no more use, also where it was entered before.
+    assert_eq!(
+        create(&other, "Eve", PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let refused = login().await;
+    assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+    assert!(refused.body["error"].as_str().unwrap().contains("own name"));
+    let wrong = server.post("", "/api/login", json!({"password": "guess"}));
+    assert_eq!(wrong.await.body["error"], "Wrong password");
+    let auth = server.get("", "/api/auth").await.body;
+    assert_eq!(auth["serverPassword"], false);
+    // Someone who is signed in adds people in the settings instead.
+    assert_eq!(
+        create(&cookie, "Eve", PASSWORD).await.status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The person who runs the server can let it create another administrator.
+    let rescue = server.with_rescue();
+    let login = rescue
+        .post("", "/api/login", json!({"password": "server"}))
+        .await;
+    let cookie = login.cookie.unwrap();
+    assert_eq!(
+        rescue.get(&cookie, "/api/people").await.status,
+        StatusCode::FORBIDDEN
+    );
+    let body = json!({"name": "Rescue", "password": PASSWORD});
+    let created = rescue.post(&cookie, "/api/administrator", body).await;
+    assert_eq!(created.status, StatusCode::OK);
+    rescue.use_codes(&cookie).await;
+    assert_eq!(
+        rescue.get(&cookie, "/api/people").await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_started_before_the_second_step_changes_nothing() {
+    let server = Server::new(Some("server"));
+    let id = server.add("Anna", "admin", &[]);
+    let store = &server.app.store;
+    // How a request sees Anna that was let in now, while its content arrives later.
+    let before = store.person(&id).unwrap().unwrap();
+    let cookie = server.sign_in("Anna").await;
+    server.add_passkey(&cookie).await;
+    let secret = crate::people::devices::new_secret().unwrap();
+    let code = crate::totp::now_code(&secret).unwrap();
+    assert!(store.use_codes(&before, true, &secret, &code).is_err());
+    assert!(!server.devices(&id).codes);
+    let create = |name: &str, rescue| {
+        let input = json!({"name": name, "role": "admin", "password": PASSWORD});
+        let input = serde_json::from_value(input).unwrap();
+        store.create_administrator(&input, rescue)
+    };
+    assert!(create("Eve", false).is_err());
+    assert!(create("Rescue", true).is_ok());
+    // Anna herself still can.
+    server.use_codes(&cookie).await;
+    // And nothing counts that was let in before her sign-ins ended.
+    store.stop_codes(&id).unwrap();
+    assert!(store.use_codes(&before, false, &secret, &code).is_err());
 }
