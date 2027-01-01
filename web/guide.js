@@ -1,0 +1,206 @@
+"use strict";
+// The welcome guide, and the guide to new features. A guide only shows things: it opens the pages
+// itself, never asks for a click on them and can be left at every step.
+//
+// A new feature gets a stop in `newStops`, with the version that brings it. `path` is its page and
+// `mark` finds what the arrow points at. Without it, the guide still shows the page and the text.
+// `when` leaves a stop out for people who cannot open its page.
+
+/** The first of these elements that is visible. */
+const firstShown = (...selectors) => selectors.map((selector) => $(selector)).find((element) => element?.getClientRects().length);
+
+const welcomeStops = () => [
+  { when: may("integrations:change"), path: "#/invoices", mark: () => firstShown(".side-integrations"), title: tr("Where invoices come from"),
+    text: tr("An integration collects invoices from a website or an email account. The plus adds one.") },
+  { path: "#/collect", mark: () => firstShown(".cards .card", ".page-head"), title: tr("Collect new invoices"),
+    text: tr("Here you see what was collected, and start it by hand. It goes on in the background while you do something else.") },
+  { path: "#/inbox", mark: () => firstShown(".inbox-list .vendor-block", ".inbox-body .card"), title: tr("Review what arrives"),
+    text: tr("Invoices from emails and scans wait here. Check the values next to the PDF, then accept or ignore them.") },
+  { path: "#/invoices", mark: () => firstShown(".invoice-search")?.parentElement, title: tr("Find any invoice"),
+    text: tr("Accepted invoices are listed here. The search also looks inside the PDFs.") },
+  { path: "#/attention", mark: () => firstShown(".page-body > .card", ".page-body > .rows", ".page-head"), title: tr("See what needs you"),
+    text: tr("Unpaid or missing invoices and failed exports show up here, so you don’t have to look for them.") },
+  { path: "#/vendors", mark: () => firstShown(".page-body table tr:nth-child(2)", ".page-head"), title: tr("Know your vendors"),
+    text: tr("Here are the bank details and rules of each vendor. BillCraft warns you when an invoice shows another IBAN.") },
+  { when: opens("export"), path: "#/settings/export", mark: () => firstShown(".page .content .rows", ".page-head"), title: tr("Send invoices on"),
+    text: tr("Invoices can go to a folder, an accounting service or your ERP, also automatically.") },
+  { when: can("admin"), path: "#/settings/plugins", mark: () => firstShown(".plugin-toolbar", ".page-head"), title: tr("Add more with plugins"),
+    text: tr("Plugins connect more websites, accounting services and ERPs. Their updates appear here too.") },
+  { path: "#/invoices", mark: () => firstShown(".guide-button"), title: tr("That’s it"),
+    text: tr("You can open this guide again here at any time.") },
+];
+
+const newStops = () => [
+  { version: "2.17.0", path: S.state.person ? "#/account" : "#/settings/general", mark: () => firstShown(".language-choice")?.closest(".rowi"), title: tr("BillCraft speaks German"),
+    text: tr("You choose your language here. With your own sign-in, it applies on all your devices.") },
+  { version: "2.17.0", when: !!S.state.person, path: "#/account", mark: () => firstShown(".own-keys"), title: tr("Keys for programs and AI assistants"),
+    text: tr("With your own key, a program works in your name. You choose what it may do.") },
+  { version: "2.17.0", when: can("admin") && S.state.passwordProtected, path: "#/settings/people", mark: () => firstShown(".page .rows"), title: tr("More rights for editors"),
+    text: tr("An editor can get rights to single settings, such as tags or integrations, without becoming an administrator.") },
+];
+
+/** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */
+const versionNumbers = (version) => (version || "").match(/^(\d+)\.(\d+)\.(\d+)/)?.slice(1).map(Number) || [0, 0, 0];
+const newerVersion = (a, b) => {
+  const [left, right] = [versionNumbers(a), versionNumbers(b)];
+  const at = left.findIndex((number, i) => number !== right[i]);
+  return at >= 0 && left[at] > right[at];
+};
+const forThisPerson = (stops) => stops.filter((stop) => stop.when ?? true);
+/** The stops about the features that came after a version. */
+const stopsSince = (seen) => forThisPerson(newStops()).filter((stop) => newerVersion(stop.version, seen) && !newerVersion(stop.version, S.state.version));
+
+// The version up to which the person has seen or refused a guide. Without a sign-in, the browser remembers it.
+const guideSeen = () => S.state.person ? S.state.person.guide : localStorage.getItem("billcraft-guide") || "";
+async function keepGuideSeen() {
+  const version = versionNumbers(S.state.version).join(".");
+  if (!S.state.person) return localStorage.setItem("billcraft-guide", version);
+  S.state.person.guide = version;
+  await api("PUT", "/api/account/guide", { version });
+}
+
+/** A card in the sidebar. It covers nothing, and either answer removes it for good. */
+function guideOffer() {
+  if (!S.state) return null;
+  const seen = guideSeen();
+  const stops = seen ? stopsSince(seen) : forThisPerson(welcomeStops());
+  if (!stops.length) return null;
+  const title = seen ? tr("New in BillCraft") : tr("A quick look around?");
+  const answer = (show) => {
+    $(".guide-offer")?.remove();
+    keepGuideSeen().catch(fail);
+    if (show) startGuide(stops);
+  };
+  return h("section", { class: "guide-offer", "aria-label": title }, h("b", {}, title),
+    h("p", {}, seen ? stops.map((stop) => stop.title).join(" · ") : tr("See the most important pages in about a minute.")),
+    h("div", { class: "row" }, h("button", { class: "btn sm primary", onclick: () => answer(true) }, tr("Show me")), h("button", { class: "btn sm ghost", onclick: () => answer(false) }, tr("No thanks"))));
+}
+function guideButton() {
+  return h("button", { class: "icon-btn guide-button", title: tr("Guide"), "aria-label": tr("Guide"), onclick: (event) => {
+    const item = (label, stops) => stops.length ? h("button", { class: "mi", onclick: () => { close(); startGuide(stops); } }, label) : null;
+    // What is new stays here until the next version with new stops.
+    const known = stopsSince("");
+    const latest = known.reduce((newest, stop) => newerVersion(stop.version, newest) ? stop.version : newest, "");
+    const close = popup(event.currentTarget, [item(tr("Welcome guide"), forThisPerson(welcomeStops())), item(tr("What’s new"), known.filter((stop) => stop.version === latest))]);
+  } }, "?");
+}
+
+let guide = null;
+const GUIDE_GAP = 44, GUIDE_EDGE = 3, GUIDE_PAD = 6;
+
+function startGuide(stops) {
+  guide?.end();
+  const cameFrom = location.hash;
+  let at = 0, shown = "", frame = 0, settled = 0;
+  const marks = h("div", { class: "guide-marks", "aria-hidden": "true" });
+  const title = h("h2", { id: "guide-title" }), text = h("p", { id: "guide-text" }), count = h("span", { class: "guide-count" });
+  const end = () => {
+    cancelAnimationFrame(frame);
+    removeEventListener("keydown", keys, true);
+    guide = null;
+    document.documentElement.classList.remove("guide-open");
+    if (location.hash !== cameFrom) location.hash = cameFrom || "#/invoices";
+    // A second click on "Done" must not reach the page below.
+    layer.classList.add("guide-over");
+    setTimeout(() => layer.remove(), 400);
+  };
+  const go = (to) => {
+    if (to >= stops.length) return end();
+    if (to < 0) return;
+    at = to;
+    shown = "";
+    settled = performance.now() + 1500;
+    title.textContent = stops[at].title;
+    text.textContent = stops[at].text;
+    count.textContent = tr`${at + 1} of ${stops.length}`;
+    back.hidden = !at;
+    next.textContent = at === stops.length - 1 ? tr("Done") : tr("Next");
+    if (location.hash !== stops[at].path) location.hash = stops[at].path;
+    next.focus({ preventScroll: true });
+  };
+  const back = h("button", { class: "btn sm ghost", onclick: () => go(at - 1) }, tr("Back"));
+  const next = h("button", { class: "btn sm primary guide-next", onclick: () => go(at + 1) });
+  const close = h("button", { class: "icon-btn guide-close", title: tr("End the guide"), "aria-label": tr("End the guide"), onclick: end }, "×");
+  // It stays in one place, with its buttons at the bottom, so that Next is always under the mouse.
+  const card = h("div", { class: "guide-card" }, close, h("div", { "aria-live": "polite" }, title, text),
+    h("div", { class: "row" }, count, h("span", { class: "spacer" }), back, next));
+  const layer = h("div", { class: "guide", role: "dialog", "aria-modal": "true", "aria-labelledby": "guide-title", "aria-describedby": "guide-text" }, marks, card);
+  const keys = (event) => {
+    if (layer.hidden) return;
+    if (event.key === "Escape") end();
+    else if (event.key === "ArrowRight") go(at + 1);
+    else if (event.key === "ArrowLeft") go(at - 1);
+    else if (event.key === "Tab") {
+      const buttons = [close, back, next].filter((button) => !button.hidden);
+      const from = buttons.indexOf(document.activeElement);
+      buttons[(from + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  // The page below loads and changes by itself, so the marks follow it.
+  const follow = () => {
+    frame = requestAnimationFrame(follow);
+    // A question from a collection that runs comes first.
+    layer.hidden = !!$(".modal-back") || !!loginVisible;
+    if (layer.hidden) return;
+    const stop = stops[at], narrow = innerWidth <= 800, place = card.getBoundingClientRect();
+    const mark = location.hash === stop.path ? stop.mark() : null;
+    // Also again when something above it loads a little later. After that, the person can scroll.
+    if (mark && performance.now() < settled) {
+      const { top, bottom } = mark.getBoundingClientRect();
+      // In the middle, a small element is above the card.
+      if (top < 0 || bottom > place.top - GUIDE_GAP) mark.scrollIntoView({ block: bottom - top > innerHeight / 2 ? "start" : "center" });
+    }
+    const target = markedBox(mark, place);
+    // On a phone, the menu is far above the page.
+    const menu = narrow || mark?.closest(".side") ? null : markedBox($(`.side-nav a[href="${stop.path}"]`), place);
+    const now = JSON.stringify([target, menu, place, innerWidth, innerHeight]);
+    if (now === shown) return;
+    shown = now;
+    marks.innerHTML = guideMarks(target, menu, place);
+  };
+  document.documentElement.classList.add("guide-open");
+  document.body.append(layer);
+  addEventListener("keydown", keys, true);
+  guide = { end };
+  go(0);
+  follow();
+}
+
+/** The visible part of an element, with some space around it. A tall one ends above the card. */
+function markedBox(element, card) {
+  const r = element?.getBoundingClientRect();
+  if (!r?.width || !r.height) return null;
+  const left = Math.max(GUIDE_EDGE, r.left - GUIDE_PAD), right = Math.min(innerWidth - GUIDE_EDGE, r.right + GUIDE_PAD);
+  const top = Math.max(GUIDE_EDGE, r.top - GUIDE_PAD);
+  let bottom = Math.min(innerHeight - GUIDE_EDGE, r.bottom + GUIDE_PAD);
+  const above = card.top - GUIDE_GAP;
+  if (left < card.right && right > card.left && bottom > above && above - top >= GUIDE_GAP) bottom = above;
+  return right > left && bottom > top ? { x: left, y: top, w: right - left, h: bottom - top } : null;
+}
+
+/** The arrow from the card to the target, as a path. None if they are too close. */
+function guideArrow(box, card) {
+  const near = (value, from, size) => { const inset = Math.min(24, size / 2); return Math.max(from + inset, Math.min(value, from + size - inset)); };
+  const cx = card.left + card.width / 2, cy = card.top + card.height / 2, tip = 7;
+  const tx = near(cx, box.x, box.w), ty = near(cy, box.y, box.h);
+  const across = (from, to) => `M${from} ${cy}C${(from + to) / 2} ${cy} ${(from + to) / 2} ${ty} ${to} ${ty}`;
+  const upright = (from, to) => `M${cx} ${from}C${cx} ${(from + to) / 2} ${tx} ${(from + to) / 2} ${tx} ${to}`;
+  const room = 30;
+  if (box.x + box.w + room <= card.left) return across(card.left, box.x + box.w + tip);
+  if (box.x - room >= card.right) return across(card.right, box.x - tip);
+  if (box.y + box.h + room <= card.top) return upright(card.top, box.y + box.h + tip);
+  if (box.y - room >= card.bottom) return upright(card.bottom, box.y - tip);
+  return "";
+}
+
+function guideMarks(target, menu, card) {
+  const rect = (box, extra) => box ? `<rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="9" ${extra}/>` : "";
+  const arrow = target || menu ? guideArrow(target || menu, card) : "";
+  return `<svg width="100%" height="100%"><defs>
+    <mask id="guide-holes"><rect width="100%" height="100%" fill="#fff"/>${rect(target, 'fill="#000"')}${rect(menu, 'fill="#000"')}</mask>
+    <marker id="guide-tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M1 1 9 5 1 9"/></marker></defs>
+    <rect class="guide-shade" width="100%" height="100%" mask="url(#guide-holes)"/>
+    ${rect(menu, 'class="guide-menu"')}${rect(target, 'class="guide-box"')}${arrow && `<path class="guide-arrow" d="${arrow}" marker-end="url(#guide-tip)"/>`}</svg>`;
+}

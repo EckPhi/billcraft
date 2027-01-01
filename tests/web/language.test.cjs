@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { load, texts } = require('./language.cjs');
 
-const shown = texts(fs.readFileSync('web/app.js', 'utf8'));
+const shown = ['web/app.js', 'web/guide.js'].flatMap((file) => texts(fs.readFileSync(file, 'utf8')));
 const placeholders = (text) => [...new Set(text.match(/\{\d+\}/g))].sort().join();
 
 test('the texts of the interface are found, also inside of other texts', () => {

@@ -706,3 +706,26 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 
 /* A form that the person may only read. It takes part in the layout as if it were not there. */
 .read-only { display: contents; }
+
+/* The guide lies above everything, also above dialogs and messages. */
+.guide { position: fixed; inset: 0; z-index: 120; }
+.guide[hidden] { display: none; }
+.guide-over > * { display: none; }
+.guide-marks svg { position: absolute; inset: 0; display: block; }
+.guide-shade { fill: rgba(12, 10, 9, .5); }
+.guide-box, .guide-menu, .guide-arrow, #guide-tip path { fill: none; stroke: var(--green); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.guide-menu { stroke-width: 1.5; stroke-dasharray: 5 4; }
+.guide-arrow, #guide-tip path { stroke: #fff; }
+/* Fixed at the bottom, so a longer text moves only the top. The last button keeps its place and width. */
+.guide-card { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); width: min(400px, calc(100vw - 24px)); padding: 16px 18px 14px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 60px rgba(0, 0, 0, .3); }
+.guide-card h2 { margin: 0 28px 6px 0; font-size: 16px; }
+.guide-card p { margin: 0 0 14px; line-height: 1.45; }
+.guide-card .btn[hidden] { display: none; }
+.guide-next { min-width: 84px; justify-content: center; }
+.guide-count { color: var(--muted-fg); font-size: 12px; }
+.guide-close { position: absolute; right: 8px; top: 8px; font-size: 20px; line-height: 1; }
+.guide-offer { margin: 0 10px 8px; padding: 12px; border: 1px solid var(--green); border-radius: 10px; background: var(--bg); }
+.guide-offer p { margin: 2px 0 10px; font-size: 13px; color: var(--muted-fg); }
+/* Room to scroll the end of a page above the card. */
+.guide-open :is(.main > .page-body:not(.inbox-body), .page > .content) { padding-bottom: 50vh; }
+@media (max-width: 800px) { .guide-card { bottom: 12px; } .guide-open #root:not(:has(.inbox-shell)) { padding-bottom: 50vh; } }

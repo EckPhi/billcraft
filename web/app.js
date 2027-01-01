@@ -863,16 +863,18 @@ function mainSidebar() {
       sideNavLink("#/vendors", icon("users"), tr("Vendors"), a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
       sideNavLink("#/collect", icon("radar"), tr("Collect"), a === "collect", S.state?.running ? h("span", { class: "badge green" }, tr("Running")) : null),
       missingGroupLinks(a),
-      h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), may("integrations:change") ? h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")) : null),
+      h("div", { class: "side-head side-integrations" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), may("integrations:change") ? h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus")) : null),
       invoiceSourceFilters(),
       S.integrations.length || !may("integrations:change") ? null : h("div", { class: "muted small", style: "padding:4px 10px" }, tr("Start syncing your email account, or add a web portal.")),
     ),
     h("div", { class: "side-nav", style: "flex:none;padding-bottom:6px" }, sideNavLink("#/deleted", icon("trash"), tr("Recently Deleted"), a === "deleted", c.deleted ? h("span", { class: "badge" }, c.deleted) : null)),
     S.state?.credentialStorage?.unreadable.length || S.state?.credentialStorage?.status === "locked"
       ? h("a", { class: "notice", style: "margin:0 10px 8px", href: "#/settings/server" }, S.state.credentialStorage.unreadable.length ? tr("Some saved credentials cannot be read") : tr("Credentials cannot be saved")) : null,
+    guideOffer(),
     h("div", { class: "side-release" }, newerReleaseNotice(S.state?.newerRelease)),
     h("div", { class: "side-foot" }, h("img", { src: iconUrl(), alt: "" }), S.state?.person ? h("a", { href: "#/account", style: "flex:1;min-width:0;text-decoration:none;color:inherit", title: tr("Your account") }, h("b", {}, S.state.person.name), h("div", { class: "muted small" }, ROLE_LABELS[S.state.role]))
         : h("div", { style: "flex:1" }, h("b", {}, "BillCraft"), h("div", { class: "muted small" }, S.state?.schedule?.enabled ? tr`Collects every ${S.state.schedule.every_hours} h` : tr("Automatic collecting off"))),
+      guideButton(),
       S.state?.passwordProtected ? h("button", { class: "btn sm ghost", onclick: signOut }, tr("Sign out")) : null));
 }
 function mainShell(content, className = "") { return h("div", { class: `shell ${className}`.trim() }, mainSidebar(), content); }
@@ -6765,7 +6767,7 @@ function ownKeys() {
     if (!keys.length) list.append(h("p", { class: "muted", style: "padding:0 18px" }, tr("No keys yet.")));
   };
   queueMicrotask(() => refresh().catch(fail));
-  return h("section", { class: "settings-section", style: "margin-top:24px" },
+  return h("section", { class: "settings-section own-keys", style: "margin-top:24px" },
     h("div", { class: "section-title" }, icon("code"), tr("Keys for programs and AI assistants"), h("span", { style: "flex:1" }), h("button", { class: "btn sm primary", onclick: () => keyDialog(null, refresh) }, icon("plus"), tr("New key"))),
     h("p", { class: "muted" }, tr("With a key, a program works in your name, such as the command line tool, an AI assistant or your own script. It may do what you choose here, and never more than you.")), list);
 }
@@ -6845,7 +6847,7 @@ function languageChoice(attrs) {
       location.reload();
     } catch (error) { fail(error); choice.value = language; choice.disabled = false; }
   };
-  const choice = sel(language, Object.entries(LANGUAGES), { "aria-label": tr("Language"), ...attrs, onchange: () => {
+  const choice = sel(language, Object.entries(LANGUAGES), { class: "language-choice", "aria-label": tr("Language"), ...attrs, onchange: () => {
     const wanted = choice.value;
     // The page opens again, which drops changes that are not saved.
     if (!S.ui.inboxInvoiceDrafts.size && ![...paymentDrafts.values()].some((draft) => Object.keys(draft.changes).length)) return choose(wanted);
