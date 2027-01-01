@@ -934,6 +934,7 @@ async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
     for change in [
         json!({"iban": ""}),
         json!({"bic": "X"}),
+        json!({"other_accounts": []}),
         json!({"acceptance": "auto_accepted"}),
         json!({"sender_addresses": ["a@example.com"]}),
         json!({"price_notice": "off"}),
@@ -951,6 +952,13 @@ async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
     let reviewed = json!({"invoice_ocr_reviewed": ["type"]});
     let (status, _) = call(&edit, "PATCH", "/api/documents/x", reviewed).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+    store.update(|state| {
+        let account = crate::model::BankAccount {
+            iban: "DE89370400440532013000".into(),
+            bic: String::new(),
+        };
+        state.vendors[0].profile.add_account(account);
+    });
     let (_, vendors) = call(&edit, "GET", "/api/vendors", Value::Null).await;
     assert!(vendors.contains("Acme Ltd") && !vendors.contains("iban"));
     let stored = store.read(|state| state.vendors[0].profile.iban.clone());

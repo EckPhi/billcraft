@@ -1712,18 +1712,18 @@ fn safe_document(doc: &Document) -> Value {
         "tags": doc.tags, "test": doc.provider == crate::test_invoices::KIND && crate::test_invoices::expected(doc).is_some()})
 }
 
-/// Whether a document shows another IBAN than the one saved for its vendor.
+/// Whether a document shows another IBAN than those saved for its vendor.
 fn compare_iban(web: &Web, doc: &Document) -> crate::iban_check::Comparison {
-    let saved = web.app.store.read(|s| {
+    let profile = web.app.store.read(|s| {
         let mut vendors = s.vendors.iter();
         let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
-        vendor.map_or_else(String::new, |vendor| vendor.profile.iban.clone())
+        vendor.map(|vendor| vendor.profile.clone())
     });
-    if saved.is_empty() {
+    let Some(profile) = profile.filter(|profile| profile.ibans().next().is_some()) else {
         return crate::iban_check::Comparison::Fine;
-    }
+    };
     let found = crate::iban_check::of_document(&web.app.store, doc);
-    crate::iban_check::compare(&saved, found.as_deref())
+    crate::iban_check::compare(&profile, found.as_deref())
 }
 
 /// One document as automation sees it, with its questions. Whoever may accept it also gets the
@@ -1759,7 +1759,7 @@ fn check_automatic_accept(web: &Web, docs: &[Document]) -> Result<(), (StatusCod
             Comparison::Differs => {
                 return Err(err(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    format!("{} shows another IBAN than the one saved for its vendor. Only a person can do this, in the web interface", doc.id),
+                    format!("{} shows another IBAN than those saved for its vendor. Only a person can do this, in the web interface", doc.id),
                 ))
             }
             Comparison::Unknown => {

@@ -175,7 +175,7 @@ fn automation_may(
     if credential.is_none() {
         return Ok(());
     }
-    if input.iban.is_some() || input.bic.is_some() {
+    if input.iban.is_some() || input.bic.is_some() || input.other_accounts.is_some() {
         return Err(people_only("bank details"));
     }
     if input.domains.is_some()
@@ -188,12 +188,13 @@ fn automation_may(
     Ok(())
 }
 
-/// Automation does not see the account of a vendor.
+/// Automation does not see the accounts of a vendor.
 fn view_for(credential: &Option<Extension<Credential>>, vendor: &Vendor) -> Value {
     let mut value = view(vendor);
     if let (Some(_), Some(fields)) = (credential, value.as_object_mut()) {
         fields.remove("iban");
         fields.remove("bic");
+        fields.remove("other_accounts");
     }
     value
 }
