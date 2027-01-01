@@ -553,7 +553,8 @@ fn add_scalar(
 }
 
 /// A total without a clear label: the amount to pay, if the items or the tax add up to it, so that
-/// nothing was paid before. Or else a price that is the sum of all items and the highest amount.
+/// nothing was paid before. Or else a price that is the sum of all items. A higher amount on the
+/// pages can be the real total.
 pub(super) fn unlabelled_total(pages: &[layout::Page]) -> Option<(String, Evidence)> {
     #[derive(Default)]
     struct Only(Option<(String, Evidence)>, bool);
@@ -589,11 +590,9 @@ pub(super) fn unlabelled_total(pages: &[layout::Page]) -> Option<(String, Eviden
             }
         }
     }
-    let payable = payable.value().filter(|(value, _)| sums.contain(value));
-    payable.or_else(|| {
-        let weak = weak.value();
-        weak.filter(|(value, _)| sums.contain(value) && sums.highest(value))
-    })
+    let proven = |(value, _): &(String, Evidence)| sums.contain(value) && sums.highest(value);
+    let payable = payable.value().filter(proven);
+    payable.or_else(|| weak.value().filter(proven))
 }
 
 pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions {

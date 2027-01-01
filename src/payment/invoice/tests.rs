@@ -663,6 +663,21 @@ Testlampe aus Holz                                      1       -35,00 €      
 }
 
 #[test]
+fn the_rest_after_a_part_payment_is_not_the_total() {
+    check(
+        "\
+Schlussrechnung
+Summe                      1.200,00 €
+abzgl. Anzahlung             600,00 €
+Zahlbetrag                   600,00 €
+USt. %   Netto      USt.
+20%      500,00 €   100,00 €
+",
+        &[("balance", "600"), ("currency", "EUR")],
+    );
+}
+
+#[test]
 fn a_shop_invoice_with_a_net_and_a_gross_total_price() {
     check(
         "\
