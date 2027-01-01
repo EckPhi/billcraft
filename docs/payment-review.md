@@ -131,6 +131,21 @@ There you can also let Auto Accept leave such invoices in the Inbox. This is off
 reason ends, for example because the service period is read later, Auto Accept goes on. It only works if BillCraft can
 read the total in the PDF. For one vendor, choose **Vendors → Edit → Much higher invoices → Do not point out**.
 
+## Accepted invoices without a total
+
+Some websites do not tell the total of an invoice, and nobody sees such an invoice in the Inbox. Without a total, it
+can't be sent to the ERP. **Open Issues** lists these invoices under **No total**.
+
+Choose **Fill in totals** there. BillCraft reads the totals and currencies in the PDFs and shows each one with the line
+it was printed in. Compare them with the PDF, correct or untick what is wrong, and save. Nothing is saved before that.
+
+- **No clear total.** If a PDF shows several totals or none, the field stays empty and you can enter the total yourself.
+- **Credit notes.** Their total is saved without a minus, because the type already says that it is a credit note. If the
+  total of an invoice is negative, the field stays empty, because the document may be a credit note.
+- **After saving.** The invoices are not sent by this step itself. If automatic sending to the ERP is on, it
+  can take those that it was waiting for.
+- **Up to 200 invoices** are shown at once. Those whose PDF shows a clear total come first. Open the list again for the rest.
+
 ## E-invoices
 
 Some invoices carry their data in a form that a program can read. BillCraft reads ZUGFeRD and Factur-X, where the

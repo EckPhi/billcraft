@@ -4093,7 +4093,7 @@ function itemText(it) {
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
   overdue: ["Overdue", "red"], partly_paid: ["Partly paid", "amber"], not_due: ["Not due yet", ""], no_due_date: ["Unpaid without a due date", "amber"],
-  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], higher_price: ["Higher than usual", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_invoice: ["Missing invoice", "amber"],
+  overpaid: ["Overpaid", "amber"], payment_unknown: ["Payment unknown", "amber"], type_question: ["Invoice or credit note?", "amber"], same_invoice: ["Same invoice twice?", "amber"], higher_price: ["Higher than usual", "amber"], missing_tag: ["Missing tag", "amber"], missing_pdf: ["Missing PDF", "red"], missing_total: ["No total", "amber"], missing_invoice: ["Missing invoice", "amber"],
   export_failed: ["Export failed", "red"], monthly_export: ["Monthly export", "amber"], erp_sync: ["ERP record", "amber"], vendor_sync: ["Vendor in the ERP", "amber"], erp_key: ["ERP key expires", "red"], bank_data: ["Bank data", "amber"], collection: ["Collecting", "red"], plugin_missing: ["Plugin not installed", "red"], backup: ["Backup", "red"],
 };
 const ISSUE_SHOW = [["open", "Open"], ["acknowledged", "Acknowledged"], ["ignored", "Ignored"], ["", "All"]];
@@ -4104,7 +4104,7 @@ function attentionPage() {
   const view = S.ui.attention;
   const body = h("div", { class: "page-body" }, h("p", { class: "muted" }, "Loading…"));
   const active = () => org === currentOrg && body.isConnected;
-  const show = (data) => { view.data = data; body.replaceChildren(...issueList(data, view, { redraw: () => show(view.data), decide })); };
+  const show = (data) => { view.data = data; body.replaceChildren(...issueList(data, view, { redraw: () => show(view.data), decide, reload: load })); };
   const load = async () => {
     try {
       const data = await api("GET", "/api/attention");
@@ -4147,7 +4147,7 @@ function typeCheckSummary({ checked, questions, unread }) {
     unread ? `${count(unread)} could not be read completely` : null].filter(Boolean).join(". ");
 }
 
-function issueList(data, view, { redraw, decide }) {
+function issueList(data, view, { redraw, decide, reload }) {
   const { issues, totals, payments } = data;
   const tags = new Map(issues.flatMap((issue) => issue.tags.map((tag) => [tag.id, tag.name])));
   const months = [...new Set(issues.flatMap((issue) => issue.months))].sort().reverse();
@@ -4166,7 +4166,8 @@ function issueList(data, view, { redraw, decide }) {
   const count = (number, one, many) => `${number} ${number === 1 ? one : many}`;
   const groups = Object.entries(ISSUE_KINDS).map(([kind, [label, color]]) => {
     const rows = shown.filter((issue) => issue.kind === kind);
-    return rows.length ? h("section", { style: "margin-bottom:16px" }, h("div", { class: "section-title" }, label, " ", h("span", { class: `badge ${color}` }, rows.length)),
+    return rows.length ? h("section", { style: "margin-bottom:16px" }, h("div", { class: "section-title" }, label, " ", h("span", { class: `badge ${color}` }, rows.length),
+        kind === "missing_total" && can("editor") ? h("button", { class: "btn sm", style: "margin-left:8px", onclick: () => fillTotals(reload) }, "Fill in totals") : null),
       h("div", { class: "rows" }, rows.map((issue) => issueRow(issue, decide)))) : null;
   });
   return [
@@ -4179,6 +4180,50 @@ function issueList(data, view, { redraw, decide }) {
     shown.length ? null : h("div", { class: "card empty" }, h("h3", {}, issues.length ? "Nothing matches these filters" : "Nothing needs your attention")),
     ...groups,
   ].filter(Boolean);
+}
+
+/** Shows the totals that the PDFs of accepted invoices print, and saves the ones that a person ticks. */
+async function fillTotals(saved) {
+  const org = currentOrg;
+  const list = await api("GET", "/api/documents/missing-totals").catch((error) => { fail(error); });
+  if (!list || org !== currentOrg) return;
+  const entries = list.rows.map((row) => {
+    const name = [row.vendor || "Unknown Vendor", row.number].filter(Boolean).join(" ");
+    const entry = { id: row.id, name,
+      amount: () => entry.total.value.trim().replace(/^(-?\d+),(\d{1,2})$/, "$1.$2"),
+      valid: () => /^-?\d+(\.\d+)?$/.test(entry.amount()) && /^[A-Z]{3}$/.test(entry.currency.value.trim().toUpperCase()) };
+    // What a person types is meant to be saved.
+    const typed = () => { entry.tick.checked = Boolean(entry.valid()); };
+    entry.total = inp(/^\d+(\.\d)?$/.test(row.total || "") ? Number(row.total).toFixed(2) : row.total || "", { "aria-label": `Total of ${name}`, inputmode: "decimal", placeholder: "0.00", style: "width:110px", oninput: typed });
+    entry.currency = inp(row.currency || "", { "aria-label": `Currency of ${name}`, maxlength: 3, placeholder: "EUR", style: "width:64px", oninput: typed });
+    entry.tick = h("input", { type: "checkbox", "aria-label": `Save the total of ${name}`, checked: Boolean(entry.valid()) });
+    const source = row.evidence;
+    entry.element = h("tr", {}, h("td", {}, entry.tick),
+      h("td", {}, h("b", {}, row.vendor || "Unknown Vendor"), h("div", { class: "small" }, [row.number, fmtDate(row.date), row.type === "refund" ? "Credit note" : null].filter(Boolean).join(" · "))),
+      h("td", {}, h("div", { class: "row" }, entry.total, entry.currency), row.problem ? h("div", { class: "small" }, row.problem) : null),
+      h("td", {}, source ? h("div", { class: "muted small payment-quote" }, source.quote.replace(/\s+/g, " ")) : null,
+        row.ocr ? h("div", { class: "small" }, "Read from a scan") : null,
+        source ? h("button", { type: "button", class: "btn sm", onclick: () => paymentSource({ id: row.id }, source, org, null, "Invoice source") }, `Page ${source.page}`)
+          : h("a", { class: "btn sm", href: `/api/documents/${encodeURIComponent(row.id)}/pdf`, target: "_blank", rel: "noreferrer" }, "Open PDF")));
+    return entry;
+  });
+  modal("Fill in totals", [
+    h("p", {}, "This is what BillCraft read in the PDFs. Compare each total with its line and correct or untick what is wrong. Only ticked invoices are saved."),
+    list.count > entries.length ? h("p", { class: "muted small" }, `The first ${entries.length} of ${list.count} invoices. Open this list again for the rest.`) : null,
+    h("div", { class: "payment-table-scroll" }, h("table", { class: "payment-table totals-table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Save"), h("th", {}, "Invoice"), h("th", {}, "Total"), h("th", {}, "In the PDF"))),
+      h("tbody", {}, entries.map((entry) => entry.element)))),
+  ], [{ label: "Save ticked totals", class: "primary", onclick: async () => {
+    const ticked = entries.filter((entry) => entry.tick.checked);
+    if (!ticked.length) throw new Error("Tick the invoices to save");
+    const wrong = ticked.find((entry) => !entry.valid());
+    if (wrong) throw new Error(`${wrong.name} needs a total such as 12.50 and a currency such as EUR`);
+    const totals = ticked.map((entry) => ({ id: entry.id, total: entry.amount(), currency: entry.currency.value.trim().toUpperCase() }));
+    const done = await api("POST", "/api/documents/missing-totals", { totals });
+    toast(`${done.saved} ${done.saved === 1 ? "total" : "totals"} saved`);
+    await reload("docs");
+    await saved();
+  } }], true);
 }
 
 function issueRow(issue, decide) {

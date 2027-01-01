@@ -439,7 +439,9 @@ fn one_page(text: &str, turned: bool) -> Option<Page> {
 
 /// Compares without spaces, because a quote keeps the columns of its line apart with them.
 fn find(words: &mut [Word], quote: &str) -> Option<[f64; 4]> {
-    let compact = |text: &str| -> String { text.split_whitespace().collect() };
+    // Some fonts give a control character instead of a space.
+    let printed = |c: &char| !c.is_whitespace() && !c.is_control();
+    let compact = |text: &str| -> String { text.chars().filter(printed).collect() };
     let quote = compact(quote);
     if quote.is_empty() || words.len() > MAX_WORDS {
         return None;
