@@ -6,12 +6,14 @@ mod details;
 #[cfg(test)]
 #[path = "invoice/tests.rs"]
 mod layouts;
+mod method;
 mod period;
 mod sender;
 pub(super) use details::scalar_from_quote;
 pub(crate) use details::{
     details_from_layout, is_detail_label, is_table_header, DetailedSuggestions,
 };
+pub(crate) use method::suggest as suggest_method;
 /// Whether the text is the heading of a credit note.
 pub(crate) fn credit_note_heading(text: &str) -> bool {
     credit::heading(text)

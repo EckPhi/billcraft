@@ -32,6 +32,7 @@ fn both_syntaxes_give_the_same_fields() {
                 recipient: some("Beispiel OG"),
                 order: some("PO-7"),
                 payee: None,
+                means: vec!["58".into()],
                 accounts: vec![Account {
                     iban: "AT611904300234573201".into(),
                     bic: (name == "cii-invoice").then(|| "BKAUATWW".into()),
@@ -402,4 +403,21 @@ fn the_period_of_the_data_replaces_the_printed_one() {
     assert_eq!(read(Field::ServiceStart), "2026-11-01");
     assert_eq!(read(Field::ServiceEnd), "2026-11-30");
     assert_eq!(with("2026-12-01").period, None);
+}
+
+#[test]
+fn the_payment_means_and_the_open_amount_say_how_an_invoice_is_paid() {
+    let method = |change: &dyn Fn(&mut EInvoice)| {
+        let mut invoice = parse(&fixture("cii-invoice")).unwrap();
+        change(&mut invoice);
+        invoice.payment_method().map(|method| method.value)
+    };
+    assert_eq!(method(&|_| {}).as_deref(), Some("transfer"));
+    let debit = method(&|invoice| invoice.means = vec!["59".into()]);
+    assert_eq!(debit.as_deref(), Some("direct_debit"));
+    let both = method(&|invoice| invoice.means = vec!["58".into(), "59".into()]);
+    assert_eq!(both, None);
+    assert_eq!(method(&|invoice| invoice.means.clear()), None);
+    let paid = method(&|invoice| invoice.payable = Some("0.00".into()));
+    assert_eq!(paid.as_deref(), Some("paid"));
 }

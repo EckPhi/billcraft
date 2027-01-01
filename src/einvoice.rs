@@ -53,6 +53,9 @@ pub struct EInvoice {
     /// Who gets the money, if it is not the supplier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payee: Option<String>,
+    /// The codes for the payment means (UNTDID 4461).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub means: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<Account>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +303,11 @@ fn bank(field: &str, raw: Option<String>) -> Option<String> {
     crate::payment::normalize(field, &raw?)
 }
 
+fn means(means: Vec<Node>, code: &str) -> Vec<String> {
+    let codes = means.into_iter().filter_map(|means| text(means, &[code]));
+    codes.take(MAX_ACCOUNTS).collect()
+}
+
 fn accounts(means: Vec<Node>, iban: &[&str], bic: &[&str]) -> Vec<Account> {
     let mut found: Vec<Account> = Vec::new();
     for means in means {
@@ -432,6 +440,10 @@ fn cii(root: Node) -> EInvoice {
             &["BuyerOrderReferencedDocument", "IssuerAssignedID"],
         ),
         payee: text(settlement, &["PayeeTradeParty", "Name"]),
+        means: means(
+            all(settlement, &["SpecifiedTradeSettlementPaymentMeans"]),
+            "TypeCode",
+        ),
         accounts: accounts(
             all(settlement, &["SpecifiedTradeSettlementPaymentMeans"]),
             &["PayeePartyCreditorFinancialAccount", "IBANID"],
@@ -526,6 +538,7 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
         order: here(&["OrderReference", "ID"]),
         payee: here(&["PayeeParty", "PartyName", "Name"])
             .or_else(|| here(&["PayeeParty", "PartyLegalEntity", "RegistrationName"])),
+        means: means(all(root, &["PaymentMeans"]), "PaymentMeansCode"),
         accounts: accounts(
             all(root, &["PaymentMeans"]),
             &["PayeeFinancialAccount", "ID"],
@@ -703,6 +716,24 @@ impl EInvoice {
         .into_iter()
         .filter_map(|(field, value)| Some((field.into(), self.suggestion(value.as_deref()?))))
         .collect()
+    }
+
+    /// How the invoice gets paid. An amount of zero that is left to pay counts before the codes.
+    pub fn payment_method(&self) -> Option<crate::payment::invoice::Suggestion> {
+        use crate::invoice_details::PaymentMethod;
+        let zero = |amount: &Option<String>| Some(amount.as_ref()?.parse::<f64>().ok()? == 0.0);
+        let method = if zero(&self.payable) == Some(true) && zero(&self.total) == Some(false) {
+            PaymentMethod::Paid
+        } else {
+            let mut methods = self.means.iter().map(|code| match code.as_str() {
+                "49" | "59" => Some(PaymentMethod::DirectDebit),
+                "30" | "31" | "42" | "58" => Some(PaymentMethod::Transfer),
+                _ => None,
+            });
+            let first = methods.next()??;
+            methods.all(|other| other == Some(first)).then_some(first)?
+        };
+        Some(self.suggestion(method.key()))
     }
 
     fn suggestion(&self, value: &str) -> crate::payment::invoice::Suggestion {

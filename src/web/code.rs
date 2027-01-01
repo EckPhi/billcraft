@@ -1,6 +1,7 @@
 //! The QR code to pay an invoice, or why there is none.
 use super::*;
 use crate::financial::{bank::due, vendors};
+use crate::invoice_details::PaymentMethod;
 use crate::payment::{code, normalize};
 
 pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
@@ -11,9 +12,16 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     if let Some(problem) = unsuitable(store, &doc).or(due.stop.map(str::to_owned)) {
         return none(vec![problem]);
     }
-    let empty = BTreeMap::new();
     let review = doc.payment_review.as_ref();
-    let fields = review.map_or(&empty, |review| &review.fields);
+    let mut fields = review.map_or_else(BTreeMap::new, |review| review.fields.clone());
+    let saved = |name: &str| fields.get(name).is_some_and(Option::is_some);
+    let mut from_vendor = false;
+    // The vendor gets the money, unless the invoice names somebody else.
+    if !saved("payee") && doc.vendor_id.is_some() && !doc.vendor.is_empty() {
+        fields.insert("payee".into(), Some(doc.vendor.clone()));
+        from_vendor = true;
+    }
+    let fields = &fields;
     let open = due.open.as_ref();
     let mut problems = Vec::new();
     if let Some(open) = open.filter(|open| open.currency != "EUR") {
@@ -84,7 +92,11 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             None => notes.push("The amount is what the ERP has open.".into()),
         }
     }
-    if collected(&web, &doc)? {
+    if from_vendor {
+        notes.push("No payee is saved, so the code has the name of the vendor.".into());
+    }
+    let method = doc.invoice_details.payment_method();
+    if method.is_none() && collected(&web, &doc)? {
         notes.push("The invoice mentions direct debit or prior payment. Check whether a transfer is required.".into());
     }
     if transfer.reference.is_some() && saved("remittance") {
@@ -134,6 +146,13 @@ fn unsuitable(store: &crate::store::Store, doc: &Document) -> Option<String> {
     }
     if doc.status == DocStatus::Ignored {
         return Some("The document is ignored.".into());
+    }
+    match doc.invoice_details.payment_method() {
+        Some(PaymentMethod::DirectDebit) => {
+            return Some("The vendor collects the amount by direct debit.".into())
+        }
+        Some(PaymentMethod::Paid) => return Some("The invoice is already paid.".into()),
+        Some(PaymentMethod::Transfer) | None => {}
     }
     let question = crate::type_check::open(doc).map(|open| open.reason());
     // The question is saved in one of the documents, but the other one could be paid already.
