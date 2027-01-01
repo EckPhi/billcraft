@@ -17,14 +17,18 @@ fn view(vendor: &Vendor) -> Value {
     value
 }
 
-pub(super) async fn list(State(web): S, headers: HeaderMap) -> ApiResult {
+pub(super) async fn list(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
     let org = org_of(&web, &headers)?;
     Ok(Json(web.app.store.read(|s| {
         json!(s
             .vendors
             .iter()
             .filter(|vendor| vendor.org_id == org.id)
-            .map(view)
+            .map(|vendor| view_for(&credential, vendor))
             .collect::<Vec<_>>())
     })))
 }
@@ -140,6 +144,38 @@ impl VendorInput {
     }
 }
 
+/// Someone who could change an account or what is accepted without review could redirect payments,
+/// so automation never may.
+fn automation_may(
+    credential: &Option<Extension<Credential>>,
+    input: &VendorInput,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if credential.is_none() {
+        return Ok(());
+    }
+    if input.iban.is_some() || input.bic.is_some() {
+        return Err(people_only("bank details"));
+    }
+    if input.domains.is_some()
+        || input.sender_addresses.is_some()
+        || input.rhythm.is_some()
+        || input.price_notice.is_some()
+    {
+        return Err(people_only("how invoices of a vendor are checked"));
+    }
+    Ok(())
+}
+
+/// Automation does not see the account of a vendor.
+fn view_for(credential: &Option<Extension<Credential>>, vendor: &Vendor) -> Value {
+    let mut value = view(vendor);
+    if let (Some(_), Some(fields)) = (credential, value.as_object_mut()) {
+        fields.remove("iban");
+        fields.remove("bic");
+    }
+    value
+}
+
 #[derive(Deserialize)]
 pub(super) struct NewVendor {
     #[serde(flatten)]
@@ -167,9 +203,14 @@ fn valid_source(source: &RegisterSource) -> bool {
 pub(super) async fn create(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<NewVendor>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    automation_may(&credential, &input.profile)?;
+    if credential.is_some() && input.register_source.is_some() {
+        return Err(people_only("the register source"));
+    }
     if input
         .register_source
         .as_ref()
@@ -182,7 +223,7 @@ pub(super) async fn create(
         .store
         .update_documents(|state| input.profile.create(&org.id, input.register_source, state))
         .map_err(storage_failure)??;
-    Ok(Json(view(&vendor)))
+    Ok(Json(view_for(&credential, &vendor)))
 }
 
 #[derive(Deserialize)]
@@ -201,9 +242,14 @@ pub(super) async fn edit(
     State(web): S,
     headers: HeaderMap,
     Path(id): Path<String>,
+    credential: Option<Extension<Credential>>,
     Json(input): Json<VendorEdit>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    automation_may(&credential, &input.profile)?;
+    if credential.is_some() && (input.acceptance.is_some() || input.remove_register_source) {
+        return Err(people_only("how invoices of a vendor are accepted"));
+    }
     // Read before the change, because reading texts would hold up everyone else.
     let ibans: std::collections::HashMap<String, Option<Vec<String>>> =
         if input.acceptance == Some(Acceptance::AutoAccepted) {

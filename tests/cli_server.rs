@@ -254,3 +254,128 @@ async fn opted_in_scans_missing_a_required_tag_are_held_not_exported() {
     assert_eq!(held["review"], "accepted");
     assert_eq!(held["export"], "held_for_tag");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invoice_is_reviewed_without_the_web_page() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let (org, token) = provision(&server, &["read", "edit", "erp", "upload"]).await;
+    let (cookie, _) = admin(&server).await;
+    let tag = reqwest::Client::new()
+        .post(format!("{}/api/tags", server.url))
+        .header("cookie", &cookie)
+        .header("X-Org", &org)
+        .json(&json!({"name": "House"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(tag.status().is_success());
+    let cli = Cli::new(&token);
+    cli.add_profile("test", &server.url, &org);
+    cli.json(&["profile", "default", "test"], 0);
+    let pdf = cli.file("one.pdf", "%PDF-1.4\n% review me\n");
+    let uploaded = cli.upload(&pdf, None, false);
+    let id = uploaded["document_id"].as_str().unwrap();
+
+    let inbox = cli.json(&["invoices", "list", "--status", "pending"], 0);
+    assert_eq!(inbox["invoices"][0]["id"], id);
+    let waits_for = json!(["missing vendor, number, date, total, currency"]);
+    assert_eq!(inbox["invoices"][0]["waits_for"], waits_for);
+    let shown = cli.json(&["invoices", "show", id], 0);
+    assert_eq!(shown["invoice"]["source"], "scan");
+    assert_eq!(
+        shown["missing"],
+        json!(["vendor", "number", "date", "total", "currency"])
+    );
+    assert_eq!(shown["erp"]["erps"], json!([]));
+    assert_eq!(shown["erp"]["bank"], Value::Null);
+
+    cli.fails(&["invoices", "ignore", id, "wrong"], 5, "not_found");
+    // Nothing is accepted without its values, and a typing mistake creates no vendor.
+    cli.fails(&["invoices", "accept", id], 2, "rejected");
+    cli.fails(&["invoices", "set", id, "--vendor", "Acme"], 5, "not_found");
+    cli.fails(&["invoices", "set", id, "--tag", "Huose"], 5, "not_found");
+    let wrong = cli.json(&["invoices", "set", id, "--date", "1.2.2026"], 2);
+    let message = wrong["error"]["message"].as_str().unwrap();
+    assert!(message.contains("must look like 2025-01-31"), "{message}");
+    let set = [
+        "invoices",
+        "set",
+        id,
+        "--vendor",
+        "Acme",
+        "--new-vendor",
+        "--number",
+        "A-1",
+        "--date",
+        "2026-12-01",
+        "--total",
+        "120.00",
+        "--net",
+        "100.00",
+        "--taxes",
+        "20:100.00:20.00",
+        "--currency",
+        "EUR",
+        "--payment",
+        "direct_debit",
+        "--tag",
+        "house",
+    ];
+    let saved = cli.json(&set, 0);
+    assert_eq!(saved["missing"], json!([]));
+    assert_eq!(saved["invoice"]["amount"], 120.0);
+    assert_eq!(saved["tags"], json!(["House"]));
+    assert_eq!(saved["details"]["fields"]["subtotal"], "100.00");
+    assert_eq!(saved["details"]["tax_breakdown"][0]["tax_amount"], "20.00");
+
+    let accepted = cli.json(&["invoices", "accept", id], 0);
+    assert_eq!(accepted["changed"], 1);
+    let found = cli.json(&["invoices", "list", "--search", "acme"], 0);
+    assert_eq!(found["total"], 1);
+    let credit = [
+        "invoices", "set", id, "--total", "-5.00", "--type", "refund",
+    ];
+    let credit = cli.json(&credit, 0);
+    assert_eq!(credit["invoice"]["amount"], -5.0);
+    assert_eq!(credit["invoice"]["type"], "refund");
+
+    let file = cli.dir.path().join("saved.pdf");
+    let download = ["invoices", "pdf", id, "--output", file.to_str().unwrap()];
+    cli.json(&download, 0);
+    assert!(std::fs::read(&file).unwrap().starts_with(b"%PDF-"));
+    // An existing file is never replaced.
+    cli.fails(&download, 2, "usage");
+    cli.json(&["invoices", "text", id], 0);
+
+    cli.json(&["vendors", "set", "acme", "--website", "acme.example"], 0);
+    let vendors = cli.json(&["vendors", "list"], 0);
+    assert_eq!(vendors["vendors"][0]["website"], "acme.example");
+    assert_eq!(cli.json(&["tags", "list"], 0)["tags"][0]["label"], "House");
+    cli.json(&["questions", "list"], 0);
+    cli.fails(
+        &["questions", "answer", "x:y", "--decision", "reopen"],
+        5,
+        "not_found",
+    );
+    assert_eq!(cli.json(&["erp", "list"], 0)["connections"], json!([]));
+    let states = cli.json(&["erp", "status"], 0);
+    assert_eq!(states["bank_data"], "not_permitted");
+    assert_eq!(states["invoices"][0]["id"], id);
+    cli.fails(&["erp", "status", id, "no-such-id"], 5, "not_found");
+    cli.fails(&["erp", "preview", id], 5, "not_found");
+    cli.fails(&["invoices", "show", "no-such-id"], 5, "not_found");
+    cli.fails(&["invoices", "show", "../settings"], 2, "usage");
+
+    // A credential that only reads cannot change anything.
+    let (_, reader) = provision(&server, &["read"]).await;
+    let reader = Cli::new(&reader);
+    reader.add_profile("test", &server.url, &org);
+    reader.json(&["profile", "default", "test"], 0);
+    assert_eq!(
+        reader.json(&["invoices", "show", id], 0)["erp"],
+        Value::Null
+    );
+    reader.fails(&["invoices", "set", id, "--note", "x"], 4, "auth");
+    reader.fails(&["invoices", "accept", id], 4, "auth");
+    assert!(cli.untouched_local_storage());
+}

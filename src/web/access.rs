@@ -148,6 +148,7 @@ const READER: &[(&str, &[&str])] = &[
             "/api/settings",
             "/api/orgs",
             "/api/documents",
+            "/api/documents/{}",
             "/api/invoices",
             "/api/documents/zip",
             "/api/documents/{}/pdf",
@@ -169,6 +170,7 @@ const READER: &[(&str, &[&str])] = &[
             "/api/attention",
             "/api/run",
             "/api/runs",
+            "/api/erp-states",
             "/api/erp-transfers/{}",
             "/api/erp-links/{}",
             "/api/erp-payments/{}",
@@ -198,6 +200,7 @@ const EDITOR: &[(&str, &[&str])] = &[
     (
         "GET",
         &[
+            "/api/erp-connections",
             "/api/erp-mappings",
             "/api/booking-exports",
             "/api/vendors/{}/merge/{}",

@@ -862,3 +862,207 @@ async fn ids_only_reach_objects_of_the_selected_organization() -> anyhow::Result
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    for alone in ["edit", "erp"] {
+        let scopes = vec![alone.to_string()];
+        assert!(store.create_api_credential("x", &org, scopes).is_err());
+    }
+    let token = |scopes: &[&str]| -> anyhow::Result<String> {
+        let scopes = scopes.iter().map(|scope| scope.to_string()).collect();
+        let (_, secret) = store.create_api_credential("robot", &org, scopes)?;
+        Ok(format!("Bearer {}", secret.expose()))
+    };
+    let (read, edit, erp) = (
+        token(&["read"])?,
+        token(&["read", "edit"])?,
+        token(&["read", "erp"])?,
+    );
+    let vendor = store.vendor_for(&org, "Acme", None).unwrap().id;
+    store.update(|state| {
+        let vendor = state.vendors.iter_mut().find(|v| v.id == vendor).unwrap();
+        vendor.profile.iban = "AT611904300234573201".into();
+    });
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, Some("password".into()), None);
+    let call = async |token: &str, method: &str, path: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        (status, text)
+    };
+    let vendor_path = format!("/api/vendors/{vendor}");
+    for (method, path, body, allowed) in [
+        ("GET", "/api/vendors", Value::Null, &edit),
+        ("GET", "/api/attention", Value::Null, &edit),
+        ("PATCH", &*vendor_path, json!({"name": "Acme Ltd"}), &edit),
+        (
+            "POST",
+            "/api/documents/status",
+            json!({"ids": [], "status": "accepted"}),
+            &edit,
+        ),
+        ("GET", "/api/erp-connections", Value::Null, &erp),
+        ("GET", "/api/erp-states", Value::Null, &erp),
+        ("GET", "/api/erp-mappings", Value::Null, &erp),
+        ("GET", "/api/erp-sync", Value::Null, &erp),
+    ] {
+        for token in [&read, &edit, &erp] {
+            let (status, text) = call(token, method, path, body.clone()).await;
+            let expected = match token == allowed {
+                true => StatusCode::OK,
+                false => StatusCode::FORBIDDEN,
+            };
+            assert_eq!(status, expected, "{method} {path}: {text}");
+        }
+    }
+    // What could redirect a payment or skip the review stays with people.
+    for change in [
+        json!({"iban": ""}),
+        json!({"bic": "X"}),
+        json!({"acceptance": "auto_accepted"}),
+        json!({"sender_addresses": ["a@example.com"]}),
+        json!({"price_notice": "off"}),
+        json!({"remove_register_source": true}),
+    ] {
+        let (status, text) = call(&edit, "PATCH", &vendor_path, change.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{change}: {text}");
+    }
+    let new = json!({"name": "New", "iban": "AT611904300234573201"});
+    let (status, _) = call(&edit, "POST", "/api/vendors", new).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let accounts = json!({"invoice_details": {"accounts": []}});
+    let (status, _) = call(&edit, "PATCH", "/api/documents/x", accounts).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let reviewed = json!({"invoice_ocr_reviewed": ["type"]});
+    let (status, _) = call(&edit, "PATCH", "/api/documents/x", reviewed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, vendors) = call(&edit, "GET", "/api/vendors", Value::Null).await;
+    assert!(vendors.contains("Acme Ltd") && !vendors.contains("iban"));
+    let stored = store.read(|state| state.vendors[0].profile.iban.clone());
+    assert_eq!(stored, "AT611904300234573201");
+    let hidden = json!({"issue": "overdue:x", "facts": "x", "action": "open"});
+    let (status, _) = call(&edit, "POST", "/api/attention/decisions", hidden).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let absent = json!({"transfer": "t", "action": "confirm_absent"});
+    let (status, _) = call(&erp, "POST", "/api/erp-transfers/x", absent).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for (method, path) in [
+        ("POST", "/api/documents/purge"),
+        ("POST", "/api/documents/delete"),
+        ("PUT", "/api/settings"),
+        ("PUT", "/api/erp-mappings"),
+        ("GET", "/api/erp-connection"),
+        ("DELETE", &*vendor_path),
+    ] {
+        for token in [&edit, &erp] {
+            let (status, _) = call(token, method, path, json!({})).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_program_cannot_accept_an_invoice_with_another_iban() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(directory.path())?);
+    let org = store.org("").id;
+    let vendor = store.vendor_for(&org, "Acme", None).unwrap().id;
+    store.update_documents(|state| {
+        for (id, vendor_id) in [("known", Some(vendor.clone())), ("other", None)] {
+            let doc = json!({"id": id, "org_id": org, "type": "invoice", "date": "2026-12-01",
+                "vendor": "Acme", "vendor_id": vendor_id, "provider": "local", "status": "pending",
+                "created_at": Utc::now(), "pdf_file": format!("{id}.pdf"), "pdf_sha256": id});
+            state.documents.push(serde_json::from_value(doc).unwrap());
+        }
+        state.vendors[0].profile.iban = "AT611904300234573201".into();
+    })?;
+    let scopes = vec!["read".into(), "edit".into()];
+    let (_, secret) = store.create_api_credential("robot", &org, scopes)?;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let accept = async |id: &str, token: Option<&str>| {
+        let body = json!({"ids": [id], "status": "accepted"});
+        let mut request =
+            Request::post("/api/documents/status").header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    };
+    let token = Some(secret.expose());
+    // The text is not read yet, so nobody knows which IBAN the document shows.
+    assert_eq!(accept("known", token).await, StatusCode::CONFLICT);
+    let doc = store.read(|state| state.documents[0].clone());
+    let text = crate::pdf_text::Extraction {
+        text: "IBAN DE89 3704 0044 0532 0130 00".into(),
+        status: crate::pdf_text::TextStatus::Extracted,
+        pages: 1,
+        ocr_pages: 0,
+        ocr_text_pages: vec![],
+        e_invoice: None,
+        unread_pages: 0,
+        missing_tool: false,
+        error: None,
+    };
+    store.save_text(&org, &doc.pdf_sha256, &text)?;
+    assert_eq!(
+        accept("known", token).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(accept("other", token).await, StatusCode::OK);
+    let by_person = |index: usize| store.read(|state| state.documents[index].accepted_by_person);
+    assert!(!by_person(1));
+    // Naming the vendor later does not get around it.
+    let text_of_other = store.read(|state| state.documents[1].pdf_sha256.clone());
+    store.save_text(&org, &text_of_other, &text)?;
+    let name_vendor = async || {
+        let request = Request::patch("/api/documents/other")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", secret.expose()))
+            .body(Body::from(json!({"vendor_id": vendor}).to_string()))
+            .unwrap();
+        router.clone().oneshot(request).await.unwrap().status()
+    };
+    assert_eq!(name_vendor().await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(store.read(|state| state.documents[1].vendor_id.is_none()));
+    // Nor does a question that came after accepting. Its answer no longer accepts the invoice.
+    store.update_documents(|state| {
+        for doc in &mut state.documents {
+            doc.invoice_id = "2026-1234".into();
+            (doc.amount, doc.currency) = (Some(120.0), Some("EUR".into()));
+        }
+        state.documents[1].status = crate::model::DocStatus::Pending;
+        state.documents[1].same_invoice =
+            Some(serde_json::from_value(json!({"with": ["known"], "accepted": true})).unwrap());
+    })?;
+    assert_eq!(name_vendor().await, StatusCode::OK);
+    store.read(|state| {
+        let doc = &state.documents[1];
+        assert_eq!(doc.status, crate::model::DocStatus::Pending);
+        assert!(doc.same_invoice.as_ref().is_none_or(|same| !same.accepted));
+    });
+    assert_eq!(accept("known", None).await, StatusCode::OK);
+    assert!(by_person(0));
+    // A program that accepts it again does not hide that a person did.
+    store.update(|state| state.vendors[0].profile.iban.clear());
+    assert_eq!(accept("known", token).await, StatusCode::OK);
+    assert!(by_person(0));
+    Ok(())
+}

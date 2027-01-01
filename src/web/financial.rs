@@ -138,6 +138,42 @@ pub(super) async fn mappings(
     ))
 }
 
+/// The ERPs that get invoices, without their settings.
+pub(super) async fn connections(State(web): S, headers: HeaderMap) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    reply(service::in_use(&web.app.store, &org.id))
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Chosen {
+    /// A comma-separated list. All accepted invoices without it.
+    ids: Option<String>,
+}
+
+/// Where invoices stand in each ERP. Bank data needs its own scope.
+pub(super) async fn states(
+    State(web): S,
+    headers: HeaderMap,
+    Query(chosen): Query<Chosen>,
+    credential: Option<Extension<Credential>>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let bank = credential.is_none_or(|credential| credential.has("finance"));
+    let ids = chosen
+        .ids
+        .map(|ids| ids.split(',').map(str::to_owned).collect());
+    // This can walk all invoices, so it runs off the async workers.
+    let store = web.app.store.clone();
+    let states = tokio::task::spawn_blocking(move || {
+        crate::financial::states::of(&store, &org.id, ids.as_ref(), bank)
+    });
+    reply(
+        states
+            .await
+            .map_err(|error| storage_failure(error.into()))?,
+    )
+}
+
 pub(super) async fn save_mapping(
     State(web): S,
     headers: HeaderMap,
@@ -216,9 +252,13 @@ pub(super) async fn transfer_action(
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(erp): Query<Which>,
+    credential: Option<Extension<Credential>>,
     Json(action): Json<crate::financial::transfer::ActionInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    if credential.is_some() && !action.safe() {
+        return Err(people_only("a transfer after a look into the ERP"));
+    }
     reply(crate::financial::transfer::act(
         &web.app.store,
         &org.id,
