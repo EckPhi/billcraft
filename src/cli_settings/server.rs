@@ -208,6 +208,10 @@ async fn create(client: &ApiClient) -> Result<Output> {
         return fail(Network, message);
     }
     let finished = state["running"] == false;
+    if finished && state["last"] == before["last"] && state["failed"] == before["failed"] {
+        let message = "The server recorded no result, so the backup may not have started. Before you start another one, see: backups show";
+        return fail(Server, message);
+    }
     if finished && state["last"] == before["last"] {
         let message = "The backup failed. An administrator finds the reason in the web interface under Settings, Backup & Restore";
         return fail(Server, message);
