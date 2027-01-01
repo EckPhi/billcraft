@@ -233,10 +233,10 @@ compares the email, website, address, tax ID, VAT ID and IBAN. Tick the ones to 
 vendor**. Missing details are already ticked. The vendor's name never changes. To keep the vendor as it is, accept
 the invoice without updating.
 
-A vendor can have **several bank accounts**: one main account and others. If an invoice shows an IBAN that is not saved,
-**Update vendor** adds it next to the saved ones, or replaces the main one if the vendor no longer uses that. BillCraft
+A vendor can have **several bank accounts**: one default account and others. If an invoice shows an IBAN that is not saved,
+**Update vendor** adds it next to the saved ones, or replaces the default one if the vendor no longer uses that. BillCraft
 asks again before it does either: check with the vendor first, because criminals send invoices with their own IBAN. You
-can also enter accounts under **Vendors → Edit → Other bank accounts**, for example one from which the vendor collects
+can also enter accounts under **Vendors → Edit → Bank accounts**, for example one from which the vendor collects
 money and that is on no invoice. Every saved IBAN counts as known, for Auto Accept, the warning about another IBAN and the
 QR code to pay. With the [vendor sync](financial-integrations.md), the ERP gets them too, and uses them to match bank
 bookings with invoices.

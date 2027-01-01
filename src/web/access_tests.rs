@@ -307,6 +307,25 @@ async fn a_scheduled_run_shows_each_organization_its_own_part() {
 }
 
 #[tokio::test]
+async fn administrators_see_which_organization_waits_for_a_sign_in() {
+    let server = Server::new(Some("server"));
+    server.add("Admin", "admin", &[]);
+    server.add("Editor", "editor", &["first"]);
+    server.app.store.update(|s| {
+        s.integrations[1].last_run.status = "needs_sign_in".into();
+    });
+    let admin = server.sign_in_secured("Admin").await;
+    let orgs = server.get(&admin, "/api/orgs").await.body;
+    let collector = |org: &str, waits: bool| json!([{"id": format!("mail-{org}"), "name": "Mail", "needs_sign_in": waits}]);
+    assert_eq!(orgs[0]["collectors"], collector("first", false));
+    assert_eq!(orgs[1]["collectors"], collector("second", true));
+    let editor = server.sign_in("Editor").await;
+    let orgs = server.get(&editor, "/api/orgs").await.body;
+    assert_eq!(orgs.as_array().unwrap().len(), 1);
+    assert!(orgs[0].get("collectors").is_none());
+}
+
+#[tokio::test]
 async fn a_new_password_ends_the_other_sessions() {
     let server = Server::new(Some("server"));
     let id = server.add("Admin", "admin", &[]);

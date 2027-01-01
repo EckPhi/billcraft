@@ -621,7 +621,7 @@ test('updating a plugin keeps the scroll position and the shown catalog', async 
   const reply = { plugins: [], updates: { shop: update } };
   let page = { scrollTop: 640 }, action, shown, listed;
   const context = vm.createContext({
-    document: { querySelectorAll: () => [page] }, h: () => ({}), toast() {}, fail(error) { throw error; }, reload: async () => {},
+    document: { querySelectorAll: (selector) => selector.startsWith('.main') ? [page] : [] }, h: () => ({}), toast() {}, fail(error) { throw error; }, reload: async () => {},
     modal: (title, body, actions) => { [action] = actions; },
     api: async (method, path) => path.includes('/preview') ? { diff: '', version: '2', token: 't' } : path.endsWith('/pending') ? { updates: [], steps: [], blocked: [] } : {},
   });
