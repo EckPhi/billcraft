@@ -1,5 +1,7 @@
 //! Remote commands that manage settings. The key needs a scope with a colon, such as `rules:change`,
 //! and the server has to let programs manage settings.
+mod erp;
+
 use crate::{
     api_client::ApiClient,
     cli_commands::{str_of, Args, Output},
@@ -11,12 +13,12 @@ use reqwest::Method;
 use serde_json::{json, Map, Value};
 
 /// Options that take a value, next to those of `cli_work`.
-pub const VALUES: &[&str] = &["--group", "--requirement", "--since", "--to"];
+pub const VALUES: &[&str] = &["--group", "--requirement", "--since", "--to", "--field"];
 /// Options that can be given several times. `Args` joins their values with line breaks.
 pub const REPEATED: &[&str] = &["--subject", "--pdf-text"];
 pub const FLAGS: &[&str] = &["--yes", "--disabled", "--without-undated"];
 
-pub const HELP: &str = "Settings (the credential needs scopes such as tags:change or rules:change, and the server has to allow it:
+const HELP: &str = "Settings (the credential needs scopes such as tags:change or rules:change, and the server has to allow it:
 Settings, Server, Programs may read and change settings; add --json for programs):
   billcraft tags add NAME [--group GROUP]
   billcraft tags rename TAG --name NAME
@@ -37,10 +39,22 @@ Settings, Server, Programs may read and change settings; add --json for programs
                             includes invoices without a date, unless you add --without-undated
   billcraft rules apply CODE
 
+ERP (scopes mappings:read and mappings:change):
+{ERP}
+
+Server (scope server:read):
+  billcraft server show                   without passwords
+
 A value that starts with a dash is written as --option=-VALUE, and a name after --: billcraft tags add -- -NAME";
+
+pub fn help() -> String {
+    HELP.replace("{ERP}", erp::HELP)
+}
 
 #[derive(Debug)]
 pub enum Settings {
+    Erp(erp::Erp),
+    Server,
     AddTag { name: String, group: Option<String> },
     RenameTag { tag: String, name: String },
     RemoveTag { tag: String, sure: bool },
@@ -210,12 +224,26 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Settings>> {
             Some((scope, token)) => Settings::Apply(scope, token),
             None => bail!("Use the code from rules preview"),
         },
+        ["erp", rest @ ..] if !rest.is_empty() => match erp::parse(args, rest)? {
+            Some(command) => Settings::Erp(command),
+            None => return Ok(None),
+        },
+        ["server", "show"] => Settings::Server,
         _ => return Ok(None),
     }))
 }
 
 pub async fn run(client: &ApiClient, settings: Settings) -> Result<Output> {
     match settings {
+        Settings::Erp(command) => erp::run(client, command).await,
+        Settings::Server => {
+            let settings = get(client, "/api/settings").await?;
+            let text = serde_json::to_string_pretty(&settings)?;
+            Ok(Output {
+                value: json!({ "settings": settings }),
+                text,
+            })
+        }
         Settings::AddTag { name, group } => {
             let group_id = match group {
                 Some(group) => Some(find_group(&tags(client).await?.1, &group)?),
@@ -311,6 +339,12 @@ pub async fn run(client: &ApiClient, settings: Settings) -> Result<Output> {
             reevaluation(client, report, None).await
         }
     }
+}
+
+/// A short name for exactly this version of an entry.
+fn short_code(id: &str, version: &str) -> String {
+    use sha2::{Digest, Sha256};
+    crate::store::hex(&Sha256::digest(format!("{id}\n{version}")))[..12].to_owned()
 }
 
 async fn patch(client: &ApiClient, path: &str, body: Value) -> Result<Value> {

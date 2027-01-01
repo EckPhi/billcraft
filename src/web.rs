@@ -1316,7 +1316,7 @@ async fn get_settings(
     credential: Option<Extension<Credential>>,
 ) -> Response {
     if credential.is_some() {
-        let shown = web.app.store.read(|s| settings_for_programs(s));
+        let shown = web.app.store.read(settings_for_programs);
         return ([(header::CACHE_CONTROL, "no-store")], Json(shown)).into_response();
     }
     let Some(Extension(caller)) = caller else {

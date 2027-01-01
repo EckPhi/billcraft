@@ -1183,3 +1183,116 @@ async fn programs_manage_vendors_without_their_bank_details() {
     let bolt = world.own(bolt["vendor"].as_str().unwrap());
     assert_eq!(bolt.profile.iban, "");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_command_line_manages_mappings_and_sync() {
+    use crate::cli_commands::run_settings;
+    use crate::cli_error::{kind_of, ErrorKind};
+
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    let store = world.fixture.store.clone();
+    store.update(|state| state.settings.programs_manage_settings = true);
+    let scopes = vec!["mappings:change".into(), "server:read".into()];
+    let created = store.create_api_credential("key", &world.fixture.org, scopes);
+    let secret = created.unwrap().1;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = world.fixture.router.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    let profile = json!({"url": format!("http://{address}"), "org": world.fixture.org});
+    let profile = serde_json::from_value(profile).unwrap();
+    let client = crate::api_client::ApiClient::new(&profile, secret).unwrap();
+    let run = async |words: &[&str]| {
+        let done = run_settings(&client, words).await;
+        let (value, text) = done.unwrap_or_else(|error| panic!("{words:?}: {error}"));
+        assert!(!text.contains(IBAN) && !value.to_string().contains(IBAN));
+        value
+    };
+    let refused = async |words: &[&str]| {
+        let error = run_settings(&client, words).await.err();
+        let error = error.unwrap_or_else(|| panic!("{words:?} worked"));
+        kind_of(&error)
+    };
+
+    let shown = run(&["server", "show"]).await;
+    assert_eq!(shown["settings"]["programs_manage_settings"], true);
+
+    // Mappings.
+    let private = world.tag("Private", None);
+    let found = run(&["erp", "search", "vendor", "Acme"]).await;
+    assert_eq!(found["records"][0]["id"], "V1", "{found}");
+    let checked = run(&["erp", "check"]).await;
+    assert_eq!(checked["mappings"][0]["status"], "mapped", "{checked}");
+    run(&["erp", "exclude", "private"]).await;
+    let excluded = |state: &crate::model::State| {
+        let mut tags = state.tags.iter();
+        tags.find(|tag| tag.id == private).unwrap().exclude_from_erp
+    };
+    assert!(store.read(excluded));
+    run(&["erp", "include", "Private"]).await;
+    assert!(!store.read(excluded));
+    let missing = refused(&["erp", "map", "vendor", "Nobody", "V1"]).await;
+    assert_eq!(missing, ErrorKind::NotFound);
+    let wrong = refused(&["erp", "map", "vendor", "Acme", "missing"]).await;
+    assert_eq!(wrong, ErrorKind::Rejected);
+
+    // Vendors.
+    world.edits("V1", |vendor| {
+        vendor.values.name = text("Acme GmbH");
+        vendor.values.iban = text(OTHER_IBAN);
+    });
+    world.saves(&id, json!({"name": "Acme AG"})).await;
+    world.synced(&id, "decide").await;
+    let list = run(&["erp", "vendors"]).await;
+    let code = list["vendors"][0]["code"].as_str().unwrap();
+    let bank = ["erp", "vendors", "use", "erp", code, "--field", "bank"];
+    assert_eq!(refused(&bank).await, ErrorKind::Auth);
+    let name = ["erp", "vendors", "use", "erp", code, "--field", "name"];
+    run(&name).await;
+    assert_eq!(world.own(&id).name, "Acme GmbH");
+    assert_eq!(refused(&name).await, ErrorKind::Conflict);
+    let bolt = VendorValues {
+        name: text("Bolt"),
+        iban: text(OTHER_IBAN),
+        ..values()
+    };
+    world.in_vendor_books("V4", bolt).await;
+    let found = run(&["erp", "vendors", "unlinked"]).await;
+    let code = found["erp"][0]["code"].as_str().unwrap();
+    assert_eq!(run(&["erp", "vendors", "add", code]).await["added"], "Bolt");
+
+    let unmapped = run(&["erp", "unmap", "vendor", "Acme GmbH"]).await;
+    assert_eq!(unmapped["target"], Value::Null);
+    let mapped = run(&["erp", "map", "vendor", "Acme GmbH", "V1"]).await;
+    assert_eq!(mapped["target"]["id"], "V1");
+    world.synced(&id, "start").await;
+    let list = run(&["erp", "vendors"]).await;
+    let mut rows = list["vendors"].as_array().unwrap().iter();
+    let row = rows.find(|row| row["condition"] == "start").unwrap();
+    let started = run(&["erp", "vendors", "start", row["code"].as_str().unwrap()]).await;
+    assert_eq!(started["changed"], 0);
+    let waits = started["vendors"].as_array().unwrap().iter();
+    assert_eq!(waits.filter(|row| row["condition"] == "start").count(), 0);
+
+    // Existing invoices.
+    let worker = worker(&world.fixture);
+    world.invoice("old", &[]);
+    save_pdf(&world.fixture, "old", b"%PDF-1.7 old");
+    assert_eq!(
+        run(&["erp", "backfill", "show"]).await["backfill"],
+        Value::Null
+    );
+    run(&["erp", "backfill", "start", "--since", "2020-01-01"]).await;
+    world.sync(|view| view["backfill"]["pending"] == 0).await;
+    let checked = run(&["erp", "backfill", "show"]).await;
+    let code = checked["backfill"]["rows"][0]["code"].as_str().unwrap();
+    assert_eq!(run(&["erp", "backfill", "send", code]).await["queued"], 1);
+    world.is("old", "in_sync").await;
+    run(&["erp", "backfill", "close"]).await;
+    let closed = refused(&["erp", "backfill", "close"]).await;
+    assert_eq!(closed, ErrorKind::NotFound);
+    run(&["erp", "refresh"]).await;
+    worker.abort();
+    server.abort();
+}
