@@ -461,6 +461,7 @@ async function reload(...what) {
   if (org !== currentOrg) return;
   if (keys.includes("docs")) invoiceResults = null;
   requested.forEach((key, i) => (S[key] = vals[i]));
+  if (requested.includes("plugins")) usePluginTexts(S.plugins);
   // An older state must not undo a switch to another organization.
   if (requested.includes("state") && S.state && S.state.orgId !== currentOrg) { currentOrg = S.state.orgId; localStorage.setItem("billcraft-org", currentOrg); }
   if (keys.includes("settings")) applyTheme(S.settings.theme);
@@ -5008,7 +5009,7 @@ function erpSetup(packageId, plugin) {
         tr`Switch to ${adapter.name}`, () => start());
     };
     wrap.replaceChildren(...setupLayout({
-      name: adapter?.name || packageId, website: plugin?.homepage, description: plugin?.definition?.description,
+      name: adapter?.name || packageId, website: plugin?.homepage, description: pluginText(plugin?.definition?.description),
       meta: [tr`Organization: ${S.state?.organization || tr("this organization")}`, "ERP", adapter ? tr`Version ${displayVersion(adapter.version)}` : null],
       state: enabled ? [copies ? tr("On as second ERP") : tr("On"), "on"] : review ? [tr("Needs approval"), "warn"] : connection ? [tr("Off"), ""] : [tr("Not set up"), "", "unset"],
       action: enabled || review || copies ? button(enabled || review ? tr("Turn off") : tr("Stop copies"), send("PUT", "/enabled", { enabled: false, revision: connection.revision }, tr("The connection is off"))) : null,
@@ -6463,11 +6464,11 @@ function ocrSetup(id, plugin) {
       ...(account ? [[tr("Sign in with the service account"), "POST https://oauth2.googleapis.com/token"]] : [])]));
     const fields = info.settings.map((setting) => {
       const value = draft.values[setting.id] ?? setting.default;
-      const attrs = { "aria-label": setting.label };
+      const attrs = { "aria-label": pluginText(setting.label) };
       const known = setting.options.some(([option]) => option === value);
-      inputs[setting.id] = setting.type === "choice" ? sel(known ? value : setting.options[0][0], setting.options, { ...attrs, onchange: () => showAddress() })
+      inputs[setting.id] = setting.type === "choice" ? sel(known ? value : setting.options[0][0], setting.options.map(([option, label]) => [option, pluginText(label)]), { ...attrs, onchange: () => showAddress() })
         : inp(value, { ...attrs, oninput: () => showAddress() });
-      return field(setting.label, inputs[setting.id], setting.hint);
+      return field(pluginText(setting.label), inputs[setting.id], pluginText(setting.hint));
     });
 
     const keyLabel = account ? tr("Service account (JSON file)") : tr("API key");
@@ -6547,7 +6548,7 @@ function ocrSetup(id, plugin) {
     };
     const other = settings.enabled && !chosen ? settings.plugins[settings.plugin]?.name || settings.plugin : null;
     wrap.replaceChildren(...setupLayout({
-      name: info.name, website: info.homepage, description: info.description,
+      name: info.name, website: info.homepage, description: pluginText(info.description),
       meta: [tr("Text recognition"), plugin?.included ? tr("Included with BillCraft") : tr`Version ${displayVersion(info.version)}`], state: ocrState(settings, id),
       action: active ? button(tr("Turn off"), turnOff) : null, status,
     },
@@ -6566,7 +6567,7 @@ function ocrSetup(id, plugin) {
       info.keyVariable == null ? null : h("details", {}, h("summary", {}, tr("Use an environment variable instead")),
         field(tr("Environment variable"), environment, [tr("The name of a variable on the server, not the key itself. A saved key takes precedence."),
           account ? tr("It contains the JSON or the path of its file.") : fixed ? "" : tr("It also needs a variable with the same name and _ORIGIN that contains the address.")].filter(Boolean).join(" ")))),
-    setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, info.about) : null),
+    setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, pluginText(info.about)) : null),
     info.local && !(active && fields.length) ? null : setupSection("options", info.local ? null : field(tr("Monthly page limit"), limit, tr`Counts all providers of this organization, and repeated attempts again. 0 stops new requests. ${usage}`),
       info.recognizesFields ? invoiceTemplateEditor(draft, settings.template_fields, info.name, (template) => ({ plugin: id, values: Object.fromEntries(Object.keys(inputs).map((name) => [name, entered(name)])), template })) : null,
       active && settings.approval_required ? h("div", { class: "row" }, turnOn) : null),
@@ -6764,7 +6765,7 @@ async function keepLanguage() {
   }
   return false;
 }
-const languageRow = () => rowItem(tr("Language"), tr("Texts of plugins are still in English."), languageChoice());
+const languageRow = () => rowItem(tr("Language"), null, languageChoice());
 
 /** What the person can change about their own access. */
 function accountPage() {
@@ -7112,7 +7113,7 @@ const pluginCheckable = (p) => !p.replaced && !!(p.source_file || (p.source_url 
 let pluginUpdateCheck = null;
 
 function exporterAccess(capability, fields) {
-  const name = (key) => fields.find((field) => field.key === key)?.label || key;
+  const name = (key) => pluginText(fields.find((field) => field.key === key)?.label) || key;
   if (capability?.kind === "folder") return h("div", {}, tr`Writes PDF files under ${name(capability.directory)}`);
   if (capability?.kind === "mail") return h("div", {}, tr`Uses the server’s outgoing mail profile to send to ${name(capability.recipient)}`);
   if (capability?.kind === "http") {
@@ -8110,7 +8111,7 @@ function supplierTermsDialog(provider, label, accept, { note, pending, returnFoc
   const { terms } = provider;
   const confirmed = checkbox(tr("I have read the terms, and they permit our setup and use"), false);
   modal(tr`Service terms for ${provider.name}`, [
-    h("p", { class: "terms-notice", dir: "auto" }, terms.notice),
+    h("p", { class: "terms-notice", dir: "auto" }, pluginText(terms.notice)),
     h("p", {}, trParts`Terms: ${supplierTermsLink(terms, terms.url)}`),
     h("p", { class: "small muted" }, tr`Last checked by the package author on ${fmtDate(terms.checkedOn)}. The terms may have changed since then.`),
     h("p", {}, tr("Destinations that receive data:")),
@@ -8215,7 +8216,7 @@ function supplierSetup(plugin) {
     } }, tr("Reconcile pending charge"));
     const button = (label, onclick, kind = "") => h("button", { class: `btn ${kind}`, onclick }, label);
     wrap.replaceChildren(...setupLayout({
-      name: provider.name, website: plugin.homepage, description: plugin.definition?.description,
+      name: provider.name, website: plugin.homepage, description: pluginText(plugin.definition?.description),
       meta: [tr("Data provider"), plugin.version ? tr`Version ${displayVersion(plugin.version)}` : null],
       state: providerState(provider),
       action: provider.active ? button(tr("Turn off"), () => save(false)) : null, status,
@@ -8984,7 +8985,7 @@ function exportSettings() {
     const title = definition?.name || id;
     const mine = S.destinations.filter((d) => d.exporter_id === id);
     box.append(h("div", { class: "rows" },
-      h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition ? definition.description : tr("This exporter is not installed. New invoices wait until you install it."))),
+      h("div", { class: "rowi" }, icon("upload"), h("div", { class: "t" }, h("b", {}, title), h("div", { class: "d" }, definition ? pluginText(definition.description) : tr("This exporter is not installed. New invoices wait until you install it."))),
         definition ? h("button", { class: "btn", onclick: () => newDestination(definition) }, icon("plus"), tr("Add destination"))
           : h("a", { class: "btn", href: pluginSearchPath("exporter", id) }, tr("Find exporter"))),
       mine.map((d) => {
@@ -9433,18 +9434,18 @@ function integrationForm(i, section) {
       cfgInputs[k] = () => (changed ? read() : saved);
       return h("div", {}, el, h("div", { class: "muted small" }, tr("A hidden value is saved. Change this setting to replace it.")));
     };
-    if (s.type === "boolean") { const el = checkbox(s.title || k, !!v, s.description, true); cfgInputs[k] = () => el.input.checked; return keepHidden(el); }
+    if (s.type === "boolean") { const el = checkbox(pluginText(s.title) || k, !!v, pluginText(s.description), true); cfgInputs[k] = () => el.input.checked; return keepHidden(el); }
     const found = (i.config_options || {})[k];
-    const choices = found?.length ? configChoices(v, found) : s.options ? s.options.map((o) => [o.value, o.label]) : null;
+    const choices = found?.length ? configChoices(v, found) : s.options ? s.options.map((o) => [o.value, pluginText(o.label)]) : null;
     const el = choices ? sel(v, choices) : h("input", { type: s.type === "password" ? "password" : s.type === "number" ? "number" : "text", value: v, placeholder: s.example || "" });
     // Choices from the site are text (an ID like "t1" is not a number), so they are sent as is.
     cfgInputs[k] = () => (s.type === "number" && !found?.length ? Number(el.value) : el.value);
-    let hint = s.description;
+    let hint = pluginText(s.description);
     if (loadable.has(k)) {
       const note = !i.id ? tr("The choices are loaded from the site after the first sign-in.") : !found ? tr("Use “Load choices” to pick from your accounts on the site.") : !found.length ? tr`No choices were found on the site (${ago(i.config_options_at)}); enter the value yourself.` : trn(found.length, "{0} choice loaded from the site {1}.", "{0} choices loaded from the site {1}.", found.length, ago(i.config_options_at));
-      hint = [s.description, note].filter(Boolean).join(" ");
+      hint = [hint, note].filter(Boolean).join(" ");
     }
-    return keepHidden(field((s.title || k) + (s.required ? " *" : ""), el, hint));
+    return keepHidden(field((pluginText(s.title) || k) + (s.required ? " *" : ""), el, hint));
   });
   if (i.id && loadable.size && cfgFields.length) {
     cfgFields.push(h("div", { class: "row", style: "margin-top:4px" }, h("button", { class: "btn sm", disabled: !!S.state?.running, title: tr("Open the site, sign in and list the values you can choose from"), onclick: () => loadChoices(i.id) }, icon("play"), tr("Load choices"))));
@@ -9484,9 +9485,9 @@ function choiceDialog(it, again) {
   shownPrompts.add(p.id);
   const answer = async (body) => { await api("POST", `/api/integrations/${it.integration_id}/choose`, { prompt: p.id, ...body }); await reload("state", "run", "integrations"); render(); };
   const pick = sel("", [["", tr("Choose…")], ...p.options.map((o) => [o.value, o.label === o.value ? o.label : `${o.label} (${o.value})`])]);
-  const close = modal(tr`Choose ${p.title}`, [
-    h("p", {}, tr`${it.name} found ${p.options.length} values for ${p.title}. Choose the one to use; it is saved in the integration's Configuration.`),
-    field(p.title, pick),
+  const close = modal(tr`Choose ${pluginText(p.title)}`, [
+    h("p", {}, tr`${it.name} found ${p.options.length} values for ${pluginText(p.title)}. Choose the one to use; it is saved in the integration's Configuration.`),
+    field(pluginText(p.title), pick),
   ], [{ label: tr("Save"), class: "primary", onclick: async () => { if (!pick.value) throw new Error(tr("Choose a value")); await answer({ value: pick.value }); back.dataset.done = "1"; } }], false, tr("Cancel"));
   const back = [...document.querySelectorAll(".modal-back")].pop();
   back.dataset.prompt = p.id;

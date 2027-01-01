@@ -9,9 +9,10 @@ const MESSAGES = {};
 // What people can choose, each in its own language.
 const LANGUAGES = { en: "English", de: "Deutsch" };
 
-// The choice in this browser. Without one it is English, because texts of plugins are still in English.
+// The choice in this browser. Without one it is the first language of the browser that BillCraft has.
 const chosenLanguage = localStorage.getItem("billcraft-language")?.match(/^[a-z]{2}$/)?.[0];
-const language = chosenLanguage || "en";
+const language = chosenLanguage
+  || (navigator.languages || []).map((tag) => tag.slice(0, 2).toLowerCase()).find((code) => Object.hasOwn(LANGUAGES, code)) || "en";
 // Dates, numbers and amounts: the chosen language, in the form used in the person's region.
 // Without a choice, the browser decides.
 const locale = (() => {
@@ -44,8 +45,25 @@ function trParts(strings, ...values) {
   const key = textKey(strings);
   return (translation(key) ?? key).split(/\{(\d+)\}/).map((part, i) => i % 2 ? values[part] : part);
 }
+// The texts that installed plugins bring in `translations` of their definitions.
+let pluginTexts = {};
+const markers = (text) => JSON.stringify((text.match(/\{[+#]?\d+\}/g) || []).map((marker) => marker.replace(/[+#]/, "")).sort());
+/** Takes over the texts of the plugins in the list from the server. */
+function usePluginTexts(plugins) {
+  pluginTexts = {};
+  for (const plugin of Array.isArray(plugins) ? plugins : []) {
+    for (const [key, text] of Object.entries(plugin.definition?.translations?.[language] || {})) {
+      if (typeof text === "string" && text.trim() && markers(text) === markers(key)) pluginTexts[key] = text;
+    }
+  }
+}
+/** A label, hint or description from the definition of a plugin in the chosen language. */
+function pluginText(text) {
+  const own = [pluginTexts, MESSAGES[language] || {}].find((texts) => Object.hasOwn(texts, text));
+  return own ? own[text] : text;
+}
 // Texts with values, as patterns. The one with the most words of its own comes first.
-let messagePatterns;
+const messagePatterns = new WeakMap();
 // A value must not take another message with it. At the start it ends before the next sentence.
 const fits = (value, leads, kind) => !(leads ? /\. |: |; |\n/ : kind ? /$^/ : /; |\n/).test(value);
 const patternsOf = (texts) => Object.keys(texts).filter((key) => key.includes("{0}")).map((key) => {
@@ -73,8 +91,8 @@ function singleMessage(texts, message) {
   const stop = message.endsWith(".");
   const other = stop ? message.slice(0, -1) : `${message}.`;
   if (Object.hasOwn(texts, other)) return stop ? `${texts[other]}.` : texts[other].replace(/\.$/, "");
-  messagePatterns ??= patternsOf(texts);
-  for (const { key, order, kinds, leads, pattern } of messagePatterns) {
+  if (!messagePatterns.has(texts)) messagePatterns.set(texts, patternsOf(texts));
+  for (const { key, order, kinds, leads, pattern } of messagePatterns.get(texts)) {
     const found = message.match(pattern);
     if (!found || !kinds.every((kind, i) => fits(found[i + 1], leads && i === 0, kind))) continue;
     const values = [];
@@ -92,7 +110,9 @@ const MESSAGE_PARTS = 6;
 function serverText(message) {
   const texts = MESSAGES[language];
   if (!texts || typeof message !== "string" || !message || message.length > 10_000) return message;
-  const whole = singleMessage(texts, message);
+  // A plugin cannot change the texts of BillCraft.
+  const single = (part) => singleMessage(texts, part) ?? singleMessage(pluginTexts, part);
+  const whole = single(message);
   if (whole !== undefined) return whole;
   // Several messages in one, such as a name, a failure and its cause. Separators have odd places.
   const parts = message.split(/(\n|\. |; |: )/);
@@ -100,7 +120,7 @@ function serverText(message) {
   for (let at = 0; at < parts.length;) {
     let found, end = Math.min(parts.length, at + 2 * MESSAGE_PARTS - 1);
     for (; end > at; end -= 2) {
-      found = (at || end < parts.length) && parts[at] ? singleMessage(texts, parts.slice(at, end).join("")) : undefined;
+      found = (at || end < parts.length) && parts[at] ? single(parts.slice(at, end).join("")) : undefined;
       if (found !== undefined) break;
     }
     if (found === undefined) end = at + 1;
