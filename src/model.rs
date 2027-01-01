@@ -583,6 +583,10 @@ impl VendorProfile {
         }
         let main = &self.iban;
         self.other_accounts.retain(|account| account.iban != *main);
+        // The main account can have text here that is no BIC. An edit of the others would refuse it.
+        for account in &mut self.other_accounts {
+            account.bic = crate::payment::normalize("bic", &account.bic).unwrap_or_default();
+        }
     }
 }
 

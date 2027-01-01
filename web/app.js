@@ -7485,11 +7485,12 @@ function vendorUpdateNotice(doc, update) {
     };
     button.onclick = async () => {
       const added = banks.filter((row) => ticked.get(row)).map((row) => printIban(row.account.iban));
+      const removed = `${printIban(vendor.iban)} is removed, so invoices that show only this IBAN wait for your review.`;
       if (savedIbans.length && added.length) {
         return confirmBox(replace ? "Replace the saved IBAN?" : "Add another IBAN?", [
           h("span", { style: "display:block" }, `Saved for ${vendor.name}: ${savedIbans.map(printIban).join(", ")}`),
           h("span", { style: "display:block" }, `New from this invoice: ${added.join(", ")}`),
-          h("span", { style: "display:block;margin-top:10px" }, replace ? `${printIban(vendor.iban)} is removed, so invoices that show only this IBAN wait for your review.`
+          h("span", { style: "display:block;margin-top:10px" }, replace ? `${added[0]} becomes the main IBAN. ${removed}`
             : "The saved IBAN stays. Invoices with any of these IBANs then count as known."),
           h("span", { style: "display:block;margin-top:10px" }, "Criminals send invoices with their own IBAN. Ask the vendor first, with a phone number or address that you already know and not one from this invoice."),
           ownIban ? h("span", { style: "display:block;margin-top:10px" }, ownIban) : null,

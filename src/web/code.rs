@@ -65,7 +65,9 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
                 ));
             }
         }
-        if vendors::bank_waits(store, &doc.org_id, vendor).map_err(financial::refused)? {
+        if vendors::bank_waits(store, &doc.org_id, vendor, &transfer.iban)
+            .map_err(financial::refused)?
+        {
             problems.push(
                 "The vendor has other bank details in the ERP. Decide which ones are right first."
                     .into(),

@@ -96,16 +96,22 @@ pub struct Row {
 }
 
 impl Row {
-    /// What has to happen with each detail that both sides have.
+    /// What has to happen with each detail that both sides have. The other accounts depend on which one
+    /// is the main one, so they come after both sides agree about that.
     pub fn steps<'a>(
         &'a self,
         vendor: &'a crate::model::Vendor,
     ) -> impl Iterator<Item = (Field, Step, String, &'a String)> {
         let values = self.remote.iter().flat_map(|remote| &remote.values);
-        values.map(|(field, erp)| {
+        let steps = values.map(|(field, erp)| {
             let own = field.of(vendor);
             let step = super::plan::step(*field, self.base.get(field), &own, erp);
             (*field, step, own, erp)
+        });
+        let mut main_differs = false;
+        steps.filter(move |(field, step, ..)| {
+            main_differs |= *field == Field::Bank && *step != super::plan::Step::Same;
+            *field != Field::OtherBanks || !main_differs
         })
     }
 

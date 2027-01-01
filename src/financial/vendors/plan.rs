@@ -17,7 +17,7 @@ pub enum Field {
     Website,
     /// IBAN and BIC, because one without the other can be another account.
     Bank,
-    /// All other accounts, each as `IBAN BIC`, sorted and separated by a comma and a space.
+    /// All other accounts. This comes after `Bank`, because it depends on that. Each is written as `IBAN BIC`, sorted and separated by a comma and a space.
     OtherBanks,
 }
 

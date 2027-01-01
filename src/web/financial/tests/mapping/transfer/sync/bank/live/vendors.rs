@@ -470,6 +470,54 @@ async fn other_accounts_wait_for_a_person_on_the_receiving_side() {
     let own = world.own(&id).profile;
     assert!(own.ibans().eq([IBAN, OTHER_IBAN, THIRD]));
     assert_eq!(world.writes(), 0);
+
+    // An account that the ERP no longer has gets no code.
+    world.edits("V1", |vendor| {
+        vendor.values.other_accounts = Some(vec![account(THIRD, "")])
+    });
+    world.synced(&id, "decide").await;
+    let waits = |iban| {
+        let fixture = &world.fixture;
+        crate::financial::vendors::bank_waits(&fixture.store, &fixture.org, &id, iban).ok()
+    };
+    assert_eq!((waits(OTHER_IBAN), waits(IBAN)), (Some(true), Some(false)));
+}
+
+#[tokio::test]
+async fn the_main_account_is_decided_before_the_others() {
+    use crate::financial::contract::VendorAccount;
+    let (world, _live) = synced_world().await;
+    let id = world.vendor.clone();
+    // Somebody adds a new default account in the ERP, and the previous one stays there.
+    world.edits("V1", |vendor| {
+        vendor.values.iban = text(OTHER_IBAN);
+        vendor.values.other_accounts = Some(vec![VendorAccount {
+            iban: IBAN.into(),
+            bic: String::new(),
+        }]);
+    });
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(row["details"].as_array().unwrap().len(), 1, "{row}");
+    assert_eq!(world.decides(&row, "bank", "erp").await, StatusCode::OK);
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(
+        world.decides(&row, "other_banks", "erp").await,
+        StatusCode::OK
+    );
+    world.synced(&id, "synced").await;
+    let own = world.own(&id).profile;
+    assert!(own.ibans().eq([OTHER_IBAN, IBAN]), "{own:?}");
+
+    // The ERP has no account any more. The one that is left here still has to go there.
+    world.edits("V1", |vendor| {
+        vendor.values.iban = text("");
+        vendor.values.other_accounts = Some(vec![]);
+    });
+    let row = world.synced(&id, "decide").await;
+    assert_eq!(world.decides(&row, "bank", "erp").await, StatusCode::OK);
+    let row = world.synced(&id, "waiting").await;
+    assert_eq!(detail(&row, "bank")["step"], "to_erp");
+    assert!(world.own(&id).profile.ibans().eq([IBAN]));
 }
 
 #[tokio::test]

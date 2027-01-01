@@ -270,6 +270,15 @@ pub(super) async fn edit(
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     automation_may(&credential, &input.profile)?;
+    // The answer would tell whether a guess is right.
+    let accounts = ["iban", "bic", "other_accounts"];
+    if credential.is_some()
+        && accounts
+            .iter()
+            .any(|name| input.expected.contains_key(*name))
+    {
+        return Err(people_only("bank details"));
+    }
     if credential.is_some() && (input.acceptance.is_some() || input.remove_register_source) {
         return Err(people_only("how invoices of a vendor are accepted"));
     }

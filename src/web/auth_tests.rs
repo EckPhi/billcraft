@@ -935,6 +935,7 @@ async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
         json!({"iban": ""}),
         json!({"bic": "X"}),
         json!({"other_accounts": []}),
+        json!({"expected": {"other_accounts": []}}),
         json!({"acceptance": "auto_accepted"}),
         json!({"sender_addresses": ["a@example.com"]}),
         json!({"price_notice": "off"}),

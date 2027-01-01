@@ -225,8 +225,9 @@ pub(crate) fn attention(
     Ok(found.collect())
 }
 
-/// Whether the vendor has other bank details in the ERP, and a person still has to choose.
-pub fn bank_waits(store: &Store, org: &str, vendor: &str) -> Result<bool, Error> {
+/// Whether a person still has to choose about bank details in the ERP that concern this IBAN: another
+/// main account, or the ERP no longer has the one with this IBAN.
+pub fn bank_waits(store: &Store, org: &str, vendor: &str, iban: &str) -> Result<bool, Error> {
     with_org(store, org, |state, db| {
         let Some(record) = connections::connection(db, org)? else {
             return Ok(false);
@@ -239,7 +240,15 @@ pub fn bank_waits(store: &Store, org: &str, vendor: &str) -> Result<bool, Error>
             .iter()
             .filter(|linked| linked.vendor == vendor)
             .flat_map(|linked| &linked.details);
-        Ok(details.any(|detail| detail.field == Field::Bank && detail.step != Step::ToErp))
+        let has = |banks: &str| plan::split_all(banks).any(|(known, _)| known == iban);
+        Ok(details.any(|detail| {
+            detail.step != Step::ToErp
+                && match detail.field {
+                    Field::Bank => true,
+                    Field::OtherBanks => has(&detail.billcraft) && !has(&detail.erp),
+                    _ => false,
+                }
+        }))
     })
 }
 
@@ -402,6 +411,11 @@ fn compared(
         remote.values.get(&decision.field) == Some(&decision.erp)
             && decision.field.of(vendor) == decision.billcraft
     });
+    let same = same
+        && saved
+            .row
+            .steps(vendor)
+            .any(|(field, ..)| field == decision.field);
     let usable = saved.row.started
         && saved.row.problem != Some(Problem::Missing)
         && !shared.contains(&saved.record);
@@ -459,9 +473,17 @@ fn accept(store: &Store, org: &str, revision: &str, decision: &Decision) -> Resu
                 "BillCraft cannot save this value. Correct it in the ERP.",
             ));
         }
-        saved
-            .row
-            .agree(field, field.of(vendor), decision.erp.clone());
+        let taken = field.of(vendor);
+        if field == Field::Bank && !field.same(&taken, &decision.erp) {
+            // Without the main account, the next one took its place. The ERP does not have that one.
+            let common = Common {
+                billcraft: None,
+                erp: Some(decision.erp.clone()),
+            };
+            saved.row.base.insert(field, common);
+        } else {
+            saved.row.agree(field, taken, decision.erp.clone());
+        }
         if field == Field::Name {
             let name = vendor.name.clone();
             sync::rename_documents(state, org, &decision.vendor, &name);
