@@ -12,7 +12,7 @@ use super::storage::Record;
 use super::transfer::{self, Candidate};
 use crate::classification::{Classification, EffectiveTag};
 use crate::export::{hold, Hold};
-use crate::invoice_details::{AccountField, Field, TaxField};
+use crate::invoice_details::{AccountField, Field, PaymentMethod, TaxField};
 use crate::model::{Document, Requirement, State};
 use crate::payment::{Analysis, Settings};
 use crate::pdf_text::PdfText;
@@ -428,6 +428,9 @@ fn is_negative(amount: &str) -> bool {
 /// The IBAN and reference, if a person still has to look at them. They never block an invoice,
 /// because the ERP draft can leave them out.
 fn payment_findings(doc: &Document, analysis: Option<&Analysis>) -> Vec<Finding> {
+    if nothing_to_transfer(doc) {
+        return Vec::new();
+    }
     let fields = [
         ("iban", AccountField::Iban),
         ("reference", AccountField::Reference),
@@ -1203,8 +1206,17 @@ fn opposite(money: &Money) -> Option<Money> {
         .money(&money.currency, money.scale)
 }
 
+/// Whether the vendor collects the amount or has it already. A printed account can then be the
+/// customer's own, so only one that a person confirmed counts.
+fn nothing_to_transfer(doc: &Document) -> bool {
+    let method = doc.invoice_details.payment_method();
+    method.is_some_and(|method| method != PaymentMethod::Transfer)
+}
+
 fn reviewed_payment(doc: &Document) -> Option<PaymentDetails> {
-    let accounts = doc.invoice_details.accounts.as_deref().unwrap_or_default();
+    let accounts = doc.invoice_details.accounts.as_deref();
+    let accounts = accounts.filter(|_| !nothing_to_transfer(doc));
+    let accounts = accounts.unwrap_or_default();
     let get = |field: &str,
                key: AccountField,
                rows: &[&crate::invoice_details::Fields<AccountField, String>]| {

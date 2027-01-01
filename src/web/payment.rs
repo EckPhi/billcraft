@@ -490,6 +490,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         .as_ref()
         .map(|analysis| analysis.detailed_invoice.clone());
     let (mut e_invoice, mut ibans, mut collection) = (None, Vec::new(), false);
+    let mut method = crate::payment::invoice::PaymentData::default();
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
         collection = crate::payment::invoice::mentions_collection(&text.text);
         ibans = crate::iban_check::found(text)
@@ -499,12 +500,18 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         e_invoice = match &text.e_invoice {
             Some(crate::einvoice::Reading::Data(data)) => {
                 data.complete(detail_suggestions.get_or_insert_default());
+                method = data.payment_method();
                 let shown = data.matches(&text.text);
                 Some(json!({"format": data.format, "kind": data.kind, "matches": shown}))
             }
             Some(crate::einvoice::Reading::Error(error)) => Some(json!({"error": error})),
             None => None,
         };
+    }
+    if let Some(found) = &mut detail_suggestions {
+        let (text, scanned) = read.map_or(("", &[][..]), |read| (&read.text, &read.ocr_text_pages));
+        let ocr = |page| scanned.contains(&page);
+        crate::payment::invoice::suggest_method(found, text, ocr, method);
     }
     let comparisons: BTreeMap<_, _> = job
         .analysis

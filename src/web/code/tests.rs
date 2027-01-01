@@ -211,3 +211,51 @@ async fn only_an_invoice_that_nobody_questions_gets_a_code() {
     fixture.edit(|doc| (doc.status, doc.payment_review) = (DocStatus::Pending, None));
     assert!(fixture.refused().await.contains("not confirmed"));
 }
+
+#[tokio::test]
+async fn an_invoice_that_nobody_transfers_gets_no_code() {
+    use crate::invoice_details::Field;
+    let fixture = Fixture::new();
+    let save = |method: &str| {
+        let method = Some(method.to_owned());
+        fixture.edit(|doc| {
+            let fields = &mut doc.invoice_details.fields;
+            fields.insert(Field::PaymentMethod, method);
+        });
+    };
+    save("direct_debit");
+    assert!(fixture.refused().await.contains("direct debit"));
+    save("paid");
+    assert!(fixture.refused().await.contains("already paid"));
+    save("transfer");
+    assert_eq!(fixture.code().await["problems"], json!([]));
+}
+
+#[tokio::test]
+async fn without_a_saved_payee_the_code_has_the_vendor() {
+    let fixture = Fixture::new();
+    fixture.edit(|doc| {
+        let review = doc.payment_review.as_mut().unwrap();
+        review.fields.remove("payee");
+    });
+    assert!(fixture.refused().await.contains("payee is missing"));
+    let org = fixture.org.clone();
+    let vendor = fixture.store.vendor_for(&org, "Seller GmbH", None).unwrap();
+    fixture.edit(|doc| (doc.vendor_id, doc.vendor) = (Some(vendor.id), vendor.name));
+    let body = fixture.code().await;
+    assert_eq!(body["transfer"]["payee"], "Seller GmbH");
+    assert!(body["notes"].to_string().contains("name of the vendor"));
+    let same = json!({"accounts": [{"iban": IBAN, "payee": "SELLER Ges.m.b.H."}]});
+    fixture.edit(|doc| doc.invoice_details = serde_json::from_value(same).unwrap());
+    assert_eq!(fixture.code().await["transfer"]["payee"], "Seller GmbH");
+    // Somebody else gets the money, or a person left the payee empty.
+    let named = json!({"accounts": [{"iban": IBAN, "payee": "Nordfactor Bank AG"}]});
+    fixture.edit(|doc| doc.invoice_details = serde_json::from_value(named).unwrap());
+    assert!(fixture.refused().await.contains("payee is missing"));
+    fixture.edit(|doc| {
+        doc.invoice_details = Default::default();
+        let review = doc.payment_review.as_mut().unwrap();
+        review.fields.insert("payee".into(), None);
+    });
+    assert!(fixture.refused().await.contains("payee is missing"));
+}

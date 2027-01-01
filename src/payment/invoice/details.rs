@@ -519,7 +519,7 @@ fn push_account(account: &mut Fields<AccountField, Suggestion>, output: &mut Det
 }
 
 pub(super) fn collection_notice(text: &str) -> bool {
-    let text = text.to_lowercase();
+    let lower = text.to_lowercase();
     [
         "eingezogen",
         "lastschrift",
@@ -528,7 +528,8 @@ pub(super) fn collection_notice(text: &str) -> bool {
         "bereits bezahlt",
     ]
     .iter()
-    .any(|pattern| text.contains(pattern))
+    .any(|pattern| lower.contains(pattern))
+        || super::method::mentioned(text)
 }
 
 /// Values that contradict each other leave the field empty.
