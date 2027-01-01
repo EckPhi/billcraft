@@ -143,24 +143,23 @@ test('no sentence in the web interface is left without a translation function', 
   assert.deepEqual(left, []);
 });
 
-test('a plugin brings its own texts, but cannot change those of BillCraft', () => {
-  const { pluginText, serverText, usePluginTexts } = load([], 'de');
-  const translations = { de: {
-    'API token': 'API-Schlüssel', 'Sent without the tags {0}': 'Ohne die Schlagwörter {0} gesendet',
-    Folder: 'Mappe', 'Unknown organization': 'Falsch', 'Lost {0}': 'Ohne Wert', 'Not a text': 5,
-  } };
-  assert.equal(pluginText('API token'), 'API token');
-  usePluginTexts([{ definition: { translations } }, { definition: {} }, {}]);
-  assert.equal(pluginText('API token'), 'API-Schlüssel');
-  assert.equal(pluginText('Folder'), 'Mappe');
-  assert.equal(pluginText('Not a text'), 'Not a text');
-  assert.equal(pluginText(undefined), undefined);
-  assert.equal(serverText('Paperless: Sent without the tags A, B'), 'Paperless: Ohne die Schlagwörter A, B gesendet');
+test('a plugin brings its own texts, but cannot change those of BillCraft or other plugins', () => {
+  const { pluginText, serverText, usePluginMessages } = load([], 'de');
+  const plugin = { translations: { de: {
+    'API token': 'API-Token', Folder: 'Mappe', 'Not a text': 5, 'Unknown organization': 'Falsch', 'Lost {0}': 'Ohne Wert', '{0}': '{+0}',
+    'Sent without the tags {0}. {1}': 'Ohne die Schlagwörter {0} gesendet. {+1}', 'The user may not view tags': 'Der Benutzer darf Schlagwörter nicht ansehen',
+  } } };
+  assert.equal(pluginText('API token', plugin), 'API-Token');
+  assert.equal(pluginText('Folder', plugin), 'Mappe');
+  assert.equal(pluginText('Folder', {}), 'Ordner');
+  assert.equal(pluginText('Not a text', plugin), 'Not a text');
+  assert.equal(pluginText(undefined, undefined), undefined);
+  usePluginMessages([{ definition: plugin }, { definition: {} }, {}]);
+  assert.equal(pluginText('API token', {}), 'API token');
+  assert.equal(serverText('Paperless: Sent without the tags A, B. The user may not view tags'), 'Paperless: Ohne die Schlagwörter A, B gesendet. Der Benutzer darf Schlagwörter nicht ansehen');
   assert.equal(serverText('Lost A'), 'Lost A');
+  assert.equal(serverText('Something else'), 'Something else');
   assert.notEqual(serverText('Unknown organization'), 'Falsch');
-  assert.equal(pluginText('Terms', { de: { Terms: 'Bedingungen' } }), 'Bedingungen');
-  usePluginTexts([]);
-  assert.equal(pluginText('API token'), 'API token');
 });
 
 test('the included plugins have a translation for each text', () => {
@@ -169,7 +168,7 @@ test('the included plugins have a translation for each text', () => {
     for (const folder of ['exporters/manifests', 'ocr-plugins/manifests']) for (const file of fs.readdirSync(folder)) {
       const plugin = JSON.parse(fs.readFileSync(`${folder}/${file}`, 'utf8'));
       const texts = [plugin.name === 'Webhook' || plugin.local ? '' : plugin.name, plugin.description, plugin.about, ...[...plugin.fields || [], ...plugin.settings || []].flatMap((field) => [field.label, field.hint])];
-      for (const text of texts.filter(Boolean)) assert.notEqual(pluginText(text), text, `${file}: ${text}`);
+      for (const text of texts.filter(Boolean)) assert.notEqual(pluginText(text, plugin), text, `${file}: ${text}`);
     }
   }
 });

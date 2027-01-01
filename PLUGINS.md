@@ -415,15 +415,16 @@ key is the English text:
 "translations": {
   "de": {
     "API token": "API-Schlüssel",
-    "Sent without the tags {0}": "Ohne die Schlagwörter {0} gesendet"
+    "Sent without the tags {0}. {1}": "Ohne die Schlagwörter {0} gesendet. {+1}",
+    "The user may not view tags": "Der Benutzer darf Schlagwörter nicht ansehen"
   }
 }
 ```
 
 It works for every kind of plugin and covers the description, the `about` text, the notice of the
 service terms, labels, titles, hints and choices of settings, and the messages that a module returns.
-In a message, `{0}`, `{1}` and so on stand for values. Use the same ones in the translation.
-[`{+0}` and `{#0}`](docs/translations.md#messages-from-the-server) work too. A text without a
+In a message, `{0}`, `{1}` and so on stand for values. Use the same ones in the translation, with
+[`{+1}` for a value that is a message itself](docs/translations.md#messages-from-the-server). A text without a
 translation appears in English. The name of a plugin is usually the same in every language. Its messages in
 notifications, in the log and on the command line are in English.
 

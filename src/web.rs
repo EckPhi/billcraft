@@ -3971,7 +3971,10 @@ async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value
                         "kind",
                     ],
                 );
-                keep(&mut v["definition"], &["id", "name", "kind"]);
+                keep(
+                    &mut v["definition"],
+                    &["id", "name", "kind", "translations"],
+                );
             }
             v
         })

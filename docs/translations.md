@@ -33,7 +33,7 @@ The tests find keys that no longer exist, but not messages without a translation
 
 ## Plugins and the desktop app
 
-`pluginText(text)` shows a label, hint or description from the definition of a plugin. It looks in the `translations` of the installed plugins, then in `messages.<code>.js`, which has the texts of the included plugins from `exporters/` and `ocr-plugins/`. `serverText` also knows the plugins' translations, for the messages of their modules, but a plugin cannot change a message of BillCraft.
+`pluginText(text, definition)` shows a label, hint or description of a plugin. It looks in the `translations` of this definition, then in `messages.<code>.js`, which has the texts of the included plugins from `exporters/` and `ocr-plugins/`. `serverText` also knows the translations of the installed plugins, for the messages of their modules, but a plugin cannot change a message of BillCraft.
 
 The bar of the desktop app has its own short list in `web/desktop.html`, because the page cannot load files. Its messages come from `messages.<code>.js`.
 

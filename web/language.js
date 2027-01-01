@@ -45,24 +45,23 @@ function trParts(strings, ...values) {
   const key = textKey(strings);
   return (translation(key) ?? key).split(/\{(\d+)\}/).map((part, i) => i % 2 ? values[part] : part);
 }
-// The texts that installed plugins bring in `translations` of their definitions.
-let pluginTexts = {};
+// The messages that the modules of installed plugins return, from `translations` of their definitions.
+let pluginMessages = {};
 const markers = (text) => JSON.stringify((text.match(/\{[+#]?\d+\}/g) || []).map((marker) => marker.replace(/[+#]/, "")).sort());
-/** Takes over the texts of the plugins in the list from the server. */
-function usePluginTexts(plugins) {
-  pluginTexts = {};
+/** Takes over the messages of the plugins in the list from the server. */
+function usePluginMessages(plugins) {
+  pluginMessages = {};
   for (const plugin of Array.isArray(plugins) ? plugins : []) {
     for (const [key, text] of Object.entries(plugin.definition?.translations?.[language] || {})) {
-      if (typeof text === "string" && text.trim() && markers(text) === markers(key)) pluginTexts[key] = text;
+      // A key with almost only values would match each message.
+      const words = /\p{L}{3}/u.test(key.replace(/\{\d+\}/g, " "));
+      if (words && typeof text === "string" && text.trim() && markers(text) === markers(key)) pluginMessages[key] = text;
     }
   }
 }
-/**
- * A label, hint or description from the definition of a plugin in the chosen language. `translations`
- * are those of a package that is not installed yet.
- */
-function pluginText(text, translations) {
-  const own = [translations?.[language] || {}, pluginTexts, MESSAGES[language] || {}].find((texts) => Object.hasOwn(texts, text));
+/** A label, hint or description of a plugin in the chosen language. `plugin` is its definition, or what else has its `translations`. */
+function pluginText(text, plugin) {
+  const own = [plugin?.translations?.[language] || {}, MESSAGES[language] || {}].find((texts) => Object.hasOwn(texts, text) && typeof texts[text] === "string");
   return own ? own[text] : text;
 }
 // Texts with values, as patterns. The one with the most words of its own comes first.
@@ -113,17 +112,19 @@ const MESSAGE_PARTS = 6;
 function serverText(message) {
   const texts = MESSAGES[language];
   if (!texts || typeof message !== "string" || !message || message.length > 10_000) return message;
-  // A plugin cannot change the texts of BillCraft.
-  const single = (part) => singleMessage(texts, part) ?? singleMessage(pluginTexts, part);
-  const whole = single(message);
+  const whole = singleMessage(texts, message) ?? (Object.hasOwn(pluginMessages, message) ? pluginMessages[message] : undefined);
   if (whole !== undefined) return whole;
   // Several messages in one, such as a name, a failure and its cause. Separators have odd places.
   const parts = message.split(/(\n|\. |; |: )/);
   let result = "";
   for (let at = 0; at < parts.length;) {
-    let found, end = Math.min(parts.length, at + 2 * MESSAGE_PARTS - 1);
-    for (; end > at; end -= 2) {
-      found = (at || end < parts.length) && parts[at] ? single(parts.slice(at, end).join("")) : undefined;
+    let found, end;
+    // A plugin cannot change the messages of BillCraft.
+    for (const known of [texts, pluginMessages]) {
+      for (end = Math.min(parts.length, at + 2 * MESSAGE_PARTS - 1); end > at; end -= 2) {
+        found = parts[at] ? singleMessage(known, parts.slice(at, end).join("")) : undefined;
+        if (found !== undefined) break;
+      }
       if (found !== undefined) break;
     }
     if (found === undefined) end = at + 1;

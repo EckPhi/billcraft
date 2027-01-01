@@ -358,7 +358,7 @@ async fn plugins_say_little_to_people_without_the_settings() {
     let server = Server::new(Some("server"));
     server.add("Reader", "reader", &["first"]);
     server.app.store.update(|s| {
-        let plugin = json!({"id": "shop", "name": "Shop", "homepage": "https://shop.example.com", "file_path": "/private/shop.json", "source_url": "https://private.example.com", "definition": {"id": "shop", "name": "Shop", "startUrl": "https://shop.example.com/private"}, "updated_at": "2026-11-17T12:00:00Z"});
+        let plugin = json!({"id": "shop", "name": "Shop", "homepage": "https://shop.example.com", "file_path": "/private/shop.json", "source_url": "https://private.example.com", "definition": {"id": "shop", "name": "Shop", "startUrl": "https://shop.example.com/private", "translations": {"de": {"A": "B"}}}, "updated_at": "2026-11-17T12:00:00Z"});
         s.plugins.push(serde_json::from_value(plugin).unwrap());
     });
     let cookie = server.sign_in("Reader").await;
@@ -366,6 +366,7 @@ async fn plugins_say_little_to_people_without_the_settings() {
     let mut found = plugins.as_array().unwrap().iter();
     let shop = found.find(|plugin| plugin["id"] == "shop").unwrap();
     assert_eq!(shop["homepage"], "https://shop.example.com");
+    assert_eq!(shop["definition"]["translations"]["de"]["A"], "B");
     assert!(!plugins.to_string().contains("private"), "{shop}");
 }
 
