@@ -1,6 +1,8 @@
 //! Sign-in with a passkey, and the passkeys and codes of a person's own account.
 use super::access::Caller;
-use super::people::{blocking, refused, second_step_done, stay_signed_in, storage};
+use super::people::{
+    blocking, refused, second_step_done, second_step_used, stay_signed_in, storage,
+};
 use super::*;
 use crate::people::Person;
 use passkey_auth::{
@@ -219,7 +221,7 @@ pub(super) async fn add(
     headers: HeaderMap,
     Json(body): Json<AddAnswer>,
 ) -> ApiResult {
-    let first = matches!(caller, Caller::Unsecured(_));
+    let first = !second_step_used(&web, &headers);
     let caller = own(caller)?;
     let open = finish(&web.add_ceremonies, &body.id);
     let Some(Ceremony {
@@ -298,7 +300,7 @@ pub(super) async fn use_codes(
     headers: HeaderMap,
     Json(body): Json<UseCodes>,
 ) -> ApiResult {
-    let first = matches!(caller, Caller::Unsecured(_));
+    let first = !second_step_used(&web, &headers);
     let person = own(caller)?;
     confirm(&web, &person, body.password).await?;
     let store = &web.app.store;

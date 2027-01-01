@@ -993,7 +993,7 @@ async fn person_with_password(web: &Web, b: LoginBody) -> Result<(Person, bool),
             // They have a passkey, but no codes.
             let store = &web.app.store;
             if store.is_secured_administrator(&person.id).map_err(failed)? {
-                let message = "Administrators need more than a password. Sign in with your passkey, on the address where you added it. If that is not possible, another administrator chooses Lost device under Settings, People, or you set BC_PASSWORD_RESCUE=1 on the server";
+                let message = "Administrators need more than a password. Sign in with your passkey, on the address where you added it. If that is not possible, another administrator chooses Lost device under Settings, People, or you set BC_PASSWORD and BC_PASSWORD_RESCUE=1 on the server";
                 return Err(err(StatusCode::UNAUTHORIZED, message).into_response());
             }
             return Ok((person, false));

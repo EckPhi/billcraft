@@ -110,7 +110,8 @@ Codes work on every address, also without HTTPS. If BillCraft [encrypts credenti
 key must be readable before someone can turn on codes.
 
 **Before you update to 2.16.0:** if an administrator has a passkey and no codes, turn on codes first, unless the passkey
-works on the address that they use. The password alone no longer signs them in.
+works on the address that they use. The password alone no longer signs them in. If you use the server password and another
+administrator already has a passkey or codes, create your own administrator sign-in first.
 
 For editors and read-only people, both are optional. Their password still signs in beside a passkey, so they turn on
 codes too if a password alone should not be enough. If they lost their passkey, they sign in with their password and remove it.

@@ -158,6 +158,13 @@ pub(super) fn second_step_done(web: &Web, headers: &HeaderMap, person: &str) {
     }
 }
 
+/// Whether this browser signed in with more than the password.
+pub(super) fn second_step_used(web: &Web, headers: &HeaderMap) -> bool {
+    let sessions = web.sessions.lock().unwrap();
+    let session = session_cookie(headers).and_then(|token| sessions.get(&token));
+    session.is_some_and(|session| session.second_step)
+}
+
 /// After a new password, the person's other sessions end by themselves. The one that made the
 /// change goes on.
 pub(super) fn stay_signed_in(web: &Web, headers: &HeaderMap, person: &str, stamp: &str) {

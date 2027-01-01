@@ -5984,7 +5984,7 @@ function backupSettings() {
       const response = await fetch(instancePath("/api/backup/restore"), {
         method: "POST", headers: { "Content-Type": "application/zip" }, body: archive,
       });
-      if (response.status === 401) { showLogin(); return; }
+      if (response.status === 401) { showLogin(); refreshLogin(); return; }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not restore the backup.");
       file.value = "";
@@ -9016,7 +9016,7 @@ function showLogin() {
       hint.textContent = "Enter the code from your authenticator app, or one of your recovery codes.";
       pw.after(code);
       code.focus();
-    } catch (e) { fail(e); } finally { sending = false; }
+    } catch (e) { fail(e); refreshLogin(); } finally { sending = false; }
   };
   const passkey = account.passkeys && passkeysWork() ? h("button", { class: "btn", style: "width:100%;justify-content:center;margin-top:8px", onclick: async () => {
     passkey.disabled = true;
@@ -9035,11 +9035,13 @@ async function refreshLogin() {
   const auth = await fetch(instancePath("/api/auth")).then((reply) => reply.json()).catch(() => null);
   const now = auth && { people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword };
   if (!now || loginVisible !== "login" || Object.keys(now).every((key) => now[key] === !!account[key])) return;
-  // Not while somebody types.
-  if ([...document.querySelectorAll(".login input")].some((input) => input.value)) return;
+  const field = (label) => $(`.login input[aria-label="${label}"]`);
+  if (field("Code")) return;
+  const typed = ["Name", "Password"].map((label) => [label, field(label)?.value]);
   account = { ...account, ...now };
   loginVisible = false;
   showLogin();
+  for (const [label, value] of typed) if (value && field(label)) field(label).value = value;
 }
 
 /** Someone entered the server password, which only creates an administrator. */

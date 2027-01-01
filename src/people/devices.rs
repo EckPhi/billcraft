@@ -146,7 +146,7 @@ fn is_secured(db: &Connection, person: &str) -> Result<bool> {
     Ok(db.query_row(&sql, [person], |row| row.get(0))?)
 }
 
-/// For someone who only entered their password, in the same way.
+/// In the same way for a browser that only used the password. Editors and readers may go on.
 fn still_first(db: &Connection, person: &Person, first: bool) -> Result<()> {
     ensure!(
         !first || !is_secured(db, &person.id)?,
@@ -226,8 +226,8 @@ impl Store {
         Ok(saved.is_some_and(|saved| matches(password, &saved)))
     }
 
-    /// Not if the person's sign-ins ended since they started this. With `first`, only if they are
-    /// an administrator without a second step.
+    /// Not if the person's sign-ins ended since they started this. With `first`, not if they are
+    /// an administrator who has a second step by now.
     pub fn add_passkey(
         &self,
         person: &Person,
