@@ -28,7 +28,33 @@ field_keys!(Field {
     ServiceEnd,
     /// The number of the invoice that a credit note names.
     CreditedInvoice,
+    /// One of the keys of `PaymentMethod`.
+    PaymentMethod,
 });
+
+/// How an invoice gets paid. Nobody transfers money for the last two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaymentMethod {
+    Transfer,
+    DirectDebit,
+    Paid,
+}
+
+impl PaymentMethod {
+    const ALL: [Self; 3] = [Self::Transfer, Self::DirectDebit, Self::Paid];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Transfer => "transfer",
+            Self::DirectDebit => "direct_debit",
+            Self::Paid => "paid",
+        }
+    }
+
+    fn of(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|method| method.key() == key)
+    }
+}
 field_keys!(ItemField {
     Description,
     Quantity,
@@ -117,6 +143,9 @@ impl Details<String> {
             Field::ServiceStart | Field::ServiceEnd => date(raw, "service period"),
             Field::Subtotal | Field::OutstandingBalance | Field::Total => manual_decimal(raw),
             Field::BillingAddress => text(raw, true),
+            Field::PaymentMethod => PaymentMethod::of(raw)
+                .map(|method| method.key().into())
+                .context("Unknown payment method"),
             _ => text(raw, false),
         })?;
         validate_rows(&mut details.items, 1000, |key, raw| match key {
@@ -142,6 +171,11 @@ impl Details<String> {
     /// also checks the merged result.
     pub fn service_period(&self) -> Result<Option<(NaiveDate, NaiveDate)>> {
         period(&self.fields, Field::ServiceStart, Field::ServiceEnd)
+    }
+
+    /// How a person said that the invoice gets paid.
+    pub fn payment_method(&self) -> Option<PaymentMethod> {
+        PaymentMethod::of(self.fields.get(&Field::PaymentMethod)?.as_deref()?)
     }
 
     pub fn changes_period(&self) -> bool {

@@ -28,7 +28,7 @@ function harness() {
   const ctx = vm.createContext({
     ...require('./roles.cjs'),
     Event, h, inp: (value, attrs) => h('input', { ...attrs, value }),
-    sel: (value) => ({ value }), field: (_, input) => input,
+    sel: (value, _, attrs = {}) => Object.assign(h('select', attrs), { value: value ?? '' }), field: (_, input) => input,
     TYPE_LABELS: {}, paymentDrafts: new Map(), currentOrg: "org", S: { docs: [], vendors: [], destinations: [], ui: { inboxInvoiceDrafts: new Map() } },
     invoiceAvatar() {}, icon() {}, money() {}, providerLabel() {}, fmtTime() {},
     pdfTextLine() {}, erpLines() {}, erpPaymentLine() {}, creditLinksLine() {}, tagEditor() {}, exportDialog() {}, toast() {}, render() {}, fail(error) { throw error; },
@@ -930,4 +930,18 @@ test('the box of a field is the one at its place, not another with the same valu
   assert.equal(find('100', { page: 2 }), null);
   assert.equal(find('101', { page: 1 }), null);
   assert.equal(find('', { page: 1 }), null);
+});
+
+test('how an invoice is paid is filled in, saved and left out of credit notes', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const choice = () => nodes.findLast((n) => n.attrs['aria-label'] === 'How it is paid' && n.tag !== 'div');
+  const result = { invoice_details: {}, invoice_detail_suggestions: { details: { fields: { payment_method: { value: 'direct_debit', evidence: { page: 1 } } } } } };
+  ctx.docPane({ id: 'debit', status: 'pending', type: 'invoice', metadata: {} }, undefined, {});
+  receive(result);
+  assert.equal(choice().value, 'direct_debit');
+  await nodes.findLast((n) => n.children.includes('Save')).attrs.onclick();
+  assert.equal(requests.at(-1).body.invoice_details.fields.payment_method, 'direct_debit');
+  ctx.docPane({ id: 'credit', status: 'pending', type: 'refund', metadata: {} }, undefined, {});
+  receive(result);
+  assert.equal(choice().value, '');
 });

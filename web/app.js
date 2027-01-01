@@ -1307,6 +1307,8 @@ function invoiceSourcePatch(source) {
 /** The same number can be written with other zeros. */
 const decimalKey = (value) => /^-?\d+(\.\d+)?$/.test(value)
   ? value.replace(/^(-?)0+(?=\d)/, "$1").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : value;
+/** How an invoice gets paid, as the server names it. */
+const PAYMENT_METHODS = { transfer: "Transfer", direct_debit: "Direct debit", paid: "Already paid" };
 const AMOUNTS = ["amount", "subtotal", "outstanding_balance"];
 /** Zeros at the start mean nothing in an amount, but they are part of a number such as 00123. */
 function sameValue(name, a, b) {
@@ -1324,11 +1326,12 @@ function knownSource(name, source, candidate, value) {
 function suggestionHint(d, name, candidate, current, label, org, use) {
   if (!candidate || sameValue(name, candidate.value, current)) return "";
   const evidence = candidate.e_invoice ? null : candidate.evidence;
+  const value = name === "payment_method" ? PAYMENT_METHODS[candidate.value] : candidate.value;
   return h("div", { class: "suggestion" },
     evidence ? h("button", { type: "button", class: "source-link", "aria-label": `Source for ${label}, page ${evidence.page}`,
       "data-reads": true, onclick: () => paymentSource(d, evidence, org, null, "Invoice source") }, `Page ${evidence.page}`) : "The e-invoice",
-    candidate.ocr ? " shows (OCR) " : " shows ", h("b", {}, candidate.value), ". ",
-    h("button", { type: "button", class: "source-link", "aria-label": `Use ${candidateOrigin(candidate)} value ${candidate.value} for ${label}`, onclick: use }, "Use it"));
+    candidate.ocr ? " shows (OCR) " : " shows ", h("b", {}, value), ". ",
+    h("button", { type: "button", class: "source-link", "aria-label": `Use ${candidateOrigin(candidate)} value ${value} for ${label}`, onclick: use }, "Use it"));
 }
 
 // Which parts are open, also after the page is drawn again.
@@ -1933,7 +1936,9 @@ function docPane(d, extra, review, sourceLabel) {
       const suggestion = suggestions[name];
       return [key, suggestion?.value === values[key] && !suggestion?.e_invoice ? suggestion?.evidence : null];
     }));
-    vendorUpdate.show(values, [...labeled, ...others], sourceOrg, evidence);
+    // If the vendor collects or collected the amount, a printed account is usually the customer's own.
+    const accounts = ["direct_debit", "paid"].includes(detailEditor.paymentMethod()) ? [] : [...labeled, ...others];
+    vendorUpdate.show(values, accounts, sourceOrg, evidence);
   };
   askForType();
   const receiveInvoiceSuggestions = (data, org) => {
@@ -2130,7 +2135,7 @@ function docPane(d, extra, review, sourceLabel) {
     const asked = d.type_check?.state === "asked";
     reading.element.children[1].append(added, pdfTextLine(d) ?? "", asked ? "" : typeCheck ?? "", readingNodes);
     const paymentNotices = h("div", {});
-    payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts, picks });
+    payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, method: { element: detailEditor.parts.payment, value: detailEditor.paymentMethod }, dueDate: detailEditor.dueDate, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts, picks });
     const tags = reviewFold(d, "Tags", tagEditor(d));
     const missing = (d.missing_groups || []).map((group) => group.name);
     const tagged = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
@@ -2153,6 +2158,7 @@ function docPane(d, extra, review, sourceLabel) {
       folds.recipient.summary(texts.recipient, check(open([], "recipient")));
       folds.other.summary([texts.other, f.note.value.trim()].filter(Boolean).join(", "), check(open([], "other")));
       folds.recipient.element.hidden = recipient.hidden;
+      payment?.drawSummary?.();
       picks.changed();
     };
     // The notice about the vendor says more about another IBAN than the note in the list.
@@ -2236,11 +2242,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     recipient_name: "recipient.name", attention: "recipient.attention", billing_address: "recipient.address",
     subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
     service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
-    credited_invoice: "invoice_details.credited_invoice",
+    credited_invoice: "invoice_details.credited_invoice", payment_method: "invoice_details.payment_method",
   };
   // BillCraft reads these itself, so an invoice template neither has nor hides them.
   const PERIOD = { service_start: true, service_end: true };
-  const ownPaths = [...Object.keys(PERIOD), "credited_invoice"].map((name) => scalarPaths[name]);
+  const ownPaths = [...Object.keys(PERIOD), "credited_invoice", "payment_method"].map((name) => scalarPaths[name]);
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -2257,6 +2263,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   const makeInput = (label, kind, value, oninput) => {
     const attrs = { "aria-label": label, oninput };
     if (kind === "multiline") return h("textarea", { ...attrs, value }, value);
+    if (kind === "method") return sel(value, [["", "Not clear yet"], ...Object.entries(PAYMENT_METHODS)], attrs);
     return inp(value, { ...attrs, type: kind === "date" ? "date" : "text",
       inputmode: kind === "decimal" ? "decimal" : undefined });
   };
@@ -2285,7 +2292,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     scalarInputs[name] = input;
     scalarSources[name] = { label, suggestions, paint };
     paint();
-    picks?.add(name, {
+    // A choice is no value that a page shows.
+    if (kind !== "method") picks?.add(name, {
       label, kind: { date: "date", decimal: "amount" }[kind] || "text", input,
       evidence: () => placeOfSource(knownSource(name, Object.hasOwn(selected, path) ? selected[path] : savedSources[path], latest?.candidate(name), input.value)),
       mark(evidence) {
@@ -2309,10 +2317,11 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     scalarControls[scalarPaths[name]] = field(label, h("div", { "data-field": name }, input, indicator, suggestions));
     return scalarControls[scalarPaths[name]];
   };
+  // The number of an original invoice means nothing for an ordinary invoice, and nobody pays a credit note.
+  const pointless = (name) => name === (isCreditNote ? "payment_method" : "credited_invoice");
   const differs = (name) => {
     const candidate = latest?.candidate(name);
-    // The number of an original invoice means nothing for an ordinary invoice.
-    if (!review || !candidate || (name === "credited_invoice" && !isCreditNote)) return null;
+    if (!review || !candidate || pointless(name)) return null;
     return sameValue(name, candidate.value, scalarInputs[name].value) ? null : candidate;
   };
   const paintHint = (name) => {
@@ -2568,7 +2577,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     ["invoice_details", "Invoice details", [
       scalar("due_date", "Due date", "date"), scalar("payment_terms", "Payment terms"),
       scalar("service_start", "Service from", "date"), scalar("service_end", "Service through", "date"),
-      scalar("credited_invoice", "Credited invoice number"),
+      scalar("credited_invoice", "Credited invoice number"), scalar("payment_method", "How it is paid", "method"),
       scalar("po_number", "Purchase order number"), scalar("project", "Project")]],
     ["recipient", "Bill to", [
       scalar("recipient_name", "Recipient name"), scalar("attention", "Attention"),
@@ -2589,8 +2598,8 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   // The review has one place for each kind of field. A template chooses the fields and their order there.
   const MAIN = ["invoice_details.invoice_number", "invoice_details.issue_date", "invoice_details.due_date", "invoice_details.credited_invoice",
     "invoice_details.service_start", "invoice_details.service_end", "totals.total", "totals.currency"];
-  const placeOf = (path) => MAIN.includes(path) ? "main" : { issuer: "vendor", recipient: "recipient", totals: "items" }[path.split(".")[0]] || "other";
-  const reviewGrids = Object.fromEntries(["main", "items", "vendor", "recipient", "other"].map((place) => [place, h("div", { class: "grid2" })]));
+  const placeOf = (path) => MAIN.includes(path) ? "main" : path === scalarPaths.payment_method ? "payment" : { issuer: "vendor", recipient: "recipient", totals: "items" }[path.split(".")[0]] || "other";
+  const reviewGrids = Object.fromEntries(["main", "payment", "items", "vendor", "recipient", "other"].map((place) => [place, h("div", { class: "grid2" })]));
   const parts = { ...reviewGrids, items: h("div", {}, items.section, tax.section, reviewGrids.items) };
   const reviewLayout = () => {
     const controls = { ...basicControls, ...scalarControls };
@@ -2624,8 +2633,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     const input = scalarInputs[name];
     const period = Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key));
     if (d.status !== "pending" || changedFields.has(name) || period || input.value !== (prefilled[name] ?? "")) return;
-    // The number of an original invoice means nothing for an ordinary invoice.
-    const candidate = name === "credited_invoice" && !isCreditNote ? null : latest.candidate(name);
+    const candidate = pointless(name) ? null : latest.candidate(name);
     // A later analysis can change or withdraw a suggestion that nobody confirmed.
     input.value = prefilled[name] = candidate?.value ?? "";
     if (candidate) selected[`fields.${name}`] = invoiceCandidateSource(candidate);
@@ -2633,11 +2641,13 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
   };
   if (review) reviewLayout();
   const plural = (count, one, many) => count ? `${count} ${count === 1 ? one : many}` : null;
-  const showCredited = () => {
-    scalarControls[scalarPaths.credited_invoice].hidden = !isCreditNote && !scalarInputs.credited_invoice.value;
+  const showByType = () => {
+    for (const name of ["credited_invoice", "payment_method"]) scalarControls[scalarPaths[name]].hidden = pointless(name) && !scalarInputs[name].value;
   };
   return {
     form, accounts: accountsSlot, parts,
+    dueDate: () => scalarInputs.due_date.value,
+    paymentMethod: () => scalarInputs.payment_method.value,
     /** How many values of a part of the review differ from what the document says. */
     differing: (part) => Object.keys(scalarInputs).filter((name) => placeOf(scalarPaths[name]) === part && differs(name)).length
       + (part === "items" ? items.offered() + tax.offered() : 0),
@@ -2653,11 +2663,12 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
     },
     creditNote(value) {
       isCreditNote = value;
-      if (latest && !Object.hasOwn(latest.saved, "credited_invoice")) {
-        prefill("credited_invoice");
-        scalarSources.credited_invoice.paint();
+      for (const name of ["credited_invoice", "payment_method"]) {
+        if (!latest || Object.hasOwn(latest.saved, name)) continue;
+        prefill(name);
+        scalarSources[name].paint();
       }
-      showCredited();
+      showByType();
     },
     receive(data, org) {
       sourceOrg = org;
@@ -2693,7 +2704,7 @@ function invoiceDetailEditor(d, basicControls, review, draft, draftSources = {},
       if (review && data.invoice_detail_suggestions?.several_periods) {
         scalarSources.service_start.suggestions.replaceChildren(h("span", { class: "suggestion" }, "The invoice prints several service periods. Check which one applies, or enter them in the line items."));
       }
-      showCredited();
+      showByType();
       // Meanwhile, the suggestions can come from the PDF text alone.
       const analyzing = data.invoice_text_pending || ["queued", "processing"].includes(data.status);
       for (const group of groups) group.receive(saved[group.name], candidates[group.name], analyzing);
@@ -2829,7 +2840,7 @@ const paymentDrafts = new Map();
 function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, inboxReview = d.status === "pending") {
   if (!section) {
     section = h("section", { class: "payment-review", "aria-label": "Payment details review" });
-    section.append(h("h3", {}, inboxReview ? "Pay to" : "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
+    section.append(h("h3", {}, inboxReview ? "Payment" : "Payment details"), h("p", { class: "muted small" }, "Loading payment evidence…"));
   }
   const sourceOrg = currentOrg;
   const key = `${sourceOrg}:${d.id}`;
@@ -2878,13 +2889,17 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     if (statuses[data.status]) to(["queued", "processing", "failed", "plugin_missing", "setup_needed"].includes(data.status) ? notices : readings).push(h("p", { class: "muted small", role: "status" }, statuses[data.status]));
     if (data.error) to(notices).push(h("p", { class: "notice" }, data.error));
     if (data.e_invoice) to(data.e_invoice.error || data.e_invoice.matches === false ? notices : readings).push(eInvoiceNote(data.e_invoice));
+    // In the Inbox, they ask for the choice how the invoice is paid, so they go away with it.
+    const collected = [];
     for (const evidence of data.invoice_detail_suggestions?.collection_notices || []) {
-      to(notices).push(h("div", { class: "notice" },
-        h("p", {}, "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
+      collected.push(h("div", { class: "notice" },
+        h("p", {}, inboxReview?.method ? "The invoice mentions direct debit or an earlier payment. Choose under Payment how it is paid."
+          : "The invoice mentions direct debit or prior payment. Check whether a transfer is required."),
         h("div", { class: "invoice-source" }, h("span", {}, evidence.quote),
           h("button", { "data-reads": true, type: "button", class: "btn sm", onclick: () => paymentSource(d, evidence, sourceOrg) },
             `Page ${evidence.page}`))));
     }
+    to(notices).push(...collected);
     if (data.source_stale) to(notices).push(h("p", { class: "notice" }, "Saved values refer to earlier evidence. They have been preserved; review the new sources before replacing them."));
     const actions = h("div", { class: "row" });
     const refresh = h("button", { "data-reads": true, class: "btn sm", onclick: refreshPanel }, "Refresh evidence");
@@ -3078,7 +3093,8 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
           },
         });
       }
-      summary = payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, code: code.element, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
+      summary = payTo({ d, data, draft, notices, collected, readings, evidenceNodes, userRows, inputs, saveStatus, code: code.element, adopt, savePayment, slots: inboxReview === true ? {} : inboxReview });
+      section.drawSummary = summary.draw;
       nodes.splice(0, nodes.length, ...summary.nodes);
     } else {
       nodes.push(...values, code.element, h("details", { class: "payment-evidence", open: Boolean(evidenceOpen) }, h("summary", {}, "Payment evidence"), ...evidenceNodes));
@@ -3151,10 +3167,37 @@ function paymentOffer(data, reviewed) {
   return { values: different.size || separate ? {} : open, reason, deviations };
 }
 
+/** A company name without its case, punctuation and legal form. */
+const companyKey = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim()
+  .replace(/( (gmbh|mbh|ag|kg|og|ohg|ug|se|e u|eu|co|ltd|limited|inc|llc|plc|haftungsbeschränkt|ges m b h|gesmbh|g m b h))+$/u, "");
+
 /** The payment details of an invoice in the Inbox: one account to confirm, with everything else behind Edit. */
-function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inputs, saveStatus, code, adopt, savePayment, slots }) {
-  const view = h("div", { class: "pay-summary" });
+function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, userRows, inputs, saveStatus, code, adopt, savePayment, slots }) {
+  const head = h("div", { class: "pay-head" });
+  const body = h("div", {});
+  const view = h("div", { class: "pay-summary" }, head, slots.method?.element ?? "", body);
+  const editLabel = h("summary", {});
+  // The vendor is at the top of the form, so only somebody else who gets the money is worth a line.
+  const vendor = S.vendors?.find((known) => known.id === d.vendor_id);
+  const vendorNames = d.vendor_id ? [d.vendor, vendor?.name, ...(vendor?.other_names || [])].filter(Boolean).map(companyKey) : [];
   const draw = () => {
+    const method = slots.method?.value();
+    const settled = method === "direct_debit" || method === "paid";
+    for (const notice of collected) notice.hidden = Boolean(method);
+    editLabel.replaceChildren(settled ? "Bank details" : "Edit");
+    if (settled) {
+      code.hidden = true;
+      // A printed account can be the customer's own then, so it is not offered here.
+      const due = slots.dueDate?.();
+      const says = data.invoice_detail_suggestions?.details?.fields?.payment_method;
+      head.replaceChildren(h("h3", {}, "Payment"));
+      body.replaceChildren(h("p", { class: "muted small" }, method === "paid" ? "Nothing is left to pay."
+        : `The vendor collects the amount${due ? `, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`),
+        // The sentence that says so, because a wrong choice would leave the invoice open.
+        ...(says?.value === method && !says.e_invoice ? [h("p", { class: "small" }, `The invoice says: “${says.evidence.quote}”`)] : []));
+      slots.picks?.changed();
+      return;
+    }
     const unsaved = Object.keys(draft.changes).length > 0;
     const { values, reason, deviations } = paymentOffer(data, draft.fields);
     const offered = Object.keys(values);
@@ -3162,7 +3205,12 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
     for (const [name, input] of Object.entries(inputs)) input.setAttribute("placeholder", values[name]?.candidate.value ?? "");
     const spaced = (iban) => iban && iban.replace(/\s/g, "").replace(/(.{4})(?=.)/g, "$1 ");
     const amount = value("amount");
-    const rows = [["Payee", value("payee"), "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
+    // E-invoice data can name somebody else, who is only in the printed accounts.
+    const inData = (data.invoice_detail_suggestions?.details?.accounts || []).find((account) =>
+      account.payee?.value && account.iban?.value && account.iban.value.replace(/\s/g, "") === value("iban")?.replace(/\s/g, ""));
+    const payee = value("payee") || (!Object.hasOwn(draft.fields, "payee") && vendorNames.length ? inData?.payee.value : null);
+    const ownPayee = payee && vendorNames.includes(companyKey(payee));
+    const rows = [["Payee", ownPayee ? null : payee, "payee"], ["IBAN", spaced(value("iban")), "iban"], ["BIC", value("bic"), "bic"],
       ["Reference", value("reference"), "reference"], [value("reference") ? "Text" : "Reference", value("remittance"), "remittance"],
       ["Amount", amount && `${amount} ${value("currency") || ""}`.trim(), "amount"]].filter(([, shown]) => shown);
     // Nothing that a person typed is replaced, and nothing is confirmed that is not shown.
@@ -3174,15 +3222,18 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
     } }, "Confirm account") : null;
     const state = confirm ?? (unsaved ? h("span", { class: "small muted" }, !reason && offered.length && value("iban") && !Object.hasOwn(draft.fields, "iban") ? "Save, then confirm the account" : "Not saved yet")
       : draft.fields.iban ? h("span", { class: "small pay-confirmed" }, "Confirmed") : null);
+    // The button already says what is missing for a code, and the code follows the saved choice.
+    const savedMethod = data.invoice_details?.fields?.payment_method;
+    code.hidden = Boolean(confirm || (savedMethod && savedMethod !== method));
     const place = Object.values(values).find((offer) => offer.candidate.evidence)?.candidate.evidence;
-    view.replaceChildren(...[
-      h("div", { class: "pay-head" }, h("h3", {}, "Pay to"), state),
+    head.replaceChildren(h("h3", {}, "Payment"), ...(state ? [state] : []));
+    body.replaceChildren(...[
       reason ? h("p", { class: "notice small" }, reason) : null,
       deviations.length ? h("p", { class: "notice small" }, `The document shows something else for ${deviations.map((name) => PAYMENT_FIELDS[name]).join(", ")}. Compare the values under Edit.`) : null,
-      rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown)])) : null,
+      rows.length ? h("dl", { class: "pay-rows" }, rows.map(([label, shown, name]) => [h("dt", {}, label), h("dd", { "data-field": `pay_${name}` }, shown,
+        name === "payee" && vendorNames.length ? h("div", { class: "pay-other" }, "Not the vendor. Check why before you pay.") : null)])) : null,
       !value("iban") && !reason ? h("p", { class: "muted small" }, Object.hasOwn(draft.fields, "iban") ? "The account is left empty." : "No bank account found.") : null,
-      value("iban") && !amount ? h("p", { class: "muted small" }, "No separate amount to transfer is printed.") : null,
-      place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null,
+      h("div", { class: "pay-foot" }, value("iban") && !amount ? h("span", { class: "muted small" }, "No separate amount to transfer is printed.") : null, place ? h("button", { "data-reads": true, type: "button", class: "source-link", "aria-label": `Source for the bank details, page ${place.page}`, onclick: () => paymentSource(d, place) }, `Page ${place.page}`) : null),
     ].filter(Boolean));
     slots.picks?.changed();
   };
@@ -3196,7 +3247,7 @@ function payTo({ d, data, draft, notices, readings, evidenceNodes, userRows, inp
   slots.summary?.(data.e_invoice && !data.e_invoice.error ? "E-invoice data" : data.analysis || !data.invoice_text_pending ? "PDF text" : "Waiting for the PDF text",
     warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : null);
   return { draw, offered, nodes: [view, code, ...(slots.notices ? [] : noticeNodes),
-    reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, h("summary", {}, "Edit"),
+    reviewPart(`${currentOrg}:${d.id}:pay`, { class: "pay-edit" }, editLabel,
       h("div", { class: "grid2" }, userRows), saveStatus,
       evidenceNodes.length ? [h("h4", {}, "What the document says"), ...evidenceNodes] : null,
       ...(slots.reading ? [] : readingNodes), slots.accounts)] };

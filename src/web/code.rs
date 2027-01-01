@@ -1,6 +1,7 @@
 //! The QR code to pay an invoice, or why there is none.
 use super::*;
 use crate::financial::{bank::due, vendors};
+use crate::invoice_details::PaymentMethod;
 use crate::payment::{code, normalize};
 
 pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
@@ -11,9 +12,21 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     if let Some(problem) = unsuitable(store, &doc).or(due.stop.map(str::to_owned)) {
         return none(vec![problem]);
     }
-    let empty = BTreeMap::new();
     let review = doc.payment_review.as_ref();
-    let fields = review.map_or(&empty, |review| &review.fields);
+    let mut fields = review.map_or_else(BTreeMap::new, |review| review.fields.clone());
+    let saved = |name: &str| fields.get(name).is_some_and(Option::is_some);
+    let mut from_vendor = false;
+    // The vendor gets the money, unless the invoice names somebody else or a person left it empty.
+    if !fields.contains_key("payee")
+        && saved("iban")
+        && doc.vendor_id.is_some()
+        && !doc.vendor.is_empty()
+        && only_the_vendor(&payment::review_data(&web, &doc)?, &names(store, &doc))
+    {
+        fields.insert("payee".into(), Some(doc.vendor.clone()));
+        from_vendor = true;
+    }
+    let fields = &fields;
     let open = due.open.as_ref();
     let mut problems = Vec::new();
     if let Some(open) = open.filter(|open| open.currency != "EUR") {
@@ -84,7 +97,11 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
             None => notes.push("The amount is what the ERP has open.".into()),
         }
     }
-    if collected(&web, &doc)? {
+    if from_vendor {
+        notes.push("No payee is saved, so the code has the name of the vendor.".into());
+    }
+    let method = doc.invoice_details.payment_method();
+    if method.is_none() && collected(&web, &doc)? {
         notes.push("The invoice mentions direct debit or prior payment. Check whether a transfer is required.".into());
     }
     if transfer.reference.is_some() && saved("remittance") {
@@ -111,6 +128,54 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     })))
 }
 
+/// The names of the vendor of a document.
+fn names(store: &crate::store::Store, doc: &Document) -> Vec<String> {
+    let mut names = store.read(|state| {
+        let mut vendors = state.vendors.iter();
+        let known = |vendor: &&Vendor| {
+            vendor.org_id == doc.org_id && doc.vendor_id.as_ref() == Some(&vendor.id)
+        };
+        vendors.find(known).map(|vendor| vendor.other_names.clone())
+    });
+    let names = names.get_or_insert_default();
+    names.push(doc.vendor.clone());
+    std::mem::take(names)
+}
+
+/// A company name without its case, punctuation and legal form, as `companyKey` in the web page.
+fn company(name: &str) -> String {
+    static FORM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let forms = "gmbh|mbh|ag|kg|og|ohg|ug|se|e u|eu|co|ltd|limited|inc|llc|plc|haftungsbeschränkt|ges m b h|gesmbh|g m b h";
+        regex::Regex::new(&format!("(?: (?:{forms}))+$")).expect("legal forms")
+    });
+    let name = name.to_lowercase();
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    FORM.replace(&words.join(" "), "").into_owned()
+}
+
+/// Whether the document names nobody else than the vendor who gets the money.
+fn only_the_vendor(read: &Value, vendor: &[String]) -> bool {
+    let vendor: Vec<_> = vendor.iter().map(|name| company(name)).collect();
+    let rows = |rows: &Value| rows.as_array().cloned().unwrap_or_default();
+    let mut named: Vec<Value> = Vec::new();
+    for account in rows(&read["invoice_details"]["accounts"]) {
+        named.push(account["payee"].clone());
+    }
+    for account in rows(&read["invoice_detail_suggestions"]["details"]["accounts"]) {
+        named.push(account["payee"]["value"].clone());
+    }
+    for instruction in rows(&read["analysis"]["instructions"]) {
+        for source in ["printed", "qr"] {
+            let payee = &instruction[source]["payee"];
+            named.push(payee["value"].clone());
+            named.push(payee["raw"].clone());
+        }
+    }
+    let mut named = named.iter().filter_map(Value::as_str);
+    named.all(|name| name.trim().is_empty() || vendor.contains(&company(name)))
+}
+
 /// Whether the text or the text recognition mentions direct debit or an earlier payment.
 fn collected(web: &Web, doc: &Document) -> Result<bool, (StatusCode, Json<Value>)> {
     let store = &web.app.store;
@@ -134,6 +199,13 @@ fn unsuitable(store: &crate::store::Store, doc: &Document) -> Option<String> {
     }
     if doc.status == DocStatus::Ignored {
         return Some("The document is ignored.".into());
+    }
+    match doc.invoice_details.payment_method() {
+        Some(PaymentMethod::DirectDebit) => {
+            return Some("The vendor collects the amount by direct debit.".into())
+        }
+        Some(PaymentMethod::Paid) => return Some("The invoice is already paid.".into()),
+        Some(PaymentMethod::Transfer) | None => {}
     }
     let question = crate::type_check::open(doc).map(|open| open.reason());
     // The question is saved in one of the documents, but the other one could be paid already.

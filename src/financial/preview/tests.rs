@@ -220,3 +220,20 @@ fn an_invoice_keeps_its_signs() {
     let (_, _, taxes) = draft_amounts(&doc, InvoiceKind::Invoice, "10.00", "EUR").unwrap();
     assert_eq!(taxes[0].amount.as_ref().unwrap().amount, "-1.00");
 }
+
+#[test]
+fn a_printed_account_is_not_sent_if_nobody_transfers_the_amount() {
+    let iban = "AT611904300234573201";
+    let doc = |method: &str, review: serde_json::Value| {
+        invoice(json!({
+            "payment_review": {"fields": review},
+            "invoice_details": {"fields": {"payment_method": method}, "accounts": [{"iban": iban}]}
+        }))
+    };
+    for method in ["direct_debit", "paid"] {
+        assert!(reviewed_payment(&doc(method, json!({}))).is_none());
+        let confirmed = reviewed_payment(&doc(method, json!({"iban": iban}))).unwrap();
+        assert_eq!(confirmed.iban.as_deref(), Some(iban));
+    }
+    assert!(reviewed_payment(&doc("transfer", json!({}))).is_some());
+}
