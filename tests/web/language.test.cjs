@@ -47,7 +47,7 @@ for (const [code, messages] of Object.entries(load().MESSAGES)) {
       assert.ok(text.trim(), key);
       assert.equal(placeholders(text.replace(/\{[+#]/g, '{')), placeholders(key), key);
       // The code puts some messages together, with these words as values.
-      const words = /\{\d+\}|(?<=The |A |a |same |Enter a )(?:heading|file name|payee|IBAN|reference|remittance text|amount to pay|payment|refund|tag|group|collector|data provider|ERP plugin|exporter|text recognition plugin)\b|(?<=expected around \{1\} did not arrive\. The last one)|(?<=so it looks like \{1\})|(?<=^Could not read )the (?=plugins$|bank data$|ERP |monthly exports$|backups$)|(?<=already saved as \{1\})/;
+      const words = /\{\d+\}|^1 (?=[a-z])|(?<=The |A |a |same |Enter a )(?:heading|file name|payee|IBAN|reference|remittance text|amount to pay|payment|refund|tag|group|collector|data provider|ERP plugin|exporter|text recognition plugin)\b|(?<=expected around \{1\} did not arrive\. The last one)|(?<=so it looks like \{1\})|(?<=^Could not read )the (?=plugins$|bank data$|ERP |monthly exports$|backups$)|(?<=already saved as \{1\})/;
       for (const part of key.split(words)) {
         const own = part.replace(/^The (?= invoice)/, '').trim();
         assert.ok(own.length < 4 || source.includes(own), `no message in src/ for "${key}"`);
@@ -73,6 +73,9 @@ test('messages from the server, with their values filled in', () => {
   assert.equal(serverText('Choices loaded (Account: 3 choices; Team: 2 choices)'), 'Auswahl geladen (Account: 3 Möglichkeiten; Team: 2 Möglichkeiten)');
   assert.equal(serverText('Printed OCR is unavailable. Showing local QR evidence.'), 'Die Texterkennung ist nicht verfügbar. Sie sehen die Werte aus dem lokalen QR-Scan.');
   assert.equal(serverText('Skipped a.pdf: the same file is already saved as R-1 from Acme (2026-12-01, ID x), in the trash'), 'a.pdf übersprungen: Dieselbe Datei ist schon im Papierkorb, als R-1 von Acme (01.12.2026, ID x)');
+  assert.equal(serverText('Power Inc. has not collected invoices since 2026-11-20'), 'Power Inc. hat seit 20.11.2026 keine Rechnungen abgeholt');
+  assert.equal(serverText('The export to 2026-00-15 failed'), 'Der Export nach 2026-00-15 ist fehlgeschlagen');
+  assert.equal(serverText('Archive, 2026-11: 1 invoice is blocked. 2 payments are not confirmed'), 'Archive, 2026-11: 1 Rechnung ist blockiert. 2 Zahlungen sind nicht bestätigt');
   // With or without the full stop.
   assert.equal(serverText('The ERP connection changed.'), 'Die ERP-Verbindung hat sich geändert.');
   assert.equal(serverText('The invoice is already paid'), 'Die Rechnung ist schon bezahlt');

@@ -46,23 +46,27 @@ function trParts(strings, ...values) {
 }
 // Texts with values, as patterns. The one with the most words of its own comes first.
 let messagePatterns;
-/** A value at the start ends before the next sentence, so that it takes no other message with it. */
-const valuePattern = (leads, isMessage, isNumber) => isNumber ? "(\\d+)" : leads ? "((?:(?!\\. |: |; |\\n)[^])+?)" : isMessage ? "([^]+?)" : "((?:(?!; |\\n)[^])+?)";
+// A value must not take another message with it. At the start it ends before the next sentence.
+const fits = (value, leads, kind) => !(leads ? /\. |: |; |\n/ : kind ? /$^/ : /; |\n/).test(value);
 const patternsOf = (texts) => Object.keys(texts).filter((key) => key.includes("{0}")).map((key) => {
   const parts = key.split(/\{(\d+)\}/);
+  const order = parts.filter((_, i) => i % 2);
+  const kinds = order.map((at) => texts[key].match(`\\{([+#]?)${at}\\}`)[1]);
   const pattern = parts.map((part, i) => i % 2
-    ? valuePattern(i === 1 && !parts[0], texts[key].includes(`{+${part}}`), texts[key].includes(`{#${part}}`))
+    ? kinds[(i - 1) / 2] === "#" ? "(\\d+)" : "([^]+?)"
     : part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("");
   return {
-    key,
-    order: parts.filter((_, i) => i % 2),
+    key, order, kinds,
+    leads: !parts[0],
     size: parts.filter((_, i) => i % 2 === 0).join("").length,
     pattern: new RegExp(`^${pattern}$`),
   };
 }).sort((a, b) => b.size - a.size);
 /** The server writes dates as 2026-01-31. */
-const localDate = (value) => value.replace(/^\d{4}-\d\d-\d\d(?=$|\. )/, (date) =>
-  new Date(`${date}T00:00`).toLocaleDateString(locale, { year: "numeric", month: "2-digit", day: "2-digit" }));
+const localDate = (value) => value.replace(/^\d{4}-\d\d-\d\d(?=$|\. )/, (text) => {
+  const date = new Date(`${text}T00:00`);
+  return isNaN(date) ? text : date.toLocaleDateString(locale, { year: "numeric", month: "2-digit", day: "2-digit" });
+});
 function singleMessage(texts, message) {
   if (Object.hasOwn(texts, message)) return texts[message];
   // Some callers leave out the full stop, and others add one.
@@ -70,9 +74,9 @@ function singleMessage(texts, message) {
   const other = stop ? message.slice(0, -1) : `${message}.`;
   if (Object.hasOwn(texts, other)) return stop ? `${texts[other]}.` : texts[other].replace(/\.$/, "");
   messagePatterns ??= patternsOf(texts);
-  for (const { key, order, pattern } of messagePatterns) {
+  for (const { key, order, kinds, leads, pattern } of messagePatterns) {
     const found = message.match(pattern);
-    if (!found) continue;
+    if (!found || !kinds.every((kind, i) => fits(found[i + 1], leads && i === 0, kind))) continue;
     const values = [];
     order.forEach((at, i) => { values[at] = found[i + 1]; });
     return texts[key].replace(/\{([+#]?)(\d+)\}/g, (_, kind, at) => localDate(kind === "+" ? serverText(values[at]) : values[at]));

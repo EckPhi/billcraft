@@ -330,6 +330,14 @@ MESSAGES.de = {
   "This notification does not wait any more": "Diese Benachrichtigung wartet nicht mehr",
 
   // Monthly exports
+  "1 invoice is blocked": "1 Rechnung ist blockiert",
+  "{0} invoices are blocked": "{#0} Rechnungen sind blockiert",
+  "1 payment is not confirmed": "1 Zahlung ist nicht bestätigt",
+  "{0} payments are not confirmed": "{#0} Zahlungen sind nicht bestätigt",
+  "1 paid invoice of the ERP is not in BillCraft": "1 bezahlte Rechnung im ERP fehlt in BillCraft",
+  "{0} paid invoices of the ERP are not in BillCraft": "{#0} bezahlte Rechnungen im ERP fehlen in BillCraft",
+  "1 refunded credit note of the ERP is not in BillCraft": "1 erstattete Gutschrift im ERP fehlt in BillCraft",
+  "{0} refunded credit notes of the ERP are not in BillCraft": "{#0} erstattete Gutschriften im ERP fehlen in BillCraft",
   "The bookings of this month were not read.": "Die Buchungen dieses Monats wurden nicht gelesen.",
   "The bank data is not recent.": "Die Bankdaten sind nicht aktuell.",
   "The ERP does not confirm that all bookings are there.": "Das ERP bestätigt nicht, dass alle Buchungen vorhanden sind.",
