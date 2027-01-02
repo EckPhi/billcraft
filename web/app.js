@@ -2141,7 +2141,8 @@ function docPane(d, extra, review, sourceLabel) {
   };
   const showMissing = () => {
     // Saved values arrive with the details of the payment.
-    if (!paymentEvidence) return;
+    // A payment reminder needs none of them.
+    if (!paymentEvidence || reminderState(d) === "certain") return;
     const all = required(), missing = all.filter((one) => one.missing);
     for (const { element, input, missing } of all) {
       element.classList.toggle("is-missing", missing);

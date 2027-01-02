@@ -2117,16 +2117,6 @@ async fn docs_status(
     Json(b): Json<StatusBody>,
 ) -> ApiResult {
     org_of_documents(&web, &headers, &b.ids)?;
-    if b.status == DocStatus::Accepted && !b.incomplete {
-        check_required(&web, &b.ids)?;
-    }
-    if credential.is_some() && b.status == DocStatus::Accepted {
-        let docs: Vec<Document> = web.app.store.read(|s| {
-            let docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
-            docs.cloned().collect()
-        });
-        check_automatic_accept(&web, &docs)?;
-    }
     let reminder = b.status == DocStatus::Accepted
         && web.app.store.read(|s| {
             let mut docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
@@ -2137,6 +2127,16 @@ async fn docs_status(
             StatusCode::UNPROCESSABLE_ENTITY,
             "This is a payment reminder. If it is an invoice, choose “It is an invoice” first",
         ));
+    }
+    if b.status == DocStatus::Accepted && !b.incomplete {
+        check_required(&web, &b.ids)?;
+    }
+    if credential.is_some() && b.status == DocStatus::Accepted {
+        let docs: Vec<Document> = web.app.store.read(|s| {
+            let docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
+            docs.cloned().collect()
+        });
+        check_automatic_accept(&web, &docs)?;
     }
     web.app
         .store
