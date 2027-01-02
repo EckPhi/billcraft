@@ -319,7 +319,11 @@ impl App {
                 } else if mode == "options" && i.kind != "plugin" {
                     reason = "Only website integrations have choices to load".into();
                 } else if i.kind == "plugin"
-                    && !crate::plugin_store::missing::collector_installed(&plugins, &i.plugin_id)
+                    && !crate::plugin_store::missing::collector_installed(
+                        &plugins,
+                        &i.org_id,
+                        &i.plugin_id,
+                    )
                 {
                     reason = "The plugin is not installed".into();
                 } else if i.kind == "email"
@@ -469,8 +473,8 @@ impl App {
             } else {
                 let plugin = self.store.read(|s| {
                     s.plugins
-                        .iter()
-                        .find(|p| p.id == integration.plugin_id && is_collector(&p.definition))
+                        .get(&integration.org_id, &integration.plugin_id)
+                        .filter(|p| is_collector(&p.definition))
                         .map(|p| p.definition.clone())
                 });
                 match plugin {
@@ -702,7 +706,7 @@ pub async fn export_worker(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Export
             // Without its exporter, the destination cannot send anything for now.
             let missing = app
                 .store
-                .read(|s| crate::plugin_store::missing::exporter_missing(s, &dest.kind));
+                .read(|s| crate::plugin_store::missing::exporter_missing(s, &dest));
             // A manual export reports that as a failure, unless an automatic one already waits.
             let waits = |d: &Document| {
                 let record = d.exports.get(&dest.id);

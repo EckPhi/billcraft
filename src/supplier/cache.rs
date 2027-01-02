@@ -91,10 +91,6 @@ impl Results {
         self.retain(|entry| entry.org != org);
     }
 
-    pub fn forget_plugin(&self, plugin: &str) {
-        self.retain(|entry| entry.plugin != plugin);
-    }
-
     pub fn forget_activation(&self, org: &str, plugin: &str) {
         self.retain(|entry| entry.org != org || entry.plugin != plugin);
     }

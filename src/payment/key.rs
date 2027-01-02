@@ -87,11 +87,11 @@ pub fn saved(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<bool>
     db.query_row(query, [org, key_place(plugin)], |row| row.get(0))
 }
 
-/// For all organizations, when the plugin is deleted.
-pub fn remove_plugin(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+/// When the organization deletes its plugin.
+pub fn remove_plugin(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM ocr_keys WHERE provider = ?1",
-        [key_place(plugin)],
+        "DELETE FROM ocr_keys WHERE org_id = ?1 AND provider = ?2",
+        [org, key_place(plugin)],
     )?;
     Ok(())
 }
@@ -150,7 +150,7 @@ impl crate::store::Store {
         let Some(entry) = state.organizations.iter().find(|entry| entry.id == org) else {
             return Ok(None);
         };
-        let mut setup = Setup::new(entry.payment_ocr.clone(), &state.plugins);
+        let mut setup = Setup::new(entry.payment_ocr.clone(), state.plugins.of(org));
         let db = self.db.lock().unwrap_or_else(|error| error.into_inner());
         load(&db, &state.secrets.vault, org, &mut setup)?;
         Ok(Some(setup))

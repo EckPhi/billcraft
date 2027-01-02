@@ -378,7 +378,7 @@ async fn bank_accounts_stay_unnamed() {
 async fn an_older_adapter_gets_nothing() {
     let world = World::new().await;
     world.fixture.store.update(|state| {
-        for plugin in &mut state.plugins {
+        for plugin in state.plugins.every_mut() {
             if let Some(endpoints) = plugin.definition["endpoints"].as_array_mut() {
                 endpoints.retain(|endpoint| endpoint["operation"] != "send_overview");
             }

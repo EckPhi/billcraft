@@ -172,8 +172,8 @@ struct TestResult {
 }
 
 /// The installed adapter with this manifest ID.
-pub(super) fn adapter<'a>(state: &'a State, id: &str) -> Option<&'a PluginEntry> {
-    state.plugins.iter().find(|entry| {
+pub(super) fn adapter<'a>(state: &'a State, org: &str, id: &str) -> Option<&'a PluginEntry> {
+    state.plugins.of(org).find(|entry| {
         entry.definition["kind"] == package::FINANCIAL_INTEGRATION
             && entry.definition["id"] == id
             && package::validate(&entry.definition, true).is_ok()
@@ -181,8 +181,8 @@ pub(super) fn adapter<'a>(state: &'a State, id: &str) -> Option<&'a PluginEntry>
 }
 
 /// The name of an ERP plugin, or its ID if it is not installed.
-pub fn plugin_name(state: &State, package: &str) -> String {
-    adapter(state, package).map_or_else(|| package.to_owned(), |entry| entry.name.clone())
+pub fn plugin_name(state: &State, org: &str, package: &str) -> String {
+    adapter(state, org, package).map_or_else(|| package.to_owned(), |entry| entry.name.clone())
 }
 
 /// Identifies one installation. Reinstalling the same package also needs a new approval.
@@ -204,11 +204,11 @@ fn overview_in(
 ) -> Result<Overview, Error> {
     let adapters = state
         .plugins
-        .iter()
+        .of(org)
         .filter(|entry| {
             entry.definition["id"]
                 .as_str()
-                .is_some_and(|id| adapter(state, id).is_some_and(|found| found.id == entry.id))
+                .is_some_and(|id| adapter(state, org, id).is_some_and(|found| found.id == entry.id))
         })
         .map(|entry| {
             Ok(Adapter {
@@ -225,14 +225,14 @@ fn overview_in(
         })
         .collect::<Result<_, Error>>()?;
     let view = |record: Record| {
-        let current = adapter(state, &record.package).map(package_revision);
+        let current = adapter(state, org, &record.package).map(package_revision);
         let status = match (&current, &record.approval) {
             (None, _) => Status::AdapterMissing,
             (_, None) => Status::Disabled,
             (Some(current), Some(approved)) if current == approved => Status::Enabled,
             _ => Status::ApprovalRequired,
         };
-        let live = adapter(state, &record.package)
+        let live = adapter(state, org, &record.package)
             .filter(|entry| !record.copies && super::live::supported(&entry.definition))
             .map(|entry| {
                 let enabled = status == Status::Enabled;
@@ -299,7 +299,7 @@ pub struct InUse {
 pub fn in_use(store: &Store, org: &str) -> Result<Vec<InUse>, Error> {
     with_org(store, org, |state, db| {
         let used = storage::used(db, org)?.into_iter().map(|record| InUse {
-            erp: plugin_name(state, &record.package),
+            erp: plugin_name(state, org, &record.package),
             id: record.id,
             company: record.company,
             copies: record.copies,
@@ -361,7 +361,7 @@ pub fn erps(store: &Store, org: &str) -> (Option<Erp>, Vec<Erp>) {
         let mut erps = (None, Vec::new());
         for record in storage::used(db, org)? {
             let erp = Erp {
-                name: plugin_name(state, &record.package),
+                name: plugin_name(state, org, &record.package),
                 id: record.id,
             };
             match record.copies {
@@ -406,7 +406,7 @@ pub fn save(store: &Store, org: &str, input: SettingsInput) -> Result<Overview, 
             .as_ref()
             .is_some_and(|record| record.company == company)
         {
-            if adapter(state, &input.package).is_none() {
+            if adapter(state, org, &input.package).is_none() {
                 return Err(Error::Invalid("Install the ERP adapter first"));
             }
             let record = Record {
@@ -443,7 +443,7 @@ pub fn set_credential(store: &Store, org: &str, input: CredentialInput) -> Resul
         let mut record = seen_any(db, org, &input.revision)?;
         let secret = input.credential.as_deref().map(str::trim);
         if let Some(secret) = secret {
-            let entry = adapter(state, &record.package)
+            let entry = adapter(state, org, &record.package)
                 .ok_or(Error::Invalid("Install the ERP adapter first"))?;
             scheme(entry)?
                 .header(secret)
@@ -478,7 +478,7 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
         let copies = input.enabled && input.copies;
         let other = storage::connection(db, org)?.filter(|current| current.id != record.id);
         record.approval = if input.enabled {
-            let current = adapter(state, &record.package)
+            let current = adapter(state, org, &record.package)
                 .map(package_revision)
                 .ok_or(Error::Invalid("Install the ERP adapter first"))?;
             if input.package_revision.as_ref() != Some(&current) {
@@ -498,7 +498,7 @@ pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Over
             // Without a usable plugin, the page does not show a connection as on.
             let used = other.as_ref().filter(|other| {
                 other.unattended
-                    || other.approval.is_some() && adapter(state, &other.package).is_some()
+                    || other.approval.is_some() && adapter(state, org, &other.package).is_some()
             });
             if !copies && used.is_some_and(|used| input.turns_off.as_ref() != Some(&used.id)) {
                 return Err(Error::Changed(
@@ -619,8 +619,8 @@ pub(crate) fn pause_unauthorized(store: &Store, org: &str, revision: &str) -> Re
 }
 
 /// The adapter of a connection, only while it is enabled and its package approved.
-fn approved<'a>(state: &'a State, record: &Record) -> Option<&'a PluginEntry> {
-    adapter(state, &record.package)
+fn approved<'a>(state: &'a State, org: &str, record: &Record) -> Option<&'a PluginEntry> {
+    adapter(state, org, &record.package)
         .filter(|entry| record.approval.as_ref() == Some(&package_revision(entry)))
 }
 
@@ -634,8 +634,8 @@ pub fn approvals<'a>(
     let on = used.filter(|record| record.approval.is_some());
     Ok(on
         .filter_map(|record| {
-            let entry = adapter(state, &record.package)?;
-            Some((entry, approved(state, &record).is_some()))
+            let entry = adapter(state, org, &record.package)?;
+            Some((entry, approved(state, org, &record).is_some()))
         })
         .collect())
 }
@@ -647,7 +647,7 @@ pub(super) fn usable<'a>(
     org: &str,
 ) -> Result<Option<(Record, &'a PluginEntry)>, Error> {
     Ok(storage::connection(db, org)?
-        .and_then(|record| approved(state, &record).map(|entry| (record, entry))))
+        .and_then(|record| approved(state, org, &record).map(|entry| (record, entry))))
 }
 
 /// Like [`usable`], for every connection that sends invoices.
@@ -658,7 +658,7 @@ pub(super) fn sending<'a>(
 ) -> Result<Vec<(Record, &'a PluginEntry)>, Error> {
     let used = storage::used(db, org)?.into_iter();
     Ok(used
-        .filter_map(|record| approved(state, &record).map(|entry| (record, entry)))
+        .filter_map(|record| approved(state, org, &record).map(|entry| (record, entry)))
         .collect())
 }
 
@@ -670,7 +670,7 @@ pub(super) fn prepare(
     revision: &str,
 ) -> Result<(Record, String, ConnectionSettings), Error> {
     let record = seen_used(db, org, revision)?;
-    let entry = approved(state, &record).ok_or(Error::Invalid(
+    let entry = approved(state, org, &record).ok_or(Error::Invalid(
         "Approve and enable the ERP connection first",
     ))?;
     let settings = ConnectionSettings {
@@ -780,7 +780,7 @@ fn trial(
 ) -> Result<Trial, Error> {
     let (settings, secret, header) = with_org(store, org, |state, db| {
         let entry =
-            adapter(state, &package).ok_or(Error::Invalid("Install the ERP adapter first"))?;
+            adapter(state, org, &package).ok_or(Error::Invalid("Install the ERP adapter first"))?;
         if self::package_revision(entry) != package_revision {
             return Err(ADAPTER_CHANGED);
         }
@@ -815,10 +815,10 @@ fn trial(
         Ok((settings, secret, header))
     })?;
     let reviewed = {
-        let store = store.clone();
+        let (store, org) = (store.clone(), org.to_owned());
         move || {
             store.read(|state| {
-                adapter(state, &package)
+                adapter(state, &org, &package)
                     .is_some_and(|entry| self::package_revision(entry) == package_revision)
             })
         }

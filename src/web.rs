@@ -133,6 +133,19 @@ fn org_for_write(
     org_lookup(web, headers, true)
 }
 
+/// The organization whose plugins a request changes. Organizations often have a plugin with the same
+/// ID, so the first one is no good guess if the request names none.
+fn org_for_plugins(
+    web: &Web,
+    headers: &HeaderMap,
+) -> Result<Organization, (StatusCode, Json<Value>)> {
+    let named = headers.get("x-org").is_some_and(|id| !id.is_empty());
+    if !named && web.app.store.read(|s| s.organizations.len() > 1) {
+        return Err(err(StatusCode::BAD_REQUEST, "Choose an organization first"));
+    }
+    org_for_write(web, headers)
+}
+
 fn org_lookup(
     web: &Web,
     headers: &HeaderMap,
@@ -1173,7 +1186,7 @@ async fn state(
                 "inbox": live.iter().filter(|d| d.status == DocStatus::Pending).count(),
                 "deleted": all.len() - live.len(),
                 "integrations": s.integrations.iter().filter(|i| i.org_id == org.id).count(),
-                "plugins": s.plugins.len(),
+                "plugins": s.plugins.of(&org.id).count(),
                 "destinations": s.destinations.iter().filter(|d| d.org_id == org.id).count(),
             },
             "schedule": s.settings.schedule,
@@ -1215,7 +1228,7 @@ async fn state(
         json!(access::protected(&web).map_err(|_| access::storage_unavailable())?);
     s["vnc"] = json!(caller.role() == Role::Admin && app.vnc.get().is_some());
     s["docTypes"] = json!(DOC_TYPES);
-    s["destinationKinds"] = json!(app.store.read(|state| crate::export::package::exporters(state)
+    s["destinationKinds"] = json!(app.store.read(|state| crate::export::package::exporters(state, &org.id)
         .map(|p| json!({"type": crate::export::package::public_type(p.definition["id"].as_str().unwrap_or_default()), "name": p.name}))
         .collect::<Vec<_>>()));
     Ok(Json(s))
@@ -1742,6 +1755,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
             s.integrations.retain(|i| i.org_id != id);
             s.missed_mails.retain(|mail| mail.org_id != id);
             s.mail_reminders.retain(|mail| mail.org_id != id);
+            s.plugins.remove_organization(&id);
             s.destinations.retain(|d| d.org_id != id);
             s.tags.retain(|t| t.org_id != id);
             s.tag_groups.retain(|g| g.org_id != id);
@@ -2299,7 +2313,7 @@ fn export_selection(
             .filter(|dest| !b.for_zip && docs.iter().any(|d| crate::export::applies(d, dest, true)
                 && !(b.skip_partial && d.exports.get(&dest.id).is_some_and(|e| e.is_partial()))))
             .filter_map(|dest| Some(json!({"id": dest.id, "name": dest.name,
-                "error": crate::plugin_store::missing::exporter_missing(s, &dest.kind)?})))
+                "error": crate::plugin_store::missing::exporter_missing(s, dest)?})))
             .collect();
         report["unavailable_destinations"] = json!(unavailable);
         Ok(ExportSelection { report, docs, contexts, partial })
@@ -2802,8 +2816,7 @@ fn requeue(app: &App, wanted: impl Fn(&Document) -> bool) -> usize {
             .destinations
             .iter()
             .filter(|dest| {
-                dest.enabled
-                    && crate::plugin_store::missing::exporter_missing(s, &dest.kind).is_none()
+                dest.enabled && crate::plugin_store::missing::exporter_missing(s, dest).is_none()
             })
             .map(|dest| dest.id.as_str())
             .collect();
@@ -3617,7 +3630,7 @@ fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
     use crate::secrets::{blank, config_place, integration_place, password_config};
     let mut v = serde_json::to_value(i).unwrap_or_default();
     let secrets = &state.secrets;
-    let plugin = state.plugins.iter().find(|p| p.id == i.plugin_id);
+    let plugin = state.plugins.get(&i.org_id, &i.plugin_id);
     let schema = plugin.map(|p| &p.definition["configSchema"]);
     for (key, value) in v["config"].as_object_mut().into_iter().flatten() {
         let place = config_place(&i.org_id, &i.id, key);
@@ -3712,7 +3725,7 @@ fn check_integration_by_key(
             return Err(people_only("the passwords of integrations"));
         }
     }
-    let plugin = state.plugins.iter().find(|p| p.id == i.plugin_id);
+    let plugin = state.plugins.get(&i.org_id, &i.plugin_id);
     let schema = plugin.map(|p| &p.definition["configSchema"]);
     let config = saved["config"].as_object().into_iter().flatten();
     let has_password = INTEGRATION_SECRETS
@@ -3877,8 +3890,8 @@ async fn integration_create(
     let plugin_id = v["plugin_id"].as_str().unwrap_or("").to_string();
     let plugin_name = web.app.store.read(|s| {
         s.plugins
-            .iter()
-            .find(|p| p.id == plugin_id && package::is_collector(&p.definition))
+            .get(&org.id, &plugin_id)
+            .filter(|p| package::is_collector(&p.definition))
             .map(|p| p.name.clone())
     });
     if kind == "plugin" && plugin_name.is_none() {
@@ -3928,8 +3941,8 @@ async fn integration_create(
         if i.kind == "plugin"
             && !s
                 .plugins
-                .iter()
-                .any(|p| p.id == i.plugin_id && package::is_collector(&p.definition))
+                .get(&i.org_id, &i.plugin_id)
+                .is_some_and(|p| package::is_collector(&p.definition))
         {
             anyhow::bail!("Choose a plugin");
         }
@@ -4154,9 +4167,8 @@ async fn integration_load_options(
         if i.kind != "plugin" {
             return Some(bad("Only website integrations have choices to load"));
         }
-        let has_steps = s.plugins.iter().any(|p| {
-            p.id == i.plugin_id
-                && package::is_collector(&p.definition)
+        let has_steps = s.plugins.get(&i.org_id, &i.plugin_id).is_some_and(|p| {
+            package::is_collector(&p.definition)
                 && p.definition["getConfigOptions"]
                     .as_array()
                     .is_some_and(|a| !a.is_empty())
@@ -4233,17 +4245,19 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
 
 async fn plugins(
     State(web): S,
+    headers: HeaderMap,
     caller: Option<Extension<Caller>>,
     credential: Option<Extension<Credential>>,
-) -> Json<Value> {
+) -> ApiResult {
+    let org = org_of(&web, &headers)?;
     let admin = is_admin(&caller);
     let integrations =
         has_right(&caller, "integrations:read") || key_reads_integrations(&credential);
-    Json(json!(web.app.store.read(|s| s
+    Ok(Json(json!(web.app.store.read(|s| s
         .included_plugins
         .iter()
         .map(|p| (p, true))
-        .chain(s.plugins.iter().map(|p| (p, false)))
+        .chain(s.plugins.of(&org.id).map(|p| (p, false)))
         .map(|(p, included)| {
             let mut p = p.clone();
             let conflict = (!included)
@@ -4293,7 +4307,7 @@ async fn plugins(
             }
             v
         })
-        .collect::<Vec<_>>())))
+        .collect::<Vec<_>>()))))
 }
 
 async fn plugin_example() -> Json<Value> {
@@ -4329,9 +4343,15 @@ async fn plugin_source_update(
     Ok(Json(json!(source)))
 }
 
-async fn plugin_catalog(State(web): S, Query(query): Query<CatalogQuery>) -> ApiResult {
+async fn plugin_catalog(
+    State(web): S,
+    headers: HeaderMap,
+    Query(query): Query<CatalogQuery>,
+) -> ApiResult {
+    let org = org_of(&web, &headers)?;
     crate::plugin_store::catalog_response(
         &web.app.store,
+        &org.id,
         query.source.as_deref().unwrap_or("official"),
         query.refresh,
     )
@@ -4354,13 +4374,19 @@ struct PendingQuery {
     fetch: bool,
 }
 
-/// Updates of the installed plugins, and the approvals that earlier updates wait for.
-async fn plugins_pending(State(web): S, Query(query): Query<PendingQuery>) -> ApiResult {
+/// Updates of the installed plugins, and the approvals that earlier updates wait for, in every
+/// organization that the person sees.
+async fn plugins_pending(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Query(query): Query<PendingQuery>,
+) -> ApiResult {
     // Only the official catalog is read from the internet here. Other sources count when a person
     // checks for updates.
     let allowed = web.app.store.read(|s| s.settings.check_for_updates);
     let fetch = query.fetch && allowed;
-    let pending = crate::plugin_store::pending::pending(&web.app.store, fetch).await;
+    let pending =
+        crate::plugin_store::pending::pending(&web.app.store, |org| caller.sees(org), fetch).await;
     pending
         .map(|pending| Json(json!(pending)))
         .map_err(storage_failure)
@@ -4384,9 +4410,11 @@ fn install_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
 
 async fn plugin_install(
     State(web): S,
+    headers: HeaderMap,
     Json(body): Json<crate::plugin_store::InstallRequest>,
 ) -> ApiResult {
-    let plugin = crate::plugin_store::install_selected(&web.app.store, body)
+    let org = org_for_plugins(&web, &headers)?;
+    let plugin = crate::plugin_store::install_selected(&web.app.store, &org.id, body)
         .await
         .map_err(install_error)?;
     requeue_unblocked(&web.app);
@@ -4400,10 +4428,16 @@ struct ImportBody {
     confirmation: crate::plugin_store::TermsConfirmation,
 }
 
-async fn plugin_import(State(web): S, Json(body): Json<ImportBody>) -> ApiResult {
-    let plugin = crate::plugin_store::import(&web.app.store, &body.url, &body.confirmation)
-        .await
-        .map_err(install_error)?;
+async fn plugin_import(
+    State(web): S,
+    headers: HeaderMap,
+    Json(body): Json<ImportBody>,
+) -> ApiResult {
+    let org = org_for_plugins(&web, &headers)?;
+    let plugin =
+        crate::plugin_store::import(&web.app.store, &org.id, &body.url, &body.confirmation)
+            .await
+            .map_err(install_error)?;
     requeue_unblocked(&web.app);
     Ok(Json(plugin_response(plugin)))
 }
@@ -4413,18 +4447,22 @@ struct PluginBody {
     definition: Value,
 }
 
-async fn plugin_save(State(web): S, Json(body): Json<PluginBody>) -> ApiResult {
-    let plugin = crate::plugin_store::save(&web.app.store, None, body.definition).map_err(bad)?;
+async fn plugin_save(State(web): S, headers: HeaderMap, Json(body): Json<PluginBody>) -> ApiResult {
+    let org = org_for_plugins(&web, &headers)?;
+    let plugin =
+        crate::plugin_store::save(&web.app.store, &org.id, None, body.definition).map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
 }
 
 async fn plugin_edit(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<PluginBody>,
 ) -> ApiResult {
-    let plugin =
-        crate::plugin_store::save(&web.app.store, Some(&id), body.definition).map_err(bad)?;
+    let org = org_for_plugins(&web, &headers)?;
+    let plugin = crate::plugin_store::save(&web.app.store, &org.id, Some(&id), body.definition)
+        .map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
 }
 
@@ -4437,9 +4475,11 @@ struct PluginPreviewQuery {
 
 async fn plugin_preview(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Query(query): Query<PluginPreviewQuery>,
 ) -> ApiResult {
+    let org = org_of(&web, &headers)?;
     let update = match query.operation.as_str() {
         "update" => true,
         "reset" => false,
@@ -4447,6 +4487,7 @@ async fn plugin_preview(
     };
     let preview = crate::plugin_store::preview_selected(
         &web.app.store,
+        &org.id,
         &id,
         update,
         query.version.as_deref(),
@@ -4464,16 +4505,19 @@ struct ResetQuery {
 
 async fn plugin_reset(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Query(query): Query<ResetQuery>,
 ) -> ApiResult {
-    let plugin =
-        crate::plugin_store::reset(&web.app.store, &id, query.token.as_deref()).map_err(bad)?;
+    let org = org_for_plugins(&web, &headers)?;
+    let plugin = crate::plugin_store::reset(&web.app.store, &org.id, &id, query.token.as_deref())
+        .map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
 }
 
-async fn plugin_check(State(web): S, Path(id): Path<String>) -> ApiResult {
-    let checked = crate::plugin_store::check_for_updates(&web.app.store, &id)
+async fn plugin_check(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let org = org_for_plugins(&web, &headers)?;
+    let checked = crate::plugin_store::check_for_updates(&web.app.store, &org.id, &id)
         .await
         .map_err(bad)?;
     let mut response = plugin_response(checked.plugin);
@@ -4494,11 +4538,14 @@ struct UpdateBody {
 
 async fn plugin_update(
     State(web): S,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<UpdateBody>,
 ) -> ApiResult {
+    let org = org_for_plugins(&web, &headers)?;
     let plugin = crate::plugin_store::check(
         &web.app.store,
+        &org.id,
         &id,
         Some(&body.version),
         body.token.as_deref(),
@@ -4508,8 +4555,9 @@ async fn plugin_update(
     Ok(Json(plugin_response(plugin)))
 }
 
-async fn plugin_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
-    crate::plugin_store::delete(&web.app.store, &id).map_err(bad)?;
+async fn plugin_delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let org = org_for_plugins(&web, &headers)?;
+    crate::plugin_store::delete(&web.app.store, &org.id, &id).map_err(bad)?;
     ok()
 }
 
@@ -5395,7 +5443,7 @@ mod credential_tests {
                 "id": "shop", "name": "Shop", "kind": "plugin", "updated_at": Utc::now(),
                 "definition": {"id": "shop", "configSchema": {"pin": {"type": "password"}}},
             });
-            state.plugins.push(serde_json::from_value(plugin).unwrap());
+            state.install_everywhere(serde_json::from_value(plugin).unwrap());
         });
         let (app, _) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
@@ -5812,7 +5860,13 @@ mod tag_tests {
     ) -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
-        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-paperless"));
+        store.update(|s| {
+            crate::export::package::install_test_fixture(
+                s,
+                &s.organizations[0].id.clone(),
+                "billcraft-paperless",
+            )
+        });
         let (app, _) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
         let org = store.org("").id;
@@ -5920,6 +5974,7 @@ mod tag_tests {
         store.update(|s| {
             let mut copy = s.included_plugins[0].clone();
             copy.id = "copy".into();
+            copy.org_id.clone_from(&org);
             s.plugins.push(copy.clone());
             // The included plugin with this ID is not an exporter, so it replaces nothing.
             copy.id = "other-kind".into();
@@ -5942,7 +5997,9 @@ mod tag_tests {
             .unwrap()
             .contains("keeps working"));
         assert_eq!(other["replaced"], false);
-        let found = |id: &str| store.read(|s| crate::export::package::find(s, id).is_ok());
+        let found = |id: &str| {
+            store.read(|s| crate::export::package::find(s, &s.organizations[0].id, id).is_ok())
+        };
         assert!(found("billcraft-local-ocr"));
         let path = "/api/plugins/included%3Abillcraft-email";
         let (status, _) = call(&router, "DELETE", path, &org, Value::Null).await;
@@ -5966,13 +6023,21 @@ mod tag_tests {
 
         let directory = tempfile::tempdir()?;
         let store = Arc::new(crate::store::Store::open(directory.path())?);
-        store.update(|s| crate::export::package::install_test_fixture(s, "billcraft-paperless"));
+        store.update(|s| {
+            crate::export::package::install_test_fixture(
+                s,
+                &s.organizations[0].id.clone(),
+                "billcraft-paperless",
+            )
+        });
         let (app, _) = App::new(store.clone(), true);
         let router = router_with_credentials(app, None, None);
         let org = store.org("").id;
         let kind = json!("billcraft-paperless");
         let version = store.read(|s| {
-            let found = crate::export::package::find(s, "billcraft-paperless").unwrap();
+            let found =
+                crate::export::package::find(s, &s.organizations[0].id, "billcraft-paperless")
+                    .unwrap();
             found.version.clone()
         });
         let body = |id: Value, token: &str| {

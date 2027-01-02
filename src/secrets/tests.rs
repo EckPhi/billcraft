@@ -16,7 +16,7 @@ fn populate(store: &Store) -> Result<()> {
     let org = store.org("").id;
     store.try_update(|state| {
         state.settings.smtp.password = format!("{MARK}-smtp");
-        state.plugins.push(serde_json::from_value(json!({
+        state.install_everywhere(serde_json::from_value(json!({
             "id": "shop", "name": "Shop", "updated_at": "2026-01-01T00:00:00Z",
             "definition": {"id": "shop", "configSchema": {"pin": {"type": "password"}, "region": {"type": "string"}}},
         }))?);

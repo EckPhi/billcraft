@@ -93,12 +93,19 @@ async fn http_directory_plugins_can_be_listed_installed_and_updated() -> Result<
     assert_eq!(installed.version, "1");
     assert_eq!(installed.source_category, source.id);
     server.definition.lock().unwrap()["version"] = json!("2");
-    let checked = check(&store, &installed.id, None, None).await?;
+    let checked = check(&store, &store.org("").id, &installed.id, None, None).await?;
     assert_eq!(checked.latest_version.as_deref(), Some("2"));
     assert_eq!(checked.definition["version"], "1");
     let preview = preview(&store, &installed.id, true).await?;
     assert_eq!(preview.version, "2");
-    let updated = check(&store, &installed.id, Some("2"), Some(&preview.token)).await?;
+    let updated = check(
+        &store,
+        &store.org("").id,
+        &installed.id,
+        Some("2"),
+        Some(&preview.token),
+    )
+    .await?;
     assert_eq!(updated.id, installed.id);
     assert_eq!(updated.definition["version"], "2");
     let requests = server.requests.lock().unwrap();

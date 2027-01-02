@@ -440,7 +440,9 @@ fn fields<'a>(
 /// setting, but not what a person entered.
 pub fn classify(state: &mut crate::model::State) {
     for integration in &mut state.integrations {
-        let plugin = state.plugins.iter().find(|p| p.id == integration.plugin_id);
+        let plugin = state
+            .plugins
+            .get(&integration.org_id, &integration.plugin_id);
         let schema = plugin.map(|plugin| &plugin.definition["configSchema"]);
         let (org, id) = (&integration.org_id, &integration.id);
         let passwords = &integration.secret_config;
@@ -506,13 +508,14 @@ pub fn public_destination_field(field: &str, value: &Value) -> bool {
 
 /// Visits the credentials in the JSON form of the state.
 fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<()>) -> Result<()> {
-    let schemas: BTreeMap<String, Value> = state["plugins"]
+    let schemas: BTreeMap<(String, String), Value> = state["plugins"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|plugin| {
             let schema = plugin["definition"]["configSchema"].clone();
-            (text(plugin, "id").to_owned(), schema)
+            let org = text(plugin, "org_id").to_owned();
+            ((org, text(plugin, "id").to_owned()), schema)
         })
         .collect();
     if let Some(password) = state.pointer_mut("/settings/smtp/password") {
@@ -527,7 +530,12 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
         let (org, id) = (text(integration, "org_id"), text(integration, "id"));
         let (org, id) = (org.to_owned(), id.to_owned());
         let name = text(integration, "name").to_owned();
-        let schema = schemas.get(text(integration, "plugin_id")).cloned();
+        let plugin = text(integration, "plugin_id").to_owned();
+        // This also reads data from before plugins belonged to organizations.
+        let schema = [&org, ""].into_iter().find_map(|org| {
+            let plugin = (org.to_owned(), plugin.clone());
+            schemas.get(&plugin).cloned()
+        });
         for (pointer, label) in [
             ("/credentials/password", "password"),
             ("/credentials/otp_secret", "one-time code secret"),
@@ -589,8 +597,8 @@ fn visit(state: &mut Value, mut action: impl FnMut(Slot, &mut Value) -> Result<(
 
 /// The JSON form of a state as [`visit`] needs it, without invoices and plugin modules.
 fn credentials(state: &crate::model::State) -> Value {
-    let plugins = state.plugins.iter().map(|plugin| {
-        json!({"id": plugin.id, "definition": {"configSchema": plugin.definition["configSchema"]}})
+    let plugins = state.plugins.every().iter().map(|plugin| {
+        json!({"org_id": plugin.org_id, "id": plugin.id, "definition": {"configSchema": plugin.definition["configSchema"]}})
     });
     json!({
         "settings": state.settings,
@@ -771,6 +779,8 @@ struct Row {
     rowid: i64,
     place: String,
     label: String,
+    /// The organization and ID of the data provider that the credential is for.
+    provider: Option<(String, String)>,
     secret: String,
     key: Option<String>,
 }
@@ -783,18 +793,19 @@ fn rows(db: &Connection) -> Result<Vec<Row>> {
              FROM supplier_credentials",
         )?
         .query_map([], |row| {
-            let plugin: String = row.get(2)?;
+            let (org, plugin): (String, String) = (row.get(1)?, row.get(2)?);
             let reconcile: Option<String> = row.get(4)?;
             Ok(Row {
                 table: "supplier_credentials",
                 rowid: row.get(0)?,
                 place: supplier_place(
-                    &row.get::<_, String>(1)?,
+                    &org,
                     &plugin,
                     &row.get::<_, String>(3)?,
                     reconcile.as_deref(),
                 ),
-                label: plugin,
+                label: plugin.clone(),
+                provider: Some((org, plugin)),
                 secret: row.get(5)?,
                 key: row.get(6)?,
             })
@@ -808,6 +819,7 @@ fn rows(db: &Connection) -> Result<Vec<Row>> {
                 rowid: row.get(0)?,
                 place: erp_place(&row.get::<_, String>(1)?),
                 label: "ERP connection: credential".into(),
+                provider: None,
                 secret: row.get(2)?,
                 key: row.get(3)?,
             })
@@ -825,6 +837,7 @@ fn rows(db: &Connection) -> Result<Vec<Row>> {
                 label: format!("OCR provider {provider}: key"),
                 secret: row.get(4)?,
                 key: row.get(5)?,
+                provider: None,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -837,6 +850,7 @@ fn rows(db: &Connection) -> Result<Vec<Row>> {
                 rowid: row.get(0)?,
                 place: person_place(&row.get::<_, String>(1)?),
                 label: format!("Codes of {}", row.get::<_, String>(2)?),
+                provider: None,
                 secret: row.get(3)?,
                 key: row.get(4)?,
             })
@@ -946,7 +960,8 @@ pub fn status(state: &crate::model::State, db: &Connection) -> Result<Value> {
             .open(&row.place, &row.secret, row.key.as_deref())
             .is_none()
         {
-            let plugin = state.plugins.iter().find(|plugin| plugin.id == row.label);
+            let provider = row.provider.as_ref();
+            let plugin = provider.and_then(|(org, id)| state.plugins.get(org, id));
             unreadable.push(plugin.map_or(row.label, |plugin| format!("{}: key", plugin.name)));
         }
     }

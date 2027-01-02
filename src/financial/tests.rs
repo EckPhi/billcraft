@@ -80,6 +80,7 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
             ocr_page_usage: Default::default(),
         });
         state.plugins.push(PluginEntry {
+            org_id: ORG.into(),
             id: PACKAGE.into(),
             name: "Financial test package".into(),
             description: String::new(),

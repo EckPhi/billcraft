@@ -40,7 +40,11 @@ pub fn entry(id: &str) -> PluginEntry {
 /// Installs the packages of all four providers.
 pub fn install(store: &crate::store::Store) {
     let entries = [MISTRAL, AZURE, GOOGLE, DOCLING].map(entry);
-    store.update(|state| state.plugins.extend(entries));
+    store.update(|state| {
+        entries
+            .into_iter()
+            .for_each(|entry| state.install_everywhere(entry))
+    });
 }
 
 pub fn package(id: &str) -> Installed {

@@ -368,7 +368,7 @@ async fn plugins_say_little_to_people_without_the_settings() {
     server.add("Reader", "reader", &["first"]);
     server.app.store.update(|s| {
         let plugin = json!({"id": "shop", "name": "Shop", "homepage": "https://shop.example.com", "file_path": "/private/shop.json", "source_url": "https://private.example.com", "definition": {"id": "shop", "name": "Shop", "startUrl": "https://shop.example.com/private", "translations": {"de": {"A": "B"}}}, "updated_at": "2026-11-17T12:00:00Z"});
-        s.plugins.push(serde_json::from_value(plugin).unwrap());
+        s.install_everywhere(serde_json::from_value(plugin).unwrap());
     });
     let cookie = server.sign_in("Reader").await;
     let plugins = server.get(&cookie, "/api/plugins").await.body;
@@ -682,7 +682,7 @@ async fn an_editor_with_the_right_manages_integrations_of_their_organizations() 
         s.integrations[0].email.as_mut().unwrap().password = "hunter2".into();
         s.runs = ["second", "first"].map(|org| serde_json::from_value(run(org)).unwrap()).into();
         let plugin = json!({"id": "shop", "name": "Shop", "file_path": "/private/shop.json", "definition": {"id": "shop", "name": "Shop", "startUrl": "https://shop.example.com/private", "configSchema": {"year": {"title": "Year"}}}, "updated_at": "2026-11-17T12:00:00Z"});
-        s.plugins.push(serde_json::from_value(plugin).unwrap());
+        s.install_everywhere(serde_json::from_value(plugin).unwrap());
     });
     server.add_with_rights("Changes", "editor", &["first"], &["integrations:change"]);
     server.add_with_rights("Reads", "editor", &["first"], &["integrations:read"]);

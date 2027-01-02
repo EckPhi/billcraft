@@ -430,26 +430,29 @@ pub fn public_type(id: &str) -> &str {
         .map_or(id, |(kind, _)| kind)
 }
 
-/// Every exporter that can run: the included ones, then installed ones with other IDs.
-pub fn exporters(state: &State) -> impl Iterator<Item = &PluginEntry> {
+/// Every exporter that can run in an organization: the included ones, then installed ones with other IDs.
+pub fn exporters<'a, 'b>(
+    state: &'a State,
+    org: &'b str,
+) -> impl Iterator<Item = &'a PluginEntry> + use<'a, 'b> {
     let included = state.included_plugins.iter();
     included.filter(|p| p.definition["kind"] == KIND).chain(
         state
             .plugins
-            .iter()
+            .of(org)
             .filter(|p| p.definition["kind"] == KIND && !replaces(&p.definition)),
     )
 }
 
-pub fn find<'a>(state: &'a State, id: &str) -> Result<&'a PluginEntry> {
-    exporters(state)
+pub fn find<'a>(state: &'a State, org: &str, id: &str) -> Result<&'a PluginEntry> {
+    exporters(state, org)
         .find(|p| p.definition["id"] == id)
         .context("Exporter is missing. Install it from the plugin store")
 }
 
 pub fn resolve(state: &State, dest: &Destination) -> Result<(PluginEntry, Manifest)> {
     let id = legacy_id(&dest.kind);
-    let entry = find(state, id)?;
+    let entry = find(state, &dest.org_id, id)?;
     let manifest = Manifest::parse(&entry.definition)?;
     Ok((entry.clone(), manifest))
 }
@@ -484,8 +487,9 @@ pub fn migrate_legacy_destinations(state: &mut State) -> bool {
 /// Development builds installed the included exporters as plugins and could update them from
 /// the official catalog. Drop those copies. Any other plugin with a reserved ID stays installed.
 pub fn remove_saved_copies(state: &mut State) -> bool {
-    let before = state.plugins.len();
-    state.plugins.retain(|p| {
+    let plugins = state.plugins.every_mut();
+    let before = plugins.len();
+    plugins.retain(|p| {
         let id = &p.definition["id"];
         !(p.definition["kind"] == KIND
             && replaces(&p.definition)
@@ -494,7 +498,7 @@ pub fn remove_saved_copies(state: &mut State) -> bool {
                 .as_str()
                 .is_some_and(|id| p.source_file == format!("plugins-v2/{id}.zip")))
     });
-    for plugin in &state.plugins {
+    for plugin in &*plugins {
         if let Some(message) = conflict(plugin) {
             eprintln!(
                 "Plugin conflict in {} ({}): {message}",
@@ -502,7 +506,7 @@ pub fn remove_saved_copies(state: &mut State) -> bool {
             );
         }
     }
-    state.plugins.len() != before
+    plugins.len() != before
 }
 
 #[cfg(test)]
@@ -526,18 +530,18 @@ pub fn fixture(id: &str) -> &'static [u8] {
 }
 
 #[cfg(test)]
-pub fn install_test_fixture(state: &mut State, id: &str) {
-    if find(state, id).is_err() {
+pub fn install_test_fixture(state: &mut State, org: &str, id: &str) {
+    if find(state, org, id).is_err() {
         let package =
             crate::plugin_store::wasm_archive::Package::from_archive(fixture(id)).unwrap();
-        crate::plugin_store::install_exporter_snapshot(state, package, id).unwrap();
+        crate::plugin_store::install_exporter_snapshot(state, org, package, id).unwrap();
     }
 }
 
 #[cfg(test)]
 pub fn add_test_destination(state: &mut State, value: Value) {
     let mut dest: Destination = serde_json::from_value(value).unwrap();
-    install_test_fixture(state, legacy_id(&dest.kind));
+    install_test_fixture(state, &dest.org_id, legacy_id(&dest.kind));
     let (_, manifest) = resolve(state, &dest).unwrap();
     dest.exporter_grant = Some(manifest.grant(&dest));
     state.destinations.push(dest);

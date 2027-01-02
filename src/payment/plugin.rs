@@ -548,18 +548,22 @@ static INCLUDED: LazyLock<Vec<Installed>> = LazyLock::new(|| {
     entries.iter().filter_map(read_entry).collect()
 });
 
-pub fn installed(plugins: &[PluginEntry], id: &str) -> Option<Installed> {
+/// `plugins` are those of one organization.
+pub fn installed<'a>(
+    plugins: impl IntoIterator<Item = &'a PluginEntry>,
+    id: &str,
+) -> Option<Installed> {
     if let Some(included) = INCLUDED.iter().find(|plugin| plugin.definition.id == id) {
         return Some(included.clone());
     }
-    let mut plugins = plugins.iter();
+    let mut plugins = plugins.into_iter();
     let entry = plugins
         .find(|entry| entry.definition["kind"] == OCR_PROVIDER && entry.definition["id"] == id)?;
     read_entry(entry)
 }
 
-pub fn all(plugins: &[PluginEntry]) -> Vec<Installed> {
-    let added = plugins.iter().filter_map(read_entry);
+pub fn all<'a>(plugins: impl IntoIterator<Item = &'a PluginEntry>) -> Vec<Installed> {
+    let added = plugins.into_iter().filter_map(read_entry);
     let mut all = INCLUDED.clone();
     all.extend(added.filter(|plugin| {
         INCLUDED

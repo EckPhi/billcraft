@@ -57,17 +57,36 @@ async fn financial_package_uses_the_wasm_catalog_and_update_lifecycle() -> Resul
     let installed = install(&store, &source.id, file).await?;
     assert_eq!(installed.wasm_module.as_slice(), module);
     assert!(crate::supplier::service::revision(&installed).is_none());
-    assert!(save(&store, Some(&installed.id), definition.clone()).is_err());
+    assert!(save(
+        &store,
+        &store.org("").id,
+        Some(&installed.id),
+        definition.clone()
+    )
+    .is_err());
     write("duplicate.zip", &definition)?;
     assert!(install(&store, &source.id, "duplicate.zip").await.is_err());
 
     definition["version"] = json!("1.1.0");
     write(file, &definition)?;
     let update = preview(&store, &installed.id, true).await?;
-    assert!(check(&store, &installed.id, Some("1.1.0"), None)
-        .await
-        .is_err());
-    let updated = check(&store, &installed.id, Some("1.1.0"), Some(&update.token)).await?;
+    assert!(check(
+        &store,
+        &store.org("").id,
+        &installed.id,
+        Some("1.1.0"),
+        None
+    )
+    .await
+    .is_err());
+    let updated = check(
+        &store,
+        &store.org("").id,
+        &installed.id,
+        Some("1.1.0"),
+        Some(&update.token),
+    )
+    .await?;
     assert_eq!(updated.definition, definition);
     assert_eq!(updated.wasm_module.as_slice(), module);
 
@@ -344,15 +363,21 @@ async fn stores_report_an_unmet_minimum_and_keep_the_installed_version() -> Resu
         write(&future)?;
         let error = preview(&store, &installed.id, true).await.unwrap_err();
         assert_eq!(error.to_string(), FUTURE);
-        let error = check(&store, &installed.id, Some("99.0.0"), None)
-            .await
-            .unwrap_err();
+        let error = check(
+            &store,
+            &store.org("").id,
+            &installed.id,
+            Some("99.0.0"),
+            None,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(error.to_string(), FUTURE);
         store.update(|state| {
             let entry = state.plugins.iter_mut().find(|p| p.id == installed.id);
             entry.unwrap().latest_version = Some("1.5.0".into());
         });
-        let checked = check_for_updates(&store, &installed.id).await?;
+        let checked = check_for_updates(&store, &store.org("").id, &installed.id).await?;
         assert_eq!(checked.plugin.latest_version, None, "the old offer is gone");
         let blocked = checked.blocked_update.unwrap();
         assert_eq!(blocked.version, "99.0.0");
@@ -361,7 +386,7 @@ async fn stores_report_an_unmet_minimum_and_keep_the_installed_version() -> Resu
         let mut same = future.clone();
         same["version"] = definition["version"].clone();
         write(&same)?;
-        let checked = check_for_updates(&store, &installed.id).await?;
+        let checked = check_for_updates(&store, &store.org("").id, &installed.id).await?;
         assert_eq!(checked.blocked_update, None);
         let current = store.read(|state| {
             let entry = state.plugins.iter().find(|p| p.id == installed.id);
@@ -383,7 +408,14 @@ async fn stores_report_an_unmet_minimum_and_keep_the_installed_version() -> Resu
         ));
         write(&next)?;
         let token = preview(&store, &installed.id, true).await?.token;
-        let updated = check(&store, &installed.id, Some("99.0.1"), Some(&token)).await?;
+        let updated = check(
+            &store,
+            &store.org("").id,
+            &installed.id,
+            Some("99.0.1"),
+            Some(&token),
+        )
+        .await?;
         assert_eq!(updated.definition, next);
     }
     Ok(())
@@ -503,7 +535,13 @@ fn imported_supplier_terms_must_be_confirmed() -> Result<()> {
     let store = Store::open(data.path())?;
     let import = |definition: &Value, confirmation: &TermsConfirmation| {
         let url = "https://packages.example/provider.zip".to_owned();
-        import_package(&store, url, read(definition, &module)?, confirmation)
+        import_package(
+            &store,
+            &store.org("").id,
+            url,
+            read(definition, &module)?,
+            confirmation,
+        )
     };
 
     let error = import(&definition, &Default::default()).unwrap_err();

@@ -268,7 +268,7 @@ fn overview_in(state: &State, db: &rusqlite::Connection, org: &str) -> Result<Ov
         .collect();
     Ok(Overview {
         enabled: service::usable(state, db, org)?.is_some(),
-        supported: service::adapter(state, &record.package).is_some_and(supported),
+        supported: service::adapter(state, org, &record.package).is_some_and(supported),
         revision: Some(record.revision),
         accounts,
     })
@@ -316,7 +316,7 @@ pub async fn save_account(
         }
         let known = with_org(store, org, |state, db| {
             let record = service::seen(db, org, &input.revision)?;
-            if !service::adapter(state, &record.package).is_some_and(supported) {
+            if !service::adapter(state, org, &record.package).is_some_and(supported) {
                 return Err(Error::Invalid("The ERP adapter cannot read bookings"));
             }
             let accounts = storage::accounts(db, &scope(org, &record))?;

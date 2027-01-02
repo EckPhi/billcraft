@@ -427,7 +427,7 @@ async fn a_key_manages_integrations_without_their_passwords() {
         });
         let definition = json!({"id": "shop", "name": "Shop", "configSchema": schema});
         let plugin = json!({"id": "shop", "name": "Shop", "updated_at": Utc::now(), "definition": definition});
-        state.plugins.push(serde_json::from_value(plugin).unwrap());
+        state.install_everywhere(serde_json::from_value(plugin).unwrap());
     });
     let scopes = ["integrations:change"];
     let (_, key) = create(&server, &admin, json!("first"), &scopes).await;
