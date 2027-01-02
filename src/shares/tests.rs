@@ -319,3 +319,93 @@ fn a_rule_divides_and_later_changes_leave_accepted_invoices() {
     setup.change(|c, _, d| c.clear_group(d, &group)).unwrap();
     assert!(setup.names().is_empty());
 }
+
+#[test]
+fn the_net_amount_is_only_shown_if_it_is_known() {
+    let mut setup = setup();
+    setup.divide(ShareBasis::Percent, ["50", "50"]).unwrap();
+    let nets = |setup: &Setup| {
+        let shown = describe(Catalog::of(&setup.state), &setup.state.documents[0]).unwrap();
+        [0, 1].map(|index| shown["parts"][index]["net"].clone())
+    };
+    // Without a tax breakdown, the total can contain taxes.
+    assert_eq!(nets(&setup), [Value::Null, Value::Null]);
+    let details = json!({"fields": {"subtotal": "80"}});
+    setup.state.documents[0].invoice_details = serde_json::from_value(details).unwrap();
+    assert_eq!(nets(&setup), [json!("40.00"), json!("40.00")]);
+}
+
+#[test]
+fn a_bulk_change_tells_which_divisions_end() {
+    let mut setup = setup();
+    setup.divide(ShareBasis::Percent, ["50", "50"]).unwrap();
+    let [first, _] = setup.houses.clone();
+    let plan = |setup: &Setup, change: Value| {
+        let change = serde_json::from_value(change).unwrap();
+        crate::tags::plan_bulk(&setup.state, ORG, &["doc".into()], &change).unwrap()
+    };
+    let add = json!({"add": [first]});
+    let report = plan(&setup, add.clone()).report;
+    assert_eq!(
+        (&report["undivided"], &report["changed"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(report["added"][0]["already"], 0);
+    let report = plan(&setup, json!({"remove": [first]})).report;
+    assert_eq!(
+        (&report["still_divided"], &report["changed"]),
+        (&json!(1), &json!(0))
+    );
+    plan(&setup, add).apply(&mut setup.state);
+    assert_eq!(setup.names(), ["A"]);
+}
+
+#[test]
+fn an_ignored_invoice_does_not_keep_a_tag() {
+    for group in [false, true] {
+        let mut setup = setup();
+        setup.divide(ShareBasis::Percent, ["50", "50"]).unwrap();
+        setup.state.documents[0].status = DocStatus::Ignored;
+        if group {
+            let id = setup.group.clone();
+            crate::tags::delete_group(&mut setup.state, &id).unwrap();
+        } else {
+            let id = setup.houses[0].clone();
+            crate::tags::delete_tag(&mut setup.state, &id).unwrap();
+        }
+        assert!(setup.state.documents[0].tags.shares.is_none());
+    }
+}
+
+#[test]
+fn an_unread_page_can_take_the_whole_invoice_to_one_part() {
+    let mut setup = setup();
+    let saved = setup.save(None, ["60", "40"]).unwrap();
+    let [first, _] = setup.houses.clone();
+    for rule in [
+        json!({"name": "Text", "conditions": [{"field": "pdf_contains", "text": "House A"}], "tags": [first]}),
+        json!({"name": "Insurer", "conditions": [{"field": "vendor", "vendor_id": "v"}], "tags": [], "shares": saved.id}),
+    ] {
+        rules::create_rule(&mut setup.state, ORG, serde_json::from_value(rule).unwrap()).unwrap();
+    }
+    setup.state.documents[0].status = DocStatus::Pending;
+    let text = || partly_read();
+    rules::refresh(&mut setup.state, 0, &text);
+    assert_eq!(setup.totals(), ["60.00", "40.00"]);
+    let possible = rules::possible_tags(&setup.state, &setup.state.documents[0], &text);
+    assert_eq!(possible, [first]);
+}
+
+fn partly_read() -> crate::pdf_text::PdfText {
+    crate::pdf_text::PdfText::Read(crate::pdf_text::Extraction {
+        status: crate::pdf_text::TextStatus::Partial,
+        text: "Insurance".into(),
+        pages: 2,
+        ocr_pages: 0,
+        ocr_text_pages: Vec::new(),
+        e_invoice: None,
+        unread_pages: 1,
+        missing_tool: false,
+        error: None,
+    })
+}

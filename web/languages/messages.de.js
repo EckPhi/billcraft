@@ -1011,7 +1011,7 @@ MESSAGES.de = {
   "Tagging rules use these shares: {0}. Change them first": "Regeln verwenden diese Anteile: {0}. Ändern Sie sie zuerst",
   "“{0}” cannot be deleted. {1}.": "„{0}“ kann nicht gelöscht werden. {+1}.",
   "The saved shares \"{0}\" use it. Change or delete them first": "Die gespeicherten Anteile „{0}“ verwenden es. Ändern oder löschen Sie sie zuerst",
-  "{0} invoices are divided with it, including those in Recently Deleted. Change their shares first": "Rechnungen, die damit aufgeteilt sind, auch unter „Zuletzt gelöscht“: {0}. Ändern Sie zuerst deren Anteile",
+  "Invoices are divided with it: {0}, including those in Recently Deleted. Change their shares first": "Rechnungen, die damit aufgeteilt sind, auch unter „Zuletzt gelöscht“: {0}. Ändern Sie zuerst deren Anteile",
   "An invoice is divided with the tag \"{0}\". Change its shares instead": "Eine Rechnung ist mit dem Schlagwort „{0}“ aufgeteilt. Ändern Sie stattdessen ihre Anteile",
   "The shares do not add up to the total. Divide the invoice again": "Die Anteile ergeben nicht den Gesamtbetrag. Teilen Sie die Rechnung neu auf",
   "The ERP adapter must support divided invoices, draft recovery, original upload and duplicate search.": "Der ERP-Adapter muss aufgeteilte Rechnungen, das Wiederfinden von Entwürfen, das Hochladen von Originalen und die Suche nach Duplikaten unterstützen.",

@@ -215,17 +215,29 @@ impl Shares {
 /// The parts of a document with its amounts. An inner `None` means that the amounts are not known or
 /// do not fit.
 pub fn parts_of(doc: &Document, shares: &Shares) -> (Option<Vec<Part>>, Option<Problem>) {
-    let (total, _, taxes) = crate::financial::preview::amounts(doc);
+    let (total, subtotal, taxes) = crate::financial::preview::amounts(doc);
     let problem = shares.problem(total.as_ref());
     let parts = total.filter(|_| problem.is_none()).and_then(|mut total| {
         let currency = doc.currency.as_deref().unwrap_or_default().trim();
+        let known = taxes.is_some();
         let mut taxes = taxes.unwrap_or_default();
         // The amounts come without the currency, which decides about the decimal places.
         total.currency = currency.to_uppercase();
         for amount in taxes.iter_mut().filter_map(|line| line.amount.as_mut()) {
             amount.currency.clone_from(&total.currency);
         }
-        shares.amounts(&total, &taxes)
+        let mut parts = shares.amounts(&total, &taxes)?;
+        if !known {
+            // The total less no taxes would be the gross amount.
+            let nets = subtotal.and_then(|mut net| {
+                net.currency.clone_from(&total.currency);
+                shares.divide(&net)
+            });
+            for (index, part) in parts.iter_mut().enumerate() {
+                part.net = nets.as_ref().map(|nets| nets[index].clone());
+            }
+        }
+        Some(parts)
     });
     (parts, problem)
 }
@@ -488,6 +500,7 @@ pub fn delete(s: &mut State, org: &str, id: &str) -> Result<(), String> {
 }
 
 /// Why a tag or a group cannot be deleted. Without it, the amounts of its invoices would be unknown.
+/// Nobody can change an ignored invoice, so its shares do not count and go away with the tag.
 pub fn in_use(s: &State, org: &str, uses: impl Fn(&str, &[Share]) -> bool) -> Option<String> {
     let mut saved = s.saved_shares.iter().filter(|saved| saved.org_id == org);
     if let Some(saved) = saved.find(|saved| uses(&saved.group, &saved.parts)) {
@@ -497,13 +510,16 @@ pub fn in_use(s: &State, org: &str, uses: impl Fn(&str, &[Share]) -> bool) -> Op
         ));
     }
     let catalog = Catalog::of(s);
-    let docs = s.documents.iter().filter(|doc| doc.org_id == org);
+    let docs = s
+        .documents
+        .iter()
+        .filter(|doc| doc.org_id == org && doc.status != DocStatus::Ignored);
     let count = docs
         .filter_map(|doc| catalog.shares(org, &doc.tags))
         .filter(|shares| uses(&shares.group, &shares.parts))
         .count();
     (count > 0).then(|| {
-        format!("{count} invoices are divided with it, including those in Recently Deleted. Change their shares first")
+        format!("Invoices are divided with it: {count}, including those in Recently Deleted. Change their shares first")
     })
 }
 

@@ -760,6 +760,8 @@ TRANSLATIONS.de = {
   "a removed tag": "ein entferntes Schlagwort",
   "{0} invoices get {1}.": { one: "{0} Rechnung bekommt {1}.", other: "{0} Rechnungen bekommen {1}." },
   "Replaces {0} on {1} (chosen by a rule).": "Ersetzt {0} (von einer Regel gewählt) auf {1}.",
+  "{0} invoices are no longer divided.": { one: "{0} Rechnung ist nicht mehr aufgeteilt.", other: "{0} Rechnungen sind nicht mehr aufgeteilt." },
+  "{0} divided invoices keep their tags. Change their shares instead.": { one: "{0} aufgeteilte Rechnung behält ihre Schlagwörter. Ändern Sie stattdessen ihre Anteile.", other: "{0} aufgeteilte Rechnungen behalten ihre Schlagwörter. Ändern Sie stattdessen ihre Anteile." },
   "Replaces {0} on {1}.": "Ersetzt {0} auf {1}.",
   "{0} invoices already have it (kept as a manual choice).": { one: "{0} Rechnung hat es schon (bleibt als Auswahl von Hand).", other: "{0} Rechnungen haben es schon (bleibt als Auswahl von Hand)." },
   "{0} invoices lose {1}.": { one: "{0} Rechnung verliert {1}.", other: "{0} Rechnungen verlieren {1}." },

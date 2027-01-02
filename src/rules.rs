@@ -306,6 +306,7 @@ pub fn possible_tags(s: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> V
         let tags = catalog.effective(&doc.org_id, tags);
         tags.iter().any(|tag| tag.id == id)
     };
+    let divided = catalog.shares(&doc.org_id, &doc.tags);
     let evaluation = evaluate(s, catalog, doc, text);
     let mut found = evaluation.possible;
     found.retain(|id| {
@@ -317,16 +318,23 @@ pub fn possible_tags(s: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> V
         tags.automatic_shares
             .take_if(|shares| Some(&shares.group) == group.as_ref());
         tags.automatic.push(id.clone());
-        effective(&tags, id) && !effective(&doc.tags, id)
+        // A tag that has a part now would get another one or the whole invoice.
+        let shares = catalog.shares(&doc.org_id, &tags);
+        effective(&tags, id) && (!effective(&doc.tags, id) || shares != divided)
     });
     if outdated(doc, text) {
         let mut next = doc.tags.clone();
         next.automatic = evaluation.results.into_iter().map(|(tag, _)| tag).collect();
         next.automatic_shares = evaluation.shares;
+        let shares = catalog.shares(&doc.org_id, &next);
+        let moved = |id: &str| {
+            let mut both = shares.iter().chain(&divided);
+            shares != divided && both.any(|shares| shares.has(id))
+        };
         let next = catalog.effective(&doc.org_id, &next).into_iter();
         found.extend(
             next.map(|tag| tag.id.clone())
-                .filter(|id| !effective(&doc.tags, id)),
+                .filter(|id| !effective(&doc.tags, id) || moved(id)),
         );
     }
     found

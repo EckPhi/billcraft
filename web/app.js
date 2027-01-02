@@ -3899,7 +3899,7 @@ function bulkTagDialog(ids) {
       if (!target.value) throw new Error(tr("Choose a tag or group"));
       const request = body();
       const preview = await api("POST", "/api/documents/tags", { ...request, dry_run: true });
-      if (!preview.changed) { toast(tr("Nothing to change")); return; }
+      if (!preview.changed) { toast(preview.still_divided ? trn(preview.still_divided, "{0} divided invoice keeps its tags. Change its shares instead.", "{0} divided invoices keep their tags. Change their shares instead.", preview.still_divided) : tr("Nothing to change")); return; }
       setTimeout(() => bulkTagConfirm(request, preview), 0);
     } }]);
 }
@@ -3912,6 +3912,8 @@ function bulkTagSummary(r) {
     if (a.already) lines.push(trn(a.already, "{0} invoice already has it (kept as a manual choice).", "{0} invoices already have it (kept as a manual choice).", a.already));
   }
   for (const x of r.removed || []) lines.push(trn(x.invoices, "{0} invoice loses {1}.", "{0} invoices lose {1}.", x.invoices, name(x.tag_id)));
+  if (r.undivided) lines.push(trn(r.undivided, "{0} invoice is no longer divided.", "{0} invoices are no longer divided.", r.undivided));
+  if (r.still_divided) lines.push(trn(r.still_divided, "{0} divided invoice keeps its tags. Change its shares instead.", "{0} divided invoices keep their tags. Change their shares instead.", r.still_divided));
   lines.push(trn(r.changed, "{0} of {1} invoices changes.", "{0} of {1} invoices change.", r.changed, r.invoices));
   return lines;
 }
