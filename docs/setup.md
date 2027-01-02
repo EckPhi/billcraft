@@ -187,9 +187,13 @@ The desktop app is also the [command line tool](automation.md#automation-cli-pro
 `billcraft` in a terminal, choose **>_** in the window bar.
 
 - **macOS and Linux:** **Add command** makes a link to the app, `/usr/local/bin/billcraft` on macOS and
-  `~/.local/bin/billcraft` on Linux. macOS asks for an administrator's password if the folder needs it. The link stays
-  valid after an update. If you move the app, open the panel again and choose **Use this app**. BillCraft never replaces
-  another program with that name. Choose **Remove command** before you delete the app.
+  `~/.local/bin/billcraft` on Linux. macOS asks for an administrator's password if the folder needs it. Some Linux
+  systems do not search `~/.local/bin`; add it to the `PATH` of your shell then.
+  - The link stays valid if an update replaces the app in the same place. If the app is somewhere else, open the panel
+    again and choose **Use this app**.
+  - BillCraft never replaces a program with that name. If there is a link to something else, the panel shows where it
+    leads before you replace it.
+  - Choose **Remove command** before you delete the app.
 - **Windows:** the panel shows the folder of BillCraft and opens the window of Windows for environment variables. Under
   the user variables, choose **Path → Edit → New** and paste the folder. Then open a new terminal. Remove the
   folder there again if you uninstall BillCraft.

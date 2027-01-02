@@ -66,6 +66,7 @@ mod store;
 mod supplier;
 mod tags;
 mod template;
+#[cfg(feature = "desktop")]
 mod terminal_command;
 #[cfg(feature = "package-test")]
 mod test_endpoints;

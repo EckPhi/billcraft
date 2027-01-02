@@ -479,7 +479,8 @@ pub fn run(
                         Command::ChangePath { add } if !changing_command => {
                             changing_command = true;
                             let proxy = proxy.clone();
-                            rt.spawn_blocking(move || {
+                            // A task of the runtime would keep a closed app running until the answer.
+                            std::thread::spawn(move || {
                                 let result = crate::terminal_command::change(add, language).map_err(|error| error.to_string());
                                 let _ = proxy.send_event(DesktopEvent::TerminalCommand(result));
                             });

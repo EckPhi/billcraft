@@ -34,17 +34,7 @@ pub struct Status {
     pub problem: Option<String>,
 }
 
-/// This app, also if it was started through the link. macOS names the link then.
-pub fn program() -> std::io::Result<PathBuf> {
-    let program = std::env::current_exe()?;
-    // Windows has no link, and would answer with a path that people cannot use.
-    if cfg!(windows) {
-        return Ok(program);
-    }
-    program.canonicalize()
-}
-
-#[cfg(any(all(feature = "desktop", unix), test))]
+#[cfg(unix)]
 fn link() -> PathBuf {
     if cfg!(target_os = "macos") {
         // Each terminal of macOS searches this folder, but it usually belongs to the administrator.
@@ -54,7 +44,6 @@ fn link() -> PathBuf {
     Path::new(&home).join(".local/bin/billcraft")
 }
 
-#[cfg(any(feature = "desktop", test))]
 fn in_path(folder: &Path, path: &std::ffi::OsStr) -> bool {
     std::env::split_paths(path).any(|entry| {
         if cfg!(windows) {
@@ -69,7 +58,7 @@ fn in_path(folder: &Path, path: &std::ffi::OsStr) -> bool {
 }
 
 /// What is at the place of the link, and where a link leads.
-#[cfg(any(all(feature = "desktop", unix), test))]
+#[cfg(unix)]
 fn inspect(link: &Path, program: &Path) -> (State, Option<PathBuf>) {
     match std::fs::read_link(link) {
         Ok(target) => {
@@ -83,14 +72,13 @@ fn inspect(link: &Path, program: &Path) -> (State, Option<PathBuf>) {
         }
         Err(_) if link.symlink_metadata().is_err() => (State::Missing, None),
         // The app itself can be in this folder.
-        Err(_) if link == program => (State::Ready, None),
+        Err(_) if link.canonicalize().is_ok_and(|end| end == program) => (State::Ready, None),
         Err(_) => (State::Blocked, None),
     }
 }
 
-#[cfg(feature = "desktop")]
 pub fn status() -> std::io::Result<Status> {
-    let program = program()?;
+    let program = crate::cli::program()?;
     let folder = program.parent().unwrap_or(&program);
     #[cfg(unix)]
     let (link, (mut state, target)) = {
@@ -116,11 +104,10 @@ pub fn status() -> std::io::Result<Status> {
     })
 }
 
-#[cfg(all(feature = "desktop", unix))]
+#[cfg(unix)]
 pub use unix::change;
 
 #[cfg(unix)]
-#[cfg(any(feature = "desktop", test))]
 mod unix {
     use super::{inspect, State};
     use anyhow::{bail, Result};
@@ -128,9 +115,8 @@ mod unix {
     use std::path::Path;
 
     /// Adds or removes the command. On macOS, this can wait for the password of an administrator.
-    #[cfg(feature = "desktop")]
     pub fn change(add: bool, language: &str) -> Result<()> {
-        change_link(&super::link(), &super::program()?, add, language)
+        change_link(&super::link(), &crate::cli::program()?, add, language)
     }
 
     /// macOS runs a downloaded app from a temporary place until somebody moves it.
@@ -149,6 +135,9 @@ mod unix {
         if add {
             if cfg!(target_os = "macos") && is_temporary(program) {
                 bail!("Move BillCraft to the Applications folder and open it there first.");
+            }
+            if !program.exists() {
+                bail!("BillCraft was updated or moved. Close it and open it again first.");
             }
             match state {
                 State::Ready => return Ok(()),
@@ -263,7 +252,7 @@ mod unix {
 }
 
 /// Opens the window of Windows for the environment variables of the signed-in user.
-#[cfg(all(feature = "desktop", windows))]
+#[cfg(windows)]
 pub fn open_environment_variables() -> std::io::Result<()> {
     use crate::secrets::WithoutSecrets;
     std::process::Command::new("rundll32.exe")
