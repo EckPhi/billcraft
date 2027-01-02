@@ -1294,6 +1294,7 @@ fn kind_name(kind: &str) -> String {
         "type_question" => "Invoice or credit note?",
         "same_invoice" => "Same invoice twice?",
         "higher_price" => "Higher than usual",
+        "payment_reminder" => "Payment reminder",
         "missing_tag" => "Tag missing",
         "missing_pdf" => "PDF missing",
         "missing_invoice" => "Invoice did not arrive",

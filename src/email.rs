@@ -551,7 +551,9 @@ pub(crate) fn sender_address(value: &str) -> Option<String> {
     Some(address.to_string().to_ascii_lowercase())
 }
 
-fn unique_match(mut vendors: impl Iterator<Item = Vendor>) -> Result<Option<Vendor>, ()> {
+fn unique_match<'a>(
+    mut vendors: impl Iterator<Item = &'a Vendor>,
+) -> Result<Option<&'a Vendor>, ()> {
     let first = vendors.next();
     if vendors.next().is_some() {
         return Err(());
@@ -559,41 +561,40 @@ fn unique_match(mut vendors: impl Iterator<Item = Vendor>) -> Result<Option<Vend
     Ok(first)
 }
 
-pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
-    let Some(address) = doc
-        .email
-        .as_ref()
-        .and_then(|email| sender_address(&email.from_address))
-    else {
-        return;
+/// The vendor that an email comes from. `Err` if several vendors have this sender.
+pub(crate) fn vendor_of<'a>(
+    state: &'a State,
+    org: &str,
+    from: &str,
+) -> Result<Option<&'a Vendor>, ()> {
+    let Some(address) = sender_address(from) else {
+        return Ok(None);
     };
     let domain = address
         .rsplit_once('@')
         .map(|(_, domain)| domain)
         .unwrap_or_default();
-    let vendors = state.vendors.iter().filter(|v| v.org_id == doc.org_id);
-    let exact = unique_match(
-        vendors
-            .clone()
-            .filter(|v| {
-                v.sender_addresses
-                    .iter()
-                    .any(|entry| entry.eq_ignore_ascii_case(&address))
-            })
-            .cloned(),
-    );
-    let resolved = match exact {
-        Ok(None) => unique_match(
-            vendors
-                .filter(|v| {
-                    v.domains
-                        .iter()
-                        .any(|entry| entry.eq_ignore_ascii_case(domain))
-                })
-                .cloned(),
-        ),
+    let vendors = state.vendors.iter().filter(|v| v.org_id == org);
+    let exact = unique_match(vendors.clone().filter(|v| {
+        v.sender_addresses
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(&address))
+    }));
+    match exact {
+        Ok(None) => unique_match(vendors.filter(|v| {
+            v.domains
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(domain))
+        })),
         other => other,
+    }
+}
+
+pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
+    let Some(email) = &doc.email else {
+        return;
     };
+    let resolved = vendor_of(state, &doc.org_id, &email.from_address).map(|found| found.cloned());
     match resolved {
         Ok(Some(vendor)) => {
             doc.vendor_id = Some(vendor.id);
@@ -734,18 +735,23 @@ pub(crate) fn save_message(
         );
     }
     let (found, mut new, mut saved) = (documents.len(), 0, true);
+    let reminder = crate::payment_reminder::recognize(&msg, &date);
+    // The list leaves it out while Open Issues tell about it.
+    let told = reminder.as_ref().is_some_and(|reminder| !reminder.unsure);
     if found == 0 {
         let missed = crate::missed_mail::of(&msg, integration, &date);
         if missed.is_some_and(|mail| {
             app.store
                 .update(|state| crate::missed_mail::add(&mut state.missed_mails, mail))
-        }) {
+        }) && !told
+        {
             app.item_log(
                 &integration.id,
                 format!("An email from {from_address} points to an invoice, but has no file that BillCraft can read ({subject})"),
             );
         }
     }
+    let mut saved_ids = Vec::new();
     for crate::einvoice::Intake { name, pdf, xml } in documents {
         let doc = Document {
             id: new_id(),
@@ -788,6 +794,7 @@ pub(crate) fn save_message(
         let line = match app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(doc) => {
                 new += 1;
+                saved_ids.push(doc.id.clone());
                 let sender = if doc.vendor.is_empty() {
                     &from_address
                 } else {
@@ -795,10 +802,14 @@ pub(crate) fn save_message(
                 };
                 format!("New document from {sender} ({subject})")
             }
-            Err(IntakeError::Duplicate { id, .. }) => app.store.read(|state| {
-                let prior = state.documents.iter().find(|doc| doc.id == id);
-                prior.map_or_else(String::new, |prior| skipped(&name, prior))
-            }),
+            Err(IntakeError::Duplicate { id, .. }) => {
+                let line = app.store.read(|state| {
+                    let prior = state.documents.iter().find(|doc| doc.id == id);
+                    prior.map_or_else(String::new, |prior| skipped(&name, prior))
+                });
+                saved_ids.push(id);
+                line
+            }
             Err(IntakeError::Storage(error)) => {
                 saved = false;
                 format!("Could not save an attachment ({name}): {error}")
@@ -806,6 +817,32 @@ pub(crate) fn save_message(
         };
         if !line.is_empty() {
             app.item_log(&integration.id, line);
+        }
+    }
+    if let Some(reminder) = reminder {
+        let mail = crate::payment_reminder::MailReminder {
+            id: new_id(),
+            org_id: integration.org_id.clone(),
+            integration_id: integration.id.clone(),
+            message_id,
+            from_name,
+            from_address: from_address.clone(),
+            subject: subject.clone(),
+            date,
+            documents: saved_ids,
+            reminder,
+            created_at: Utc::now(),
+        };
+        // An email that is read again after a failure brings its reminder then.
+        let added = saved
+            && app
+                .store
+                .update(|state| crate::payment_reminder::add(&mut state.mail_reminders, mail));
+        if added {
+            app.item_log(
+                &integration.id,
+                format!("An email from {from_address} looks like a payment reminder ({subject})"),
+            );
         }
     }
     (found, new, saved)

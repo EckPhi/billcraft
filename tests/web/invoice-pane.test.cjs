@@ -19,7 +19,7 @@ async function pane(doc, data = {}, { role = 'editor', draft, vendors = [] } = {
     TYPE_LABELS: { invoice: 'Invoice', refund: 'Credit note' }, paymentDrafts: new Map(), money: (d) => `${d.amount}`, fmtDate: (date) => date, fmtTime: () => 'today',
     field: (label, input) => h('label', {}, label, input), sel: () => h('select'),
     invoiceAvatar() {}, providerLabel: () => 'Portal', pdfTextLine() {}, typeCheckNote() {}, sameInvoiceNote() {}, priceNotice() {}, tagEditor: () => 'the tags',
-    creditLinksLine() {}, erpPaymentLine() {}, erpLines() {}, exportDialog: (ids) => calls.push(['export', ids]), erpPreview: async (ids) => calls.push(['preview', ids]),
+    creditLinksLine() {}, remindersLine() {}, erpPaymentLine() {}, erpLines() {}, exportDialog: (ids) => calls.push(['export', ids]), erpPreview: async (ids) => calls.push(['preview', ids]),
     paymentCode: () => ({ element: 'the QR code', update() {} }), render: () => calls.push(['render']), reload: async () => {},
     api: async (method, url) => { calls.push([method, url]); return { review: { fields: {} }, ...data }; },
   });

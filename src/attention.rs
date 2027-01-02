@@ -10,6 +10,7 @@ use crate::invoice_details::{Field, PaymentMethod};
 use crate::mail_check::Verdict;
 use crate::missing_invoices::{self, Entry, Late, Rhythm};
 use crate::model::*;
+use crate::payment_reminder;
 use crate::plugin_store::missing::{self, Missing};
 use crate::price_notice;
 use crate::store::{hex, Store};
@@ -44,6 +45,8 @@ pub(crate) enum Kind {
     NotDue,
     NoDueDate,
     Overpaid,
+    /// The vendor sent a payment reminder.
+    PaymentReminder,
     /// Neither paid nor unpaid can be said.
     PaymentUnknown,
     /// The document may be a credit note.
@@ -120,6 +123,9 @@ pub(crate) struct Issue {
     pub test: bool,
     /// The record in the ERP.
     pub url: Option<String>,
+    pub reminder: Option<payment_reminder::View>,
+    /// What the ERP says about the payment of the invoices in a reminder.
+    pub payment: Option<String>,
     pub decisions: Vec<Decision>,
     /// The decision that applies now.
     pub state: Action,
@@ -188,6 +194,9 @@ impl Overview {
     pub fn without_payments(mut self) -> Self {
         self.issues
             .retain(|issue| issue.kind != Kind::BankData && !about_payment(&issue.id));
+        for issue in &mut self.issues {
+            issue.payment = None;
+        }
         self.totals.clear();
         self.payments = None;
         self.bank_data_old = false;
@@ -262,6 +271,8 @@ impl Builder<'_> {
             maybe_paid: false,
             test: false,
             url: None,
+            reminder: None,
+            payment: None,
             decisions: Vec::new(),
             state: Action::Open,
         });
@@ -498,6 +509,55 @@ impl Builder<'_> {
         }
     }
 
+    /// `paid` has the settled invoices, with the date of the last booking.
+    fn payment_reminders(&mut self, paid: &HashMap<String, Option<NaiveDate>>) {
+        let state = self.state;
+        for view in payment_reminder::list(state, &self.org.id) {
+            // Another link or answer is no news about the reminder itself.
+            let facts = json!([view.numbers, view.level, view.fee, view.deadline]);
+            let doc = match view.invoices.as_slice() {
+                [one] => state.documents.iter().find(|doc| doc.id == one.id),
+                _ => None,
+            };
+            let mut payment = Vec::new();
+            for invoice in &view.invoices {
+                let Some(date) = paid.get(&invoice.id) else {
+                    continue;
+                };
+                payment.push(match (view.invoices.len(), date) {
+                    (1, Some(date)) => format!("It was paid on {date} according to the ERP"),
+                    (1, None) => "It is settled according to the ERP".into(),
+                    (_, Some(date)) => {
+                        format!("{} was paid on {date} according to the ERP", invoice.number)
+                    }
+                    (_, None) => format!("{} is settled according to the ERP", invoice.number),
+                });
+            }
+            if !payment.is_empty() {
+                payment.push("The reminder can have crossed with the payment".into());
+            }
+            let detail = view.detail();
+            let tags = doc.map(|doc| Classification::of(Catalog::of(state), doc).tags);
+            let issue = self.add(Kind::PaymentReminder, &view.id, facts, detail);
+            issue.vendor = match doc {
+                Some(doc) if !doc.vendor.is_empty() => doc.vendor.clone(),
+                _ if !view.vendor.is_empty() => view.vendor.clone(),
+                _ => view.from.clone(),
+            };
+            issue.vendor_id.clone_from(&view.vendor_id);
+            if let (Some(doc), [one]) = (doc, view.invoices.as_slice()) {
+                issue.document = Some(doc.id.clone());
+                issue.invoice_number.clone_from(&one.number);
+                issue.invoice_date.clone_from(&doc.date);
+                issue.test = crate::test_invoices::held(doc);
+            }
+            issue.tags = tags.unwrap_or_default();
+            issue.due = view.deadline;
+            issue.payment = (!payment.is_empty()).then(|| payment.join(". "));
+            issue.reminder = Some(view);
+        }
+    }
+
     fn higher_prices(&mut self, today: NaiveDate) {
         let unseen = |doc: &Document| price_notice::unseen(doc, today);
         let state = self.state;
@@ -704,8 +764,16 @@ fn evaluate(
     // Nobody knows about these at the moment, so decisions about their payment stay.
     let mut uncertain = HashSet::new();
     let mut old = false;
+    let mut paid = HashMap::new();
     let counts = payments.map(|payments| {
         old = !payments.enabled || !payments.accounts.is_empty();
+        let settled = payments.invoices.iter().filter(|invoice| {
+            matches!(
+                invoice.status,
+                Status::Paid | Status::Credited | Status::Overpaid
+            )
+        });
+        paid.extend(settled.map(|invoice| (invoice.document.clone(), invoice.last)));
         let unknown = payments.invoices.iter();
         let unknown = unknown.filter(|invoice| invoice.status == Status::Unknown);
         uncertain.extend(unknown.map(|invoice| invoice.document.clone()));
@@ -756,6 +824,7 @@ fn evaluate(
         issue.destination = Some(month.destination);
         issue.months = vec![month.month];
     }
+    build.payment_reminders(&paid);
     build.higher_prices(org.date(now));
     build.missing_invoices(org.date(now));
     build.collection(&plugins);
@@ -1002,6 +1071,9 @@ pub(crate) fn saved(db: &Connection, state: &State, full: bool) -> rusqlite::Res
                         invoices && state.destinations.iter().any(|dest| dest.id == id)
                     }
                     "bank_data" => invoices,
+                    "payment_reminder" if state.mail_reminders.iter().any(|mail| mail.id == id) => {
+                        true
+                    }
                     _ => state.documents.iter().any(|doc| doc.id == id),
                 })
     };

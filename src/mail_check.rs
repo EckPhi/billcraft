@@ -3,6 +3,7 @@
 //! add to it. Without readable text the answer is always "uncertain".
 use crate::iban_check::{compare, Comparison};
 use crate::model::{Acceptance, DocStatus, Document, State};
+use crate::payment_reminder::{self, Reminder};
 use crate::pdf_text::{Extraction, PdfText, TextStatus};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,9 @@ pub struct MailCheck {
     /// The IBANs in the document. Unknown for checks from before they were compared.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ibans: Option<Vec<String>>,
+    /// What the document says as a payment reminder, if it is one or may be one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reminder: Option<Reminder>,
 }
 
 /// Documents that come with invoices but are none.
@@ -138,8 +142,10 @@ static OTHERS: LazyLock<Vec<(Other, Regex)>> = LazyLock::new(|| {
         ),
         (
             Other::Reminder,
-            r"(?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|first|second|third|final)\s+)?
-              (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|overdue\s+notice|dunning\s+letter)",
+            r"(?:(?:[1-4]\.|erste|zweite|dritte|vierte|letzte|letztmalige|first|second|third|final|last)\s+)?
+              (?:mahnung|mahnschreiben|(?:zahlungs)?erinnerung|zahlungsaufforderung|mahnstufe(?:\s*:?\s*[1-4])?|(?:payment\s+)?reminder
+                |overdue\s+(?:payment\s+)?notice|dunning\s+(?:letter|notice))
+              |final\s+demand(?:\s+for\s+payment)?|demand\s+for\s+payment",
         ),
         (
             Other::Statement,
@@ -234,7 +240,7 @@ static NOTICE_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(?:(?:betreff|betr\.|subject|re)\s*:?\s+)?
             (?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|freundliche|ihre|first|second|third|final|friendly|gentle|your)\s+)?
-            (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|(?:past\s+due|overdue)\s+(?:notice|invoice)
+            (?:mahnung|mahnschreiben|mahnstufe|(?:zahlungs)?erinnerung|zahlungsaufforderung|final\s+demand|demand\s+for\s+payment|(?:payment\s+)?reminder|(?:past\s+due|overdue)\s+(?:notice|invoice)
               |(?:final|second|third|last)\s+notice|(?:your\s+)?invoice\s+is\s+(?:now\s+)?(?:over|past\s+)due
               |zahlungsavis|zahlungsbestätigung|remittance(?:\s+advice|\s*$)|payment\s+(?:advice|confirmation))(?:\b|$)",
     )
@@ -595,6 +601,22 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
 }
 
 fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
+    match judge_pages(text, file_name, subject) {
+        // The PDF can be the reminder under a title that BillCraft does not know.
+        (Verdict::Invoice, _)
+            if payment_reminder::reminds(subject) || payment_reminder::asks_again(&text.text) =>
+        {
+            (
+                Verdict::Uncertain,
+                "It looks like an invoice, but it or its email reads like a payment reminder."
+                    .into(),
+            )
+        }
+        other => other,
+    }
+}
+
+fn judge_pages(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
     let uncertain = |reason: String| (Verdict::Uncertain, reason);
     if text.text.trim().is_empty() {
         return uncertain(
@@ -829,6 +851,35 @@ fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, St
     }
 }
 
+/// Whether the document looks like a payment reminder. `Some(false)` if only a part of it does.
+/// The subject does not count, because a reminder often comes with a copy of its invoice.
+fn looks_like_reminder(text: &Extraction, file_name: &str) -> Option<bool> {
+    let facts = Facts::read(&text.text);
+    let first = facts.others.first().map(|(_, kind, _)| *kind);
+    let named = named(file_name) == Some(Heading::Other(Other::Reminder));
+    if first == Some(Other::Reminder) || first.is_none() && named {
+        return Some(true);
+    }
+    let other = facts
+        .others
+        .iter()
+        .any(|(_, kind, _)| *kind == Other::Reminder);
+    let maybe = named
+        || other
+        || payment_reminder::headed(&text.text)
+        || payment_reminder::asks_again(&text.text);
+    maybe.then_some(false)
+}
+
+/// What a document says as a payment reminder, whatever the check makes of it.
+pub fn reminder(doc: &Document, text: &Extraction) -> Option<Reminder> {
+    let subject = doc.email.as_ref().map_or("", |email| &email.subject);
+    looks_like_reminder(text, doc.file_name()).map(|sure| Reminder {
+        unsure: !sure,
+        ..payment_reminder::read(subject, &text.text, &doc.date)
+    })
+}
+
 /// Printed words for a sentence, shortened.
 fn quoted(title: &str) -> String {
     let title = title.trim_matches(|c: char| c.is_whitespace() || "#*_:=".contains(c));
@@ -875,6 +926,15 @@ pub fn auto_accept(doc: &mut Document, iban: Comparison, held: bool) -> bool {
     true
 }
 
+/// Checked before BillCraft read what reminders say.
+fn older_reminder(check: &MailCheck) -> bool {
+    let called = ["looks like", "may be", "suggests"].iter().any(|words| {
+        let words = format!("{words} {}", Other::Reminder.name());
+        check.reason.contains(&words)
+    });
+    called && check.reminder.is_none()
+}
+
 /// Whether the document still needs a check: none yet, or its text was not fully read back then.
 fn unsettled(doc: &Document) -> bool {
     doc.status == DocStatus::Pending
@@ -883,7 +943,9 @@ fn unsettled(doc: &Document) -> bool {
                 // Auto Accept waits for the text to compare the IBAN, or because of the price.
                 check.verdict == Verdict::Invoice && check.auto_accept
                     || !check.by_person
-                        && (check.verdict == Verdict::Waiting || check.text.is_some())
+                        && (check.verdict == Verdict::Waiting
+                            || check.text.is_some()
+                            || older_reminder(check))
             })
         })
 }
@@ -915,7 +977,9 @@ pub fn settle_now(app: &crate::runner::App) {
         let text = PdfText::Read(text);
         let fingerprint = (!complete).then(|| crate::rules::text_fingerprint(&text));
         let known = email.check.as_ref();
-        let same = |check: &MailCheck| check.text == fingerprint && !check.auto_accept;
+        let same = |check: &MailCheck| {
+            check.text == fingerprint && !check.auto_accept && !older_reminder(check)
+        };
         if fingerprint.is_some() && known.is_some_and(same) {
             continue;
         }
@@ -937,7 +1001,12 @@ pub fn settle_now(app: &crate::runner::App) {
         }
         let ibans = crate::iban_check::decisive(text);
         let kind = remembered::Traits::read(Some(text), doc.file_name(), &email.subject);
+        let reminder = match verdict {
+            Verdict::NotInvoice | Verdict::Uncertain => reminder(&doc, text),
+            Verdict::Invoice | Verdict::Waiting => None,
+        };
         let result = Checked {
+            reminder,
             verdict,
             reason,
             text: fingerprint,
@@ -1006,6 +1075,7 @@ struct Checked {
     text: Option<String>,
     ibans: Vec<String>,
     kind: remembered::Traits,
+    reminder: Option<Reminder>,
 }
 type Checks = std::collections::HashMap<String, Checked>;
 
@@ -1035,6 +1105,9 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
             check.verdict = verdict.unwrap_or(found.verdict);
             (check.reason, check.text) = (found.reason, found.text);
             check.remembered = remembered;
+            let earlier = check.reminder.take();
+            let found = found.reminder;
+            check.reminder = found.map(|found| found.with_decisions(earlier));
         }
         let ibans = found.ibans;
         let vendor = vendor.filter(|vendor| vendor.acceptance == Acceptance::AutoAccepted);
