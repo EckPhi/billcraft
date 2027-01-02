@@ -7,12 +7,12 @@ use crate::model::{Acceptance, DocStatus, Document, State};
 use crate::same_invoice::{key, numbers};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod mail;
 mod read;
 
-pub use mail::recognize;
+pub use mail::{recognize, reminds};
 pub use read::{headed, read, starts};
 
 /// How many reminders without a PDF an organization keeps.
@@ -155,19 +155,47 @@ pub fn refuses_accept(doc: &Document) -> bool {
 
 /// Whether the reminder of an email is not told by one of its PDFs.
 fn speaks(mail: &MailReminder, docs: &HashMap<&str, &Document>) -> bool {
-    !mail.reminder.rejected
-        && !mail.documents.iter().any(|id| {
-            docs.get(id.as_str()).is_some_and(|doc| {
-                let check = doc.email.as_ref().and_then(|email| email.check.as_ref());
-                check.is_some_and(|check| {
-                    check.reminder.is_some()
-                        // The PDF may still turn out to be the reminder.
-                        || check.verdict == Verdict::Waiting
-                            && doc.status == DocStatus::Pending
-                            && doc.deleted_at.is_none()
-                })
-            })
-        })
+    let told = |doc: &&Document| {
+        let Some(check) = doc.email.as_ref().and_then(|email| email.check.as_ref()) else {
+            return false;
+        };
+        // The PDF may still turn out to be the reminder.
+        let waits = check.verdict == Verdict::Waiting
+            && doc.status == DocStatus::Pending
+            && doc.deleted_at.is_none();
+        let certain = check.reminder.as_ref().is_some_and(|found| {
+            !found.unsure && !found.rejected && check.verdict == Verdict::NotInvoice
+        });
+        // One question is enough. Terms about late payments come with every new invoice.
+        let asked = mail.reminder.unsure
+            && (check.reminder.is_some()
+                || check.verdict == Verdict::Invoice
+                    && doc.same_invoice.is_none()
+                    && !reminds(&mail.subject));
+        waits || certain || asked
+    };
+    let mut files = mail.documents.iter().filter_map(|id| docs.get(id.as_str()));
+    !mail.reminder.rejected && !files.any(told)
+}
+
+/// The subject without its numbers, to find the same kind of email of a sender.
+fn kind_of(mail: &MailReminder) -> (String, String) {
+    let words = mail.subject.split_whitespace();
+    let words = words.filter(|word| !word.contains(|c: char| c.is_ascii_digit()));
+    let subject = words.collect::<Vec<_>>().join(" ").to_lowercase();
+    (mail.from_address.to_lowercase(), subject)
+}
+
+/// Whether Open Issues tell about an email, so that it does not need another list.
+pub fn tells(state: &State, missed: &crate::missed_mail::MissedMail) -> bool {
+    state.mail_reminders.iter().any(|mail| {
+        mail.org_id == missed.org_id
+            && !mail.reminder.rejected
+            && !mail.reminder.unsure
+            && mail.message_id == missed.message_id
+            && (&mail.from_address, &mail.subject, &mail.date)
+                == (&missed.from_address, &missed.subject, &missed.date)
+    })
 }
 
 /// An invoice as the lists show it.
@@ -333,13 +361,21 @@ impl<'a> Invoices<'a> {
 /// All reminders of an organization, the newest first.
 pub fn list(state: &State, org: &str) -> Vec<View> {
     let own = state.documents.iter().filter(|doc| doc.org_id == org);
-    let files: Vec<_> = own
+    let mut files: Vec<_> = own
         .filter_map(|doc| Some((doc, of_document(doc)?)))
         .collect();
     let mut mails = state
         .mail_reminders
         .iter()
         .filter(|mail| mail.org_id == org);
+    // The email itself says it, or a person answered for it.
+    let clear = mails.clone().filter(|mail| !mail.reminder.unsure);
+    let clear: HashSet<_> = clear.flat_map(|mail| &mail.documents).collect();
+    files.retain(|(doc, (certainty, _))| {
+        *certainty == Certainty::Certain || !clear.contains(&doc.id)
+    });
+    let rejected = mails.clone().filter(|mail| mail.reminder.rejected);
+    let rejected: HashSet<_> = rejected.map(kind_of).collect();
     if files.is_empty() && mails.clone().next().is_none() {
         return Vec::new();
     }
@@ -386,6 +422,9 @@ pub fn list(state: &State, org: &str) -> Vec<View> {
         let vendor = crate::email::vendor_of(state, org, &mail.from_address).ok();
         let vendor = vendor.flatten();
         if vendor.is_some_and(|vendor| vendor.acceptance == Acceptance::Ignored) {
+            continue;
+        }
+        if mail.reminder.unsure && rejected.contains(&kind_of(mail)) {
             continue;
         }
         let certainty = match mail.reminder.unsure {

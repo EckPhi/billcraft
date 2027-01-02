@@ -142,8 +142,10 @@ static OTHERS: LazyLock<Vec<(Other, Regex)>> = LazyLock::new(|| {
         ),
         (
             Other::Reminder,
-            r"(?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|first|second|third|final)\s+)?
-              (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|overdue\s+notice|dunning\s+letter)",
+            r"(?:(?:[1-4]\.|erste|zweite|dritte|vierte|letzte|letztmalige|first|second|third|final|last)\s+)?
+              (?:mahnung|mahnschreiben|(?:zahlungs)?erinnerung|zahlungsaufforderung|mahnstufe(?:\s*:?\s*[1-4])?|(?:payment\s+)?reminder
+                |overdue\s+(?:payment\s+)?notice|dunning\s+(?:letter|notice))
+              |final\s+demand(?:\s+for\s+payment)?|demand\s+for\s+payment",
         ),
         (
             Other::Statement,
@@ -238,7 +240,7 @@ static NOTICE_START: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)^(?:(?:betreff|betr\.|subject|re)\s*:?\s+)?
             (?:(?:[1-4]\.|erste|zweite|dritte|letzte|letztmalige|freundliche|ihre|first|second|third|final|friendly|gentle|your)\s+)?
-            (?:mahnung|zahlungserinnerung|zahlungsaufforderung|(?:payment\s+)?reminder|(?:past\s+due|overdue)\s+(?:notice|invoice)
+            (?:mahnung|mahnschreiben|mahnstufe|(?:zahlungs)?erinnerung|zahlungsaufforderung|final\s+demand|demand\s+for\s+payment|(?:payment\s+)?reminder|(?:past\s+due|overdue)\s+(?:notice|invoice)
               |(?:final|second|third|last)\s+notice|(?:your\s+)?invoice\s+is\s+(?:now\s+)?(?:over|past\s+)due
               |zahlungsavis|zahlungsbestätigung|remittance(?:\s+advice|\s*$)|payment\s+(?:advice|confirmation))(?:\b|$)",
     )
@@ -599,6 +601,17 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
 }
 
 fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
+    match judge_pages(text, file_name, subject) {
+        // The PDF can be the reminder under a title that BillCraft does not know.
+        (Verdict::Invoice, _) if payment_reminder::reminds(subject) => (
+            Verdict::Uncertain,
+            "It looks like an invoice, but its email reads like a payment reminder.".into(),
+        ),
+        other => other,
+    }
+}
+
+fn judge_pages(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
     let uncertain = |reason: String| (Verdict::Uncertain, reason);
     if text.text.trim().is_empty() {
         return uncertain(

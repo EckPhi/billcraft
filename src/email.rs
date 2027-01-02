@@ -736,14 +736,15 @@ pub(crate) fn save_message(
     }
     let (found, mut new, mut saved) = (documents.len(), 0, true);
     let reminder = crate::payment_reminder::recognize(&msg, &date);
-    // Open Issues tell about a reminder, so it does not need another list.
+    // The list leaves it out while Open Issues tell about it.
     let told = reminder.as_ref().is_some_and(|reminder| !reminder.unsure);
-    if found == 0 && !told {
+    if found == 0 {
         let missed = crate::missed_mail::of(&msg, integration, &date);
         if missed.is_some_and(|mail| {
             app.store
                 .update(|state| crate::missed_mail::add(&mut state.missed_mails, mail))
-        }) {
+        }) && !told
+        {
             app.item_log(
                 &integration.id,
                 format!("An email from {from_address} points to an invoice, but has no file that BillCraft can read ({subject})"),

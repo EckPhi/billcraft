@@ -4074,6 +4074,7 @@ async fn missed_mails(State(web): S, headers: HeaderMap) -> ApiResult {
         let mails = s.missed_mails.iter();
         mails
             .filter(|mail| mail.org_id == org.id && !mail.dismissed)
+            .filter(|mail| !crate::payment_reminder::tells(s, mail))
             .cloned()
             .collect::<Vec<_>>()
     });

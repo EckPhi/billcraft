@@ -72,6 +72,12 @@ fn numbers_are_found_in_sentences() {
         ("invoice 30 days late, Rechnung 119,00 EUR", &[]),
         ("Mahnung Nr. 4711", &[]),
         ("Rechnung 2026", &[]),
+        ("Rechnung 120 EUR offen", &[]),
+        ("Ihre Rg.-Nr. 4711 ist offen", &["4711"]),
+        (
+            "Kundennummer   Rechnungsnummer\n5550123        4711",
+            &["4711"],
+        ),
     ] {
         assert_eq!(numbers_of(text), expected, "{text}");
     }
@@ -90,7 +96,39 @@ fn what_is_not_clear_stays_empty() {
         None
     );
 
+    assert_eq!(
+        level("2. Mahnung\nLetzte Mahnung vom 15.11.2026"),
+        Some(Level::Second)
+    );
+    assert_eq!(
+        level("Zahlungserinnerung\nerste Mahnung vom 01.11.2026"),
+        None
+    );
+    assert_eq!(level("2. Mahnung vom 01.12.2026"), Some(Level::Second));
+
     let fee = |text: &str| read("", text, ARRIVED).fee;
+    for (text, expected) in [
+        (
+            "Betrag       Mahngebühr   Summe\n120,00 EUR   5,00 EUR     125,00 EUR",
+            Some("5.00"),
+        ),
+        (
+            "Invoice    Amount     Late fee\nINV-2077   USD 49.00  USD 7.50",
+            Some("7.50"),
+        ),
+        (
+            "zzgl. 5,00 EUR Mahnspesen = 125,00 EUR gesamt",
+            Some("5.00"),
+        ),
+        ("inkl. 5,00 EUR Mahngebühr bis 15.12.2026", Some("5.00")),
+        ("Mahngebühr bis 15.12.2026", None),
+        ("Mahngebühr 15.12.2026", None),
+        ("Mahngebühr in Höhe von\n5,00 EUR", Some("5.00")),
+        ("Mahngebühr\n5,00 EUR", Some("5.00")),
+        ("Mahngebühr\nGesamtbetrag 125,00 EUR", None),
+    ] {
+        assert_eq!(fee(text).as_deref(), expected, "{text}");
+    }
     assert_eq!(fee("Mahngebühr 10,00 EUR").as_deref(), Some("10.00"));
     assert_eq!(fee("Mahnspesen: € 12"), Some("12.00".into()));
     assert_eq!(fee("Mahnspesen  0,00 EUR"), None);
@@ -108,6 +146,8 @@ fn what_is_not_clear_stays_empty() {
         "Zahlungen bis 02.12.2026 sind berücksichtigt.",
         "Bitte zahlen Sie bis 10.12.2026 oder bis 20.12.2026.",
         "Please pay by 05/01/2027.",
+        "Zahlung für den Leistungszeitraum 01.01.2026 bis 31.12.2026",
+        "Your plan is active until 31 December 2026.",
     ] {
         assert_eq!(deadline(text), None, "{text}");
     }
@@ -136,6 +176,8 @@ fn an_email_without_a_pdf_can_be_a_reminder() {
         ("Subject: WG: 2. Mahnung zu Rechnung 4711", "Hallo"),
         ("Subject: Payment reminder", "Please pay EUR 20.00."),
         ("Subject: Invoice INV-77 is overdue", "Hello"),
+        ("Subject: Overdue: Invoice INV-77", "Hello"),
+        ("Subject: Past due: invoice INV-77", "Hello"),
         ("Subject: Ihre Rechnung 4711 ist überfällig", "Hallo"),
     ] {
         assert_eq!(mail(headers, text), Some(true), "{headers}");
@@ -153,6 +195,26 @@ fn an_email_without_a_pdf_can_be_a_reminder() {
         (
             "Subject: Zahlungserinnerung".into(),
             "Bitte melden Sie sich.",
+        ),
+        ("Subject: Offene Rechnung 4711".into(), "Hallo"),
+        ("Subject: Rechnung 4711 noch offen".into(), "Hallo"),
+        ("Subject: Rechnung 4711 noch nicht bezahlt".into(), "Hallo"),
+        (
+            "Subject: Ihre Rechnung".into(),
+            "Die Rechnung 4711 ist noch offen.",
+        ),
+        (
+            "Subject: Ihre Rechnung".into(),
+            "Wir möchten Sie an die Rechnung Nr. 4711 erinnern.",
+        ),
+        (
+            "Subject: Ihr Konto".into(),
+            "Zu Rechnung 4711 haben wir bisher keinen Zahlungseingang.",
+        ),
+        ("Subject: Your account is past due".into(), "Invoice INV-77"),
+        (
+            "Subject: Your account".into(),
+            "We noticed that invoice INV-77 is still outstanding.",
         ),
         (
             format!("{list} Zahlungserinnerung"),
@@ -175,6 +237,14 @@ fn an_email_without_a_pdf_can_be_a_reminder() {
         (
             "Subject: Your invoice INV-77".into(),
             "Total EUR 20.00. If an invoice is overdue, we charge a late fee.",
+        ),
+        (
+            "Subject: Invoice INV-77".into(),
+            "Total EUR 20.00. Invoices that are past due are charged 5 % interest.",
+        ),
+        (
+            "Subject: Ihre Rechnung 4711".into(),
+            "Bei Zahlungsverzug ist die Rechnung überfällig.",
         ),
         (format!("{list} Fünf Tipps: Mahnung schreiben"), "Lesen Sie mehr."),
         ("Subject: Hallo".into(), "Wir haben noch keine Zahlung erhalten."),
@@ -518,4 +588,98 @@ async fn a_decision_applies_until_the_reminder_changes() {
     world.receive("2", "2. Mahnung", "Rechnung 4711 ist offen.", &[]);
     let open = world.issues().into_iter();
     assert_eq!(open.filter(|issue| issue.state == Action::Open).count(), 1);
+}
+
+#[test]
+fn a_table_in_html_keeps_its_cells_apart() {
+    let raw =
+        "From: a@example.com\r\nSubject: Zahlungserinnerung\r\nContent-Type: text/html\r\n\r\n\
+        <table><tr><td>Rechnungsnummer</td><td>RE-4711</td></tr><tr><td>Betrag</td>\
+        <td>120,00 EUR</td></tr></table>";
+    let message = MessageParser::default().parse(raw.as_bytes()).unwrap();
+    let found = recognize(&message, ARRIVED).unwrap();
+    assert_eq!(found.numbers, ["RE-4711"]);
+}
+
+#[test]
+fn a_reminder_under_another_title_is_never_accepted() {
+    let world = World::new();
+    world.app.store.update(|state| {
+        let mut vendors = state.vendors.iter_mut();
+        vendors.find(|vendor| vendor.id == "v").unwrap().acceptance = Acceptance::AutoAccepted;
+    });
+    let body = "Rechnungsnummer: RE-4711\nGesamtbetrag 125,00 EUR\n";
+    for (index, (subject, title)) in [
+        ("Erinnerung an Rechnung RE-4711", "1. Erinnerung"),
+        ("Offene Rechnung RE-4711", "Mahnschreiben"),
+        ("Invoice RE-4711 past due", "Final Demand"),
+        ("Invoice RE-4711 past due", "Something else"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("{index}.pdf");
+        world.receive(
+            &name,
+            subject,
+            "Hallo",
+            &[(&name, &format!("{title}\n{body}"))],
+        );
+        assert_eq!(world.doc(&name).status, DocStatus::Pending, "{title}");
+    }
+    // A normal invoice still is.
+    let invoice = format!("Rechnung\n{body}").replace("4711", "4712");
+    world.receive("ok", "Ihre Rechnung", "Hallo", &[("ok.pdf", &invoice)]);
+    assert_eq!(world.doc("ok.pdf").status, DocStatus::Accepted);
+}
+
+#[tokio::test]
+async fn a_copy_of_the_invoice_does_not_hide_its_reminder() {
+    let world = World::new();
+    let copy = "Rechnung\nRechnungsnummer: RE-4711\nGesamtbetrag 5,00 EUR\nMahnung   5,00 EUR\n";
+    let text = "Rechnung RE-4711 ist offen.";
+    world.receive("1", "2. Mahnung", text, &[("copy.pdf", copy)]);
+    let views = world.views();
+    assert_eq!(views.len(), 1, "{views:?}");
+    assert_eq!(views[0].certainty, Certainty::Certain);
+    assert!(views[0].document.is_none());
+    let id = world.doc("copy.pdf").id;
+    let no = json!({"is_reminder": false});
+    let path = format!("/api/payment-reminders/{id}");
+    world.ask("POST", &path, no).await;
+    assert_eq!(world.views().len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_counts_for_the_next_email_and_gives_the_missed_one_back() {
+    let world = World::new();
+    let missed = || async {
+        let (_, found) = world.ask("GET", "/api/missed-mails", Value::Null).await;
+        found.as_array().unwrap().len()
+    };
+    world.receive("1", "Rechnung 4711 überfällig", "Hallo", &[]);
+    assert_eq!(missed().await, 0, "Open Issues tell about it");
+    let path = format!("/api/payment-reminders/{}", world.views()[0].id);
+    let no = json!({"is_reminder": false});
+    assert_eq!(world.ask("POST", &path, no.clone()).await.0, 200);
+    assert_eq!((world.views().len(), missed().await), (0, 1));
+
+    world.receive("2", "Ihre offene Rechnung 4712", "Hallo", &[]);
+    let view = world.views().remove(0);
+    assert_eq!((view.certainty, missed().await), (Certainty::Question, 2));
+    let path = format!("/api/payment-reminders/{}", view.id);
+    assert_eq!(world.ask("POST", &path, no).await.0, 200);
+    world.receive("3", "Ihre offene Rechnung 4713", "Hallo", &[]);
+    assert!(world.views().is_empty());
+}
+
+#[test]
+fn a_number_with_spaces_is_linked() {
+    let world = World::new();
+    world.invoice("a", "RE-2026-0815", json!({}));
+    world.invoice("b", "2026/0816", json!({}));
+    let text = "Rechnung Nr. RE 2026 0815 und 2026 / 0816 sind offen, 20,00 EUR";
+    world.receive("1", "Zahlungserinnerung", text, &[]);
+    let view = world.views().remove(0);
+    assert_eq!((ids(&view), view.missing.len()), (vec!["a", "b"], 0));
 }

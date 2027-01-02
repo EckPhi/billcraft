@@ -1014,6 +1014,7 @@ MESSAGES.de = {
 
   // Payment reminders
   "Payment reminders from vendors": "Zahlungserinnerungen von Lieferanten",
+  "It looks like an invoice, but its email reads like a payment reminder.": "Es sieht wie eine Rechnung aus, aber die E-Mail ist vielleicht eine Zahlungserinnerung.",
   "You said that it is a payment reminder.": "Sie haben gesagt, dass es eine Zahlungserinnerung ist.",
   "This is a payment reminder. If it is an invoice, choose “It is an invoice” first": "Das ist eine Zahlungserinnerung. Wenn es eine Rechnung ist, wählen Sie zuerst „Es ist eine Rechnung“",
   "This payment reminder is gone": "Diese Zahlungserinnerung gibt es nicht mehr",

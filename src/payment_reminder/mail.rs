@@ -1,6 +1,6 @@
 //! Whether an email itself is a payment reminder, with or without a PDF.
 use super::{read, starts, Reminder};
-use mail_parser::{HeaderValue, Message};
+use mail_parser::{HeaderValue, Message, PartType};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -13,10 +13,18 @@ static FORWARDED: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^\s*(?:(?:fwd?|
 static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r"(?ix)\b(?:mahnung|mahnschreiben|zahlungserinnerung|zahlungsaufforderung|dunning|payment\s+reminder)\b
-          |\b(?:overdue|past[\s-]due|unpaid|outstanding|überfällige?|offene|unbezahlte|ausstehende)\s+(?:invoices?|payments?|rechnung(?:en)?|zahlung(?:en)?)\b
-          |\b(?:invoices?|payments?|rechnung(?:en)?|zahlung)\b.{0,50}\b(?:overdue|past[\s-]due|unpaid|überfällig|unbezahlt|ausständig)\b
+          |\b(?:overdue|past[\s-]due|überfällige?)\s*[:-]?\s*(?:your\s+|ihre\s+)?(?:invoices?|payments?|rechnung(?:en)?|zahlung(?:en)?)\b
+          |\b(?:invoices?|payments?|rechnung(?:en)?|zahlung)\b.{0,50}\b(?:overdue|past[\s-]due|überfällig)\b
+          |\bfinal\s+demand\b
           |\b(?:reminder|erinnerung)\b.{0,40}\b(?:invoices?|payment|rechnung|zahlung)\b
           |\b(?:invoices?|payment|rechnung)\b.{0,40}\b(?:reminder|erinnerung)\b",
+    )
+});
+/// A new invoice can have such a subject too.
+static OPEN: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?ix)\b(?:unpaid|outstanding|offene|unbezahlte|ausstehende)\s+(?:invoices?|payments?|rechnung(?:en)?|zahlung(?:en)?)\b
+          |\b(?:invoices?|payments?|rechnung(?:en)?|zahlung)\b.{0,50}\b(?:unpaid|outstanding|unbezahlt|ausständig|noch\s+offen|nicht\s+bezahlt)\b",
     )
 });
 /// A subject that can be one about an unpaid invoice.
@@ -27,6 +35,9 @@ static ABOUT: LazyLock<Regex> = LazyLock::new(|| {
 static UNPAID: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r"(?ix)\bnoch\s+(?:kein(?:e|en)?|nicht)\b[^.!?]{0,60}\b(?:zahlung(?:seingang)?|bezahlt|beglichen|ausgeglichen|überwiesen)\b
+          |\b(?:bisher|bislang|leider)\s+(?:noch\s+)?kein(?:e|en)?\b[^.!?]{0,40}\bzahlung(?:seingang)?\b
+          |\b(?:noch|weiterhin|nach\s+wie\s+vor)\s+(?:immer\s+)?(?:offen|ausständig|ausstehend)\b
+          |\b(?:still|remains?)\s+(?:outstanding|unpaid|open)\b
           |\b(?:ist|sind|seit)\b[^.!?]{0,40}\b(?:überfällig|unbezahlt)\b
           |\bwir\s+(?:möchten|dürfen|müssen)?[^.!?]{0,40}\berinnern\b
           |\b(?:is|are|now|remains?)\s+(?:\w+\s+){0,3}(?:overdue|past\s+due|unpaid)\b
@@ -36,13 +47,39 @@ static UNPAID: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// The terms of an invoice also say what happens without a payment.
 static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)\b(?:wenn|falls|sofern|sollten?|if|unless|in\s+case|when|once)\b[^.!?]*$")
+    regex(
+        r"(?i)\b(?:wenn|falls|sofern|sobald|sollten?|im\s+falle?|bei\s+(?:zahlungs-?)?verzug|bei\s+(?:verspätet|nicht)\w*|if|unless|in\s+case|when|once)\b[^.!?]*$|\binvoices\s+(?:that|which)\s*$",
+    )
 });
+static ABBREVIATION: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(nr|no|inkl|zzgl|bzw|ca)\."));
+static CELL_END: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)</t[dh]\s*>"));
+static BLOCK_END: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)</(?:tr|p|div|li|h[1-6]|table)\s*>"));
 static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
     regex(r"(?:€|EUR|CHF|USD|GBP|£|\$)\s*[0-9]|[0-9][.,][0-9]{2}\s*(?:€|EUR|CHF|USD|GBP|£)")
 });
 
+/// Whether the subject of an email calls it a reminder, or says that an invoice is open.
+pub fn reminds(subject: &str) -> bool {
+    SUBJECT.is_match(subject) || OPEN.is_match(subject)
+}
+
+/// The text of an email. Cells and rows of a table in HTML stay apart.
+fn text_of(message: &Message) -> String {
+    let html = message.text_bodies().next().and_then(|part| {
+        let PartType::Html(html) = &part.body else {
+            return None;
+        };
+        let html = CELL_END.replace_all(html, "\u{e000}$0");
+        let html = BLOCK_END.replace_all(&html, "$0<br>");
+        Some(mail_parser::decoders::html::html_to_text(&html).replace('\u{e000}', "  "))
+    });
+    html.unwrap_or_else(|| message.body_text(0).unwrap_or_default().into_owned())
+}
+
 fn says_unpaid(text: &str) -> bool {
+    // The dot of "Nr. 4711" ends no sentence.
+    let text = ABBREVIATION.replace_all(text, "$1");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     UNPAID
         .find_iter(&text)
@@ -55,11 +92,11 @@ pub fn recognize(message: &Message, date: &str) -> Option<Reminder> {
     if crate::missed_mail::is_answer(&subject) {
         return None;
     }
-    let text = message.body_text(0).unwrap_or_default();
+    let text = text_of(message);
     let mut first = text.lines().filter(|line| !line.trim().is_empty()).take(8);
-    let named = SUBJECT.is_match(&subject) || starts(&subject);
+    let named = reminds(&subject) || starts(&subject);
     let headed = first.any(starts);
-    let about = ABOUT.is_match(&subject) && says_unpaid(&text);
+    let about = ABOUT.is_match(&subject) && (says_unpaid(&subject) || says_unpaid(&text));
     if !(named || headed || about) {
         return None;
     }

@@ -53,7 +53,9 @@ or as the text of an email, and lists it under **Open Issues**. It is never acce
   “within 7 days” gives no date. A fee does not change the amount of the invoice.
 - **Already paid?** If the ERP reports the invoice as paid, the issue says so with the booking date.
 - **Not clear?** Then the issue asks you. Answer **It is a payment reminder** or **Not a payment reminder**. For a PDF, you
-  can also choose **It is an invoice** in the Inbox.
+  can also choose **It is an invoice** in the Inbox. If you say that an email without a PDF is no reminder, BillCraft no longer asks about
+  later emails of this sender with the same subject, apart from the numbers.
+- **Auto Accept** leaves an invoice in the Inbox if the subject of its email speaks of a reminder or an open invoice.
 
 The invoice shows its reminders too. To hear about them, turn on **Payment reminders** under **Settings →
 Notifications**. An answer to a reminder is not one, so BillCraft leaves out emails whose subject starts with “Re:” or “AW:”.
