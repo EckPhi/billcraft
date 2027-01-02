@@ -188,6 +188,12 @@ pub async fn test(setup: &Setup, count: &(dyn Fn() -> Result<()> + Sync)) -> Res
         .map(drop)
 }
 
+/// Whether a page can have a QR code that nobody read, as the warnings of an analysis say.
+pub(crate) fn codes_unread(warning: &str) -> bool {
+    let starts = ["QR evidence unavailable", "QR scan timed out"];
+    starts.iter().any(|start| warning.starts_with(start))
+}
+
 async fn scan_codes<F>(analysis: &mut Analysis, budget: Duration, mut scan: impl FnMut(u32) -> F)
 where
     F: Future<Output = Result<Vec<Instruction>>>,

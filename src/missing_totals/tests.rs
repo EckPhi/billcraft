@@ -68,6 +68,8 @@ impl World {
             id: id.into(),
             total: total.into(),
             currency: currency.into(),
+            number: None,
+            date: None,
         };
         save(&self.store, &self.org, vec![checked])
     }

@@ -533,9 +533,17 @@ pub fn refresh(
                 ask(db, doc)?;
             }
         } else if doc.deleted_at.is_none() {
-            let accept = doc.same_invoice.as_ref().is_some_and(SameInvoice::accepts);
-            let accepted = accept && doc.status == DocStatus::Pending;
+            let same = doc.same_invoice.clone().unwrap_or_default();
+            let pending = doc.status == DocStatus::Pending;
+            let accepted = same.accepted && pending;
             stop_accept(doc);
+            if same.auto_accept && pending && !accepted {
+                // The values are read and compared again, because the answer can take long.
+                let check = doc.email.as_mut().and_then(|email| email.check.as_mut());
+                if let Some(check) = check {
+                    check.auto_accept = true;
+                }
+            }
             if accepted {
                 doc.status = DocStatus::Accepted;
             }

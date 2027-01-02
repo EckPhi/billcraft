@@ -734,3 +734,4 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 /* Room to scroll the end of a page above the card. */
 .guide-open :is(.main > .page-body:not(.inbox-body), .page > .content) { padding-bottom: 50vh; }
 @media (max-width: 800px) { .guide-card { bottom: 12px; } .guide-open #root:not(:has(.inbox-shell)) { padding-bottom: 50vh; } }
+.auto-accept-offer p, .modal .notice p { margin-top: 0; }

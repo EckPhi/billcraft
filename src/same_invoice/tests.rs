@@ -311,13 +311,19 @@ async fn a_customer_number_on_every_invoice_is_no_sign() {
 async fn auto_accept_waits_for_the_answer() {
     let world = World::new();
     world.add("portal", json!({}));
-    world.add("mail", json!({"status": "pending"}));
-    let accept = json!({"acceptance": "auto_accepted"});
+    let email = json!({"from_name": "", "from_address": "billing@example.com", "to": "",
+        "subject": "", "message_id": ""});
+    world.add("mail", json!({"status": "pending", "email": email}));
+    world.read("mail", INVOICE);
+    let accept = json!({"acceptance": "auto_accepted", "usual_payment": "transfer",
+        "sender_addresses": ["billing@example.com"]});
     let (status, _) = world.ask("PATCH", "/api/vendors/acme", accept).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(world.doc("mail").status, DocStatus::Pending);
     world.answer("mail", "portal", "different").await;
-    assert_eq!(world.doc("mail").status, DocStatus::Accepted);
+    world.settle();
+    let mail = world.doc("mail");
+    assert_eq!(mail.status, DocStatus::Accepted, "{mail:?}");
     world.exported("mail").await;
 }
 

@@ -21,7 +21,10 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         && saved("iban")
         && doc.vendor_id.is_some()
         && !doc.vendor.is_empty()
-        && only_the_vendor(&payment::review_data(&web, &doc)?, &names(store, &doc))
+        && only_the_vendor(
+            &payment::review_data(store, &doc).map_err(storage_failure)?,
+            &names(store, &doc),
+        )
     {
         fields.insert("payee".into(), Some(doc.vendor.clone()));
         from_vendor = true;

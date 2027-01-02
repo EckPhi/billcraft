@@ -13,6 +13,7 @@ mod api_auth;
 mod api_client;
 mod archive;
 mod attention;
+mod auto_accept;
 mod cdp;
 mod classification;
 mod cli;

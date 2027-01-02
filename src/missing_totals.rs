@@ -38,12 +38,21 @@ pub struct Row {
     /// What the PDF shows, if it is clear.
     pub total: Option<String>,
     pub currency: Option<String>,
+    /// What the PDF shows, for an invoice that was accepted without its number. Its date is the day
+    /// of the email then.
+    pub printed: Option<Printed>,
     /// The printed line with the total.
     pub evidence: Option<Evidence>,
     /// The total was read from a scan.
     pub ocr: bool,
     /// Why there is no total.
     pub problem: Option<&'static str>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Printed {
+    pub number: String,
+    pub date: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -88,6 +97,7 @@ fn row(store: &Store, doc: &Document) -> Result<Row> {
         doc_type: doc.doc_type.clone(),
         total: None,
         currency: None,
+        printed: None,
         evidence: None,
         ocr: false,
         problem: None,
@@ -103,6 +113,14 @@ fn row(store: &Store, doc: &Document) -> Result<Row> {
     let analysis = store.payment_evidence(doc, &org.payment_ocr.fingerprint())?;
     let mut found =
         crate::payment::invoice::suggestions(analysis.as_ref(), Some(&text), &org.name).values;
+    if doc.invoice_id.trim().is_empty() {
+        let mut value = |field| found.remove(field).map(|found| found.value);
+        let (number, date) = (value("invoice_id"), value("date"));
+        row.printed = number.map(|number| Printed {
+            number,
+            date: date.unwrap_or_else(|| doc.date.clone()),
+        });
+    }
     let amount = found.remove("amount");
     let detailed = analysis.and_then(|mut analysis| {
         let fields = &mut analysis.detailed_invoice.details.fields;
@@ -130,7 +148,10 @@ fn row(store: &Store, doc: &Document) -> Result<Row> {
 }
 
 /// The data of an e-invoice counts first. Two different readings prove neither.
-fn agreed(amount: Option<Suggestion>, detailed: Option<Suggestion>) -> Option<Suggestion> {
+pub(crate) fn agreed(
+    amount: Option<Suggestion>,
+    detailed: Option<Suggestion>,
+) -> Option<Suggestion> {
     match (amount, detailed) {
         (Some(amount), _) if amount.e_invoice => Some(amount),
         (Some(amount), Some(detailed)) if amount.value != detailed.value => None,
@@ -144,6 +165,11 @@ pub struct Checked {
     pub id: String,
     pub total: String,
     pub currency: String,
+    /// Only for an invoice without a number.
+    #[serde(default)]
+    pub number: Option<String>,
+    #[serde(default)]
+    pub date: Option<String>,
 }
 
 /// Saves the totals of invoices that still have none, and returns how many. Nothing is saved if one
@@ -158,6 +184,8 @@ pub fn save(store: &Store, org: &str, checked: Vec<Checked>) -> Result<usize> {
         id,
         total,
         currency,
+        number,
+        date,
     } in checked
     {
         let mut total = total.trim();
@@ -176,7 +204,13 @@ pub fn save(store: &Store, org: &str, checked: Vec<Checked>) -> Result<usize> {
             currency.len() == 3 && currency.bytes().all(|c| c.is_ascii_uppercase()),
             "The currency must have three uppercase letters, such as EUR"
         );
-        values.insert(id, (details, amount, currency));
+        let date = date.filter(|date| !date.is_empty());
+        ensure!(
+            date.as_ref()
+                .is_none_or(|date| date.parse::<chrono::NaiveDate>().is_ok()),
+            "The date must look like 2025-01-31"
+        );
+        values.insert(id, (details, amount, currency, number, date));
     }
     let count = store.update_documents(|state| {
         let mut count = 0;
@@ -185,12 +219,17 @@ pub fn save(store: &Store, org: &str, checked: Vec<Checked>) -> Result<usize> {
             if doc.org_id != org || !missing(doc) {
                 continue;
             }
-            let Some((details, amount, currency)) = values.remove(&doc.id) else {
+            let Some((details, amount, currency, number, date)) = values.remove(&doc.id) else {
                 continue;
             };
             doc.invoice_details.apply(details);
             doc.amount = Some(amount);
             doc.currency = Some(currency);
+            let number = number.map(|number| number.trim().to_owned());
+            if let Some(number) = number.filter(|_| doc.invoice_id.trim().is_empty()) {
+                doc.invoice_id = number;
+                doc.date = date.unwrap_or_else(|| std::mem::take(&mut doc.date));
+            }
             count += 1;
         }
         count

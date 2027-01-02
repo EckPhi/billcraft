@@ -944,6 +944,23 @@ async fn edit_and_erp_credentials_do_daily_work_only() -> anyhow::Result<()> {
         let (status, text) = call(&edit, "PATCH", &vendor_path, change.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{change}: {text}");
     }
+    let declined = json!({"auto_accept_declined": true});
+    let (status, _) = call(&edit, "PATCH", &vendor_path, declined).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // With Auto Accept, the way of payment decides whether IBANs are compared.
+    let accept = |acceptance| store.update(|state| state.vendors[0].acceptance = acceptance);
+    let debit = json!({"usual_payment": "direct_debit"});
+    for (acceptance, expected) in [
+        (
+            crate::model::Acceptance::AutoAccepted,
+            StatusCode::FORBIDDEN,
+        ),
+        (crate::model::Acceptance::ManualReview, StatusCode::OK),
+    ] {
+        accept(acceptance);
+        let (status, text) = call(&edit, "PATCH", &vendor_path, debit.clone()).await;
+        assert_eq!(status, expected, "{text}");
+    }
     let new = json!({"name": "New", "iban": "AT611904300234573201"});
     let (status, _) = call(&edit, "POST", "/api/vendors", new).await;
     assert_eq!(status, StatusCode::FORBIDDEN);

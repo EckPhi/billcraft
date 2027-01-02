@@ -19,14 +19,11 @@ reminder, an account statement, or payslips and reports from your accountant. Bi
 invoice number, a total, a VAT number and an IBAN, in German and English. The file name and the subject only add to
 that. Nothing leaves your computer for this check. Each PDF gets one of three results, with the reason:
 
-- **Invoice.** It waits under **To review** in the Inbox. If its vendor has Auto Accept, BillCraft accepts it.
+- **Invoice.** It waits under **To review** in the Inbox. If its vendor has [Auto Accept](#auto-accept), BillCraft
+  accepts it, unless something about it is unusual.
 - **Probably not an invoice.** It has its own view in the Inbox. Choose **It is an invoice** to move it back.
 - **Not sure.** It waits under **To review**, also for a vendor with Auto Accept. A PDF without readable text, such
   as a scan without text recognition, always ends up here.
-
-An invoice that shows only other IBANs than those saved for its vendor also stays under **To review**, even with
-Auto Accept. BillCraft compares the IBANs in the text. IBANs in e-invoice data count only if no page shows one. It does
-not see an IBAN that is only in a QR code or on a page that could not be read.
 
 BillCraft remembers **It is an invoice** for the vendor of the document. The button is also next to the note on a PDF that
 BillCraft is **not sure** about. The next PDF of that vendor with the same heading, or the same file name without its
@@ -66,6 +63,41 @@ again**, but PDFs in the Inbox that BillCraft already took for a reminder are li
 
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
 note counts as an invoice here, unless its e-invoice data says that it is a credit note.
+
+## Auto Accept
+
+With Auto Accept, BillCraft accepts the invoices that a vendor sends by email. It saves the number, the date, the total and
+the other values that the review would fill in, with their source. Then the invoice goes to your export destinations and, if
+you turned that on, as a draft to the ERP. Nothing is paid by it. Uploads and scans always
+wait for you.
+
+**The offer.** After you accepted three invoices of a vendor in a row without correcting a value, the Inbox offers to accept
+the next ones automatically. You see the three invoices, where new ones go, and IBANs to save. How the vendor is paid may
+have been your choice each time: the offer remembers it. A corrected value, or a vendor that you had to choose yourself,
+starts the count again. Tags and notes are no correction. Invoices that a program or Auto Accept itself took do not count.
+**Not now** hides the offer for this vendor for good. You can always turn Auto Accept on or off under **Vendors**.
+
+**What still waits for you.** The invoice stays under **To review**, with the reason, if
+
+- the number, date, total, currency or the way it is paid is missing or not clear, or a page could not be read
+- it shows an IBAN that is not saved for the vendor, also next to a known one, in e-invoice data, or in a QR
+  code if text recognition is on. If the QR codes could not be read, the invoice waits too. This includes vendors without a saved IBAN. It does not matter for a direct debit or an invoice that is already paid
+- it is [much higher than usual](#invoices-that-are-much-higher-than-usual). If that can't be told,
+  because there are too few earlier invoices or their totals vary a lot, it is higher than every invoice that a person
+  accepted, or than every accepted one if a person accepted none
+- its currency is another one than before, or its VAT ID is not the one saved for the vendor
+- its date is more than a week after the email or more than a year before it
+- it can be a credit note, a payment reminder or the same invoice as another document
+- its vendor was recognized only by the domain of the email, and no invoice from this sender address was accepted before
+- a mail server reported in the email that the sender address may be forged. That is a failed DMARC check, or failed DKIM
+  and SPF checks. Without such a report, BillCraft can't tell
+
+Until the text recognition is done, BillCraft waits with its decision. Once you change such an invoice, it waits for you to
+accept it. Once you change the vendor, for example to save an IBAN, BillCraft checks its waiting invoices again.
+
+**Afterwards.** All Invoices can show only invoices that were accepted automatically. If you correct one of them, BillCraft
+asks whether to turn Auto Accept off for the vendor. Versions before 2.18.0 saved no values with Auto Accept. To add
+them, use [Fill in totals](#accepted-invoices-without-a-total), which then also shows the number and the date.
 
 ## Emails without an invoice file
 
@@ -150,9 +182,8 @@ only a notice: the invoice can be accepted, exported and sent to the ERP as alwa
   as **Higher than usual**, for 90 days after its date or until you acknowledge or ignore it.
 
 Under **Settings → General** you choose from how many percent an invoice is pointed out (5 to 1000, or 0 to turn it off).
-There you can also let Auto Accept leave such invoices in the Inbox. This is off at first. If the
-reason ends, for example because the service period is read later, Auto Accept goes on. It only works if BillCraft can
-read the total in the PDF. For one vendor, choose **Vendors → Edit → Much higher invoices → Do not point out**.
+[Auto Accept](#auto-accept) always leaves such invoices in the Inbox. If the reason ends, for example because the service
+period is read later, it goes on. For one vendor, choose **Vendors → Edit → Much higher invoices → Do not point out**.
 
 ## Accepted invoices without a total
 
