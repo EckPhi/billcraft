@@ -614,6 +614,19 @@ fn a_reminder_under_another_title_is_never_accepted() {
         ("Offene Rechnung RE-4711", "Mahnschreiben"),
         ("Invoice RE-4711 past due", "Final Demand"),
         ("Invoice RE-4711 past due", "Something else"),
+        (
+            "Ihre Rechnung RE-4711",
+            "Rechnung RE-4711: Zahlungserinnerung",
+        ),
+        ("Ihre Rechnung RE-4711", "Rechnung RE-4711 - Mahnung"),
+        ("Freundliche Erinnerung", "Offene Rechnung RE-4711"),
+        ("2. Erinnerung", "Leider"),
+        ("Invoice", "Invoice Overdue"),
+        ("Invoice", "Late Payment Notice"),
+        (
+            "Invoice",
+            "Rechnung\nLeider haben wir noch keine Zahlung erhalten.",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -682,4 +695,33 @@ fn a_number_with_spaces_is_linked() {
     world.receive("1", "Zahlungserinnerung", text, &[]);
     let view = world.views().remove(0);
     assert_eq!((ids(&view), view.missing.len()), (vec!["a", "b"], 0));
+}
+
+#[test]
+fn terms_about_late_payments_lead_to_no_question() {
+    let world = World::new();
+    let invoice = "Rechnung\nRechnungsnummer: RE-4711\nGesamtbetrag 5,00 EUR\n";
+    let text = "Interest accrues on amounts that are overdue.";
+    let files = [("a.pdf", invoice)];
+    world.receive("1", "Ihre Rechnung RE-4711", text, &files);
+    assert!(world.views().is_empty());
+    // A later email brings the same file again.
+    let text = "Wir haben noch keine Zahlung erhalten.";
+    world.receive("2", "Ihre Rechnung RE-4711", text, &files);
+    assert_eq!(world.views().len(), 1);
+}
+
+#[test]
+fn an_email_that_points_to_its_pdf_says_what_the_pdf_says() {
+    let world = World::new();
+    world.invoice("a", "RE-4711", json!({}));
+    let file =
+        "Ihre Zahlungserinnerung\nRechnung RE-4711\nMahnspesen 5,00 EUR\nZahlbar bis 15.12.2026\n";
+    let text = "Der offene Betrag ist 125,00 EUR. Details im Anhang.";
+    world.receive("1", "Zahlungserinnerung", text, &[("m.pdf", file)]);
+    let views = world.views();
+    assert_eq!(views.len(), 1);
+    assert_eq!(ids(&views[0]), ["a"]);
+    assert_eq!(views[0].fee.as_deref(), Some("5.00"));
+    assert_eq!(views[0].deadline, "2026-12-15".parse().ok());
 }

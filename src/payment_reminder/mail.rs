@@ -24,7 +24,8 @@ static SUBJECT: LazyLock<Regex> = LazyLock::new(|| {
 static OPEN: LazyLock<Regex> = LazyLock::new(|| {
     regex(
         r"(?ix)\b(?:unpaid|outstanding|offene|unbezahlte|ausstehende)\s+(?:invoices?|payments?|rechnung(?:en)?|zahlung(?:en)?)\b
-          |\b(?:invoices?|payments?|rechnung(?:en)?|zahlung)\b.{0,50}\b(?:unpaid|outstanding|unbezahlt|ausständig|noch\s+offen|nicht\s+bezahlt)\b",
+          |\b(?:invoices?|payments?|rechnung(?:en)?|zahlung)\b.{0,50}\b(?:unpaid|outstanding|unbezahlt|ausständig|noch\s+offen|nicht\s+bezahlt)\b
+          |\baccount\s+is\s+(?:now\s+)?(?:past[\s-]due|overdue)\b",
     )
 });
 /// A subject that can be one about an unpaid invoice.
@@ -45,6 +46,21 @@ static UNPAID: LazyLock<Regex> = LazyLock::new(|| {
           |\bhaven[’']t\s+(?:yet\s+)?received\s+(?:your\s+|the\s+|a\s+)?payment\b",
     )
 });
+/// The same in a letter. An invoice can print "noch offen" before its amount.
+static LATE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?ix)\b(?:noch|bisher|bislang|leider)\s+(?:noch\s+)?kein(?:e|en)?\b[^.!?]{0,60}\b(?:zahlung(?:seingang)?|geldeingang)\b
+          |\b(?:has|have)\s+not\s+(?:yet\s+)?(?:been\s+paid|received\s+(?:your\s+|the\s+|a\s+)?payment)\b
+          |\bhaven[’']t\s+(?:yet\s+)?received\s+(?:your\s+|the\s+|a\s+)?payment\b",
+    )
+});
+/// Titles that name the invoice and the reminder.
+static TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?ix)^\s*(?:(?:ihre|your)\s+)?(?:offene\s+)?(?:rechnung|invoice)\b.{0,40}\b(?:mahnung|zahlungserinnerung|erinnerung|reminder|overdue|past\s+due)\s*$
+          |^\s*(?:late|overdue)\s+payment\s+(?:notice|reminder)\b",
+    )
+});
 /// The terms of an invoice also say what happens without a payment.
 static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
     regex(
@@ -61,7 +77,15 @@ static AMOUNT: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Whether the subject of an email calls it a reminder, or says that an invoice is open.
 pub fn reminds(subject: &str) -> bool {
-    SUBJECT.is_match(subject) || OPEN.is_match(subject)
+    let subject = FORWARDED.replace(subject, "");
+    SUBJECT.is_match(&subject) || OPEN.is_match(&subject) || starts(&subject)
+}
+
+/// Whether a PDF with the values of an invoice asks for its payment once more.
+pub fn asks_again(text: &str) -> bool {
+    let titles = text.lines().filter(|line| !line.trim().is_empty()).take(15);
+    let mut titles = titles.flat_map(|line| line.split("  "));
+    titles.any(|title| title.chars().count() <= 80 && TITLE.is_match(title)) || says(&LATE, text)
 }
 
 /// The text of an email. Cells and rows of a table in HTML stay apart.
@@ -78,10 +102,15 @@ fn text_of(message: &Message) -> String {
 }
 
 fn says_unpaid(text: &str) -> bool {
+    says(&UNPAID, text)
+}
+
+/// Whether the text says it, and not only what happens without a payment.
+fn says(words: &Regex, text: &str) -> bool {
     // The dot of "Nr. 4711" ends no sentence.
     let text = ABBREVIATION.replace_all(text, "$1");
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    UNPAID
+    words
         .find_iter(&text)
         .any(|found| !CONDITION.is_match(&text[..found.start()]))
 }
@@ -94,7 +123,7 @@ pub fn recognize(message: &Message, date: &str) -> Option<Reminder> {
     }
     let text = text_of(message);
     let mut first = text.lines().filter(|line| !line.trim().is_empty()).take(8);
-    let named = reminds(&subject) || starts(&subject);
+    let named = reminds(&subject);
     let headed = first.any(starts);
     let about = ABOUT.is_match(&subject) && (says_unpaid(&subject) || says_unpaid(&text));
     if !(named || headed || about) {

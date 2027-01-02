@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 mod mail;
 mod read;
 
-pub use mail::{recognize, reminds};
+pub use mail::{asks_again, recognize, reminds};
 pub use read::{headed, read, starts};
 
 /// How many reminders without a PDF an organization keeps.
@@ -170,12 +170,34 @@ fn speaks(mail: &MailReminder, docs: &HashMap<&str, &Document>) -> bool {
         let asked = mail.reminder.unsure
             && (check.reminder.is_some()
                 || check.verdict == Verdict::Invoice
-                    && doc.same_invoice.is_none()
+                    && !crate::same_invoice::open(doc)
+                    && (doc.email.as_ref())
+                        .is_some_and(|email| email.message_id == mail.message_id)
                     && !reminds(&mail.subject));
         waits || certain || asked
     };
     let mut files = mail.documents.iter().filter_map(|id| docs.get(id.as_str()));
     !mail.reminder.rejected && !files.any(told)
+}
+
+/// What an email says together with its PDFs. They count if the email names no invoice, such as
+/// "see attachment".
+fn with_files(mail: &MailReminder, docs: &HashMap<&str, &Document>) -> Reminder {
+    let mut all = mail.reminder.clone();
+    if all.unsure || !all.numbers.is_empty() {
+        return all;
+    }
+    let files = mail.documents.iter().filter_map(|id| docs.get(id.as_str()));
+    for (_, file) in files.filter_map(|doc| of_document(doc)) {
+        all.numbers.extend(file.numbers.iter().cloned());
+        all.mentioned.extend(file.mentioned.iter().cloned());
+        all.level = all.level.or(file.level);
+        all.deadline = all.deadline.or(file.deadline);
+        if all.fee.is_none() {
+            (all.fee, all.currency) = (file.fee.clone(), file.currency.clone());
+        }
+    }
+    all
 }
 
 /// The subject without its numbers, to find the same kind of email of a sender.
@@ -427,6 +449,7 @@ pub fn list(state: &State, org: &str) -> Vec<View> {
         if mail.reminder.unsure && rejected.contains(&kind_of(mail)) {
             continue;
         }
+        let reminder = with_files(mail, &invoices.docs);
         let certainty = match mail.reminder.unsure {
             true => Certainty::Question,
             false => Certainty::Certain,
@@ -437,13 +460,13 @@ pub fn list(state: &State, org: &str) -> Vec<View> {
             from: sender_name(&mail.from_name, &mail.from_address),
             subject: mail.subject.clone(),
             date: mail.date.clone(),
-            ..view(&mail.id, certainty, &mail.reminder)
+            ..view(&mail.id, certainty, &reminder)
         };
         let sender = Sender {
             vendor: vendor.map(|vendor| vendor.id.as_str()),
             address: &mail.from_address,
         };
-        invoices.complete(&mut view, &mail.reminder, &sender);
+        invoices.complete(&mut view, &reminder, &sender);
         found.push(view);
     }
     found.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.id.cmp(&b.id)));

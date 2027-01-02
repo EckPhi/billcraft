@@ -603,10 +603,15 @@ pub fn judge(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, Str
 fn judge_text(text: &Extraction, file_name: &str, subject: &str) -> (Verdict, String) {
     match judge_pages(text, file_name, subject) {
         // The PDF can be the reminder under a title that BillCraft does not know.
-        (Verdict::Invoice, _) if payment_reminder::reminds(subject) => (
-            Verdict::Uncertain,
-            "It looks like an invoice, but its email reads like a payment reminder.".into(),
-        ),
+        (Verdict::Invoice, _)
+            if payment_reminder::reminds(subject) || payment_reminder::asks_again(&text.text) =>
+        {
+            (
+                Verdict::Uncertain,
+                "It looks like an invoice, but it or its email reads like a payment reminder."
+                    .into(),
+            )
+        }
         other => other,
     }
 }
@@ -859,7 +864,10 @@ fn looks_like_reminder(text: &Extraction, file_name: &str) -> Option<bool> {
         .others
         .iter()
         .any(|(_, kind, _)| *kind == Other::Reminder);
-    let maybe = named || other || payment_reminder::headed(&text.text);
+    let maybe = named
+        || other
+        || payment_reminder::headed(&text.text)
+        || payment_reminder::asks_again(&text.text);
     maybe.then_some(false)
 }
 
