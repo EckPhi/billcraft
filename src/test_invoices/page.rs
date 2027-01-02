@@ -66,6 +66,7 @@ pub fn render(invoice: &Invoice, edition: &str, data: Option<String>) -> Result<
             Layout::Band => sheet.band(invoice),
             Layout::Bill => sheet.bill(invoice),
             Layout::Plain => sheet.plain(invoice),
+            Layout::Unusual => sheet.unusual(invoice),
         }
         sheet.surface.finish();
     }
@@ -647,6 +648,77 @@ impl Sheet<'_> {
             supplier.domain
         );
         self.draw(LEFT, 800.0, 7.0, GREY, &legal);
+    }
+
+    fn unusual(&mut self, invoice: &Invoice) {
+        let (words, supplier) = (self.words, &invoice.supplier);
+        let (sign, currency) = (invoice.sign(), supplier.country.currency());
+        self.text(LEFT, 60.0, &supplier.name);
+        self.text(LEFT, 73.0, &supplier.street);
+        self.text(LEFT, 86.0, &supplier.town);
+        self.small(310.0, 60.0, words.of("Kundendienst", "Help desk"));
+        self.text(310.0, 73.0, &supplier.phone);
+        self.recipient(LEFT, 130.0);
+        let title = match invoice.credit {
+            true => words.of("Gutschrift", "Credit note"),
+            false => words.of("Vielen Dank für Ihren Auftrag", "Thank you for your order"),
+        };
+        self.draw(LEFT, 215.0, 15.0, supplier.color(), title);
+        let mut heads = vec![
+            (
+                words.of("Belegkennung", "Paper code"),
+                invoice.number.clone(),
+            ),
+            (words.of("Erstellt", "Made on"), words.date(invoice.date)),
+        ];
+        if let Some(due) = invoice.due {
+            heads.push((
+                words.of("Bitte begleichen", "Please settle"),
+                words.date(due),
+            ));
+        }
+        for (index, (label, value)) in heads.iter().enumerate() {
+            let x = LEFT + 160.0 * index as f32;
+            self.small(x, 240.0, label);
+            self.text(x, 254.0, value);
+        }
+        if let Some((number, _)) = &invoice.credited {
+            let to = words.of("Zu Rechnung", "For invoice");
+            self.text(LEFT, 274.0, &format!("{to} {number}"));
+        }
+        let mut y = 300.0;
+        self.small(
+            LEFT,
+            y,
+            words.of("Was wir geliefert haben", "What we delivered"),
+        );
+        for item in &invoice.items {
+            y += 18.0;
+            self.text(LEFT, y, &format!("{} x {}", item.quantity, item.name));
+            self.right(RIGHT, y, 9.5, &words.number(sign * item.net()));
+        }
+        if let Some(period) = self.period(invoice) {
+            y += 14.0;
+            let done = words.of("Ausgeführt", "Carried out");
+            self.small(LEFT, y, &format!("{done} {period}"));
+        }
+        y += 24.0;
+        self.rule(y - 12.0, LEFT, RIGHT);
+        let mut sums = vec![(words.of("Warenwert", "Goods").to_owned(), invoice.net())];
+        let taxes = invoice.taxes();
+        sums.extend(taxes.iter().map(|tax| (self.tax_name(tax.rate), tax.tax)));
+        for (label, cents) in sums {
+            self.text(LEFT, y, &label);
+            self.right(RIGHT, y, 9.5, &words.number(sign * cents));
+            y += 15.0;
+        }
+        let total = format!("{} {currency}", words.number(sign * invoice.total()));
+        self.text(LEFT, y, words.of("Alles zusammen", "All together"));
+        self.right(RIGHT, y, 9.5, &total);
+        if !invoice.credit {
+            self.small(LEFT, 786.0, &grouped(&supplier.iban));
+        }
+        self.small(LEFT, 800.0, &supplier.vat_id);
     }
 
     fn plain(&mut self, invoice: &Invoice) {

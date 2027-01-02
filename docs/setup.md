@@ -347,8 +347,9 @@ The included integration **Test invoices** makes random invoices, so you can try
 real ones. Add it with **+** next to **Your Integrations**, or under **Settings → Plugins →
 Collectors**, and click **Start**.
 
-- **Single invoices** come from different made-up suppliers in German or English, in four layouts and
-  with different VAT rates. Some are credit notes.
+- **Single invoices** come from different made-up suppliers in German or English, in five layouts and
+  with different VAT rates. Some are credit notes. One layout has labels that BillCraft does not know, so that you can try
+  [remembered places](payment-review.md#places-that-billcraft-remembers).
 - **A monthly series** comes from one supplier. The newest invoice can be missing, one can arrive
   twice, and one can be much more expensive than the others.
 

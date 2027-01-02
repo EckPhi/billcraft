@@ -235,6 +235,7 @@ pub fn interpret(reading: &Reading, expected_pages: u32) -> Result<Analysis> {
             analysis.invoice.insert(
                 field.into(),
                 invoice::Suggestion {
+                    remembered: false,
                     ocr: false,
                     e_invoice: false,
                     value,

@@ -53,6 +53,8 @@ const newStops = () => [
     text: tr("Choose invoices, download one file and upload it to your bank. The list also shows until when a cash discount counts.") },
   { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".auto-accept-offer", ".page-head"), title: tr("Less to click for known vendors"),
     text: tr("After three invoices of a vendor without a correction, BillCraft offers here to accept the next ones by itself. Anything unusual still waits for you, and says why.") },
+  { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".inbox-list .vendor-block", ".inbox-body .card"), title: tr("BillCraft learns where values are"),
+    text: tr("Correct a value once, and BillCraft looks in the same place on the next invoice of this vendor. The vendor shows what it remembers.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */

@@ -41,6 +41,11 @@ static MONTH: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("month")
 });
+/// The name of a month, in lower case.
+pub(crate) fn is_month(word: &str) -> bool {
+    MONTH.is_match(word)
+}
+
 /// An unpaid invoice, anywhere in the text. "Mahngebühren" are also in the terms of an invoice.
 static UNPAID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bmahnung|zahlungserinnerung|zahlungsaufforderung|überfällig|\breminder|\boverdue|\bpast\s+due|\bdunning")

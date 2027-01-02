@@ -228,6 +228,7 @@ fn evidence(line: &layout::Line, page: u32) -> Evidence {
 
 fn suggestion(value: String, line: &layout::Line, page: u32) -> Suggestion {
     Suggestion {
+        remembered: false,
         ocr: false,
         e_invoice: false,
         value,
@@ -823,6 +824,7 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
         let fields = &mut result.details.fields;
         if let Some((value, evidence)) = unlabelled {
             let total = Suggestion {
+                remembered: false,
                 ocr: false,
                 e_invoice: false,
                 value,

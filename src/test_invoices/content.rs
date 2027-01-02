@@ -62,10 +62,18 @@ pub enum Layout {
     Bill,
     /// Few lines and much space, like the invoices of online services.
     Plain,
+    /// Labels that BillCraft does not know, so a person has to show it the values once.
+    Unusual,
 }
 
 impl Layout {
-    pub const ALL: [Self; 4] = [Self::Letter, Self::Band, Self::Bill, Self::Plain];
+    pub const ALL: [Self; 5] = [
+        Self::Letter,
+        Self::Band,
+        Self::Bill,
+        Self::Plain,
+        Self::Unusual,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -73,6 +81,7 @@ impl Layout {
             Self::Band => "band",
             Self::Bill => "bill",
             Self::Plain => "plain",
+            Self::Unusual => "unusual",
         }
     }
 }

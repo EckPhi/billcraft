@@ -292,6 +292,7 @@ const EDITOR: Routes = &[
             "/api/documents/{}/tags/{}",
             "/api/vendors/{}",
             "/api/vendors/{}/mail-decisions/{}",
+            "/api/vendors/{}/layouts/{}/{}",
         ],
     ),
 ];

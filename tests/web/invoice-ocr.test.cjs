@@ -1030,6 +1030,52 @@ test('a value picked from the page counts as typed, keeps its place and can be u
   assert.equal(saved?.invoice_field_sources.amount.kind, 'manual');
 });
 
+test('a click on one of several equal values says which one it was', async () => {
+  const { ctx, requests } = harness();
+  const doc = { id: 'nth', provider: 'scan', type: 'invoice', status: 'pending', vendor: '', invoice_id: '', date: '', amount: null };
+  const review = {};
+  ctx.docPane(doc, null, review);
+  const at = (text, left, top, amount) => ({ text, values: { amount }, region: [left, top, left + 0.1, top + 0.02] });
+  const boxes = [at('50,00', 0.8, 0.5, '50.00'), at('50.0', 0.8, 0.101, '50.0'), at('50,00', 0.2, 0.1, '50.00'), at('7,00', 0.8, 0.3, '7.00')];
+  ctx.picker.use('amount', boxes[1], 2, boxes);
+  ctx.picker.use('due_date', { ...boxes[3], text: '31.12.2026', values: { date: '2026-12-31' } }, 1, boxes);
+  const due = ctx.picker.targets.get('due_date').input;
+  due.value = '2026-12-30';
+  due.input?.();
+  due.attrs.oninput?.();
+  await ctx.acceptInboxInvoice(doc, review);
+  const saved = requests.find(({ method }) => method === 'PATCH').body;
+  assert.deepEqual(JSON.parse(JSON.stringify(saved.invoice_picks)), { amount: { page: 2, nth: 1, of: 3 } });
+  assert.equal(saved.invoice_field_sources['fields.due_date'].kind, 'manual');
+});
+
+test('a value from the place on earlier invoices says so, and a contradiction leaves the choice', async () => {
+  const { ctx, nodes, requests, receive } = harness();
+  const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
+  const doc = { id: 'places', provider: 'email', type: 'invoice', status: 'pending', vendor: 'Muster', vendor_id: 'v1', invoice_id: '', date: '2027-01-02', amount: null };
+  const review = {};
+  const pane = ctx.docPane(doc, null, review);
+  const printed = (value) => ({ value, evidence: { page: 1 } });
+  const remembered = (value) => ({ ...printed(value), remembered: true });
+  receive({ invoice_suggestions: { invoice_id: remembered('RE-5'), currency: printed('EUR') },
+    invoice_detail_suggestions: { details: { fields: { payment_method: { value: 'transfer', vendor: true } } } },
+    differing_places: { date: [printed('2026-12-01'), remembered('2026-12-15')], amount: [printed('99'), remembered('88.2')],
+      'fields.service_start': [printed('2026-11-01'), remembered('2026-12-01')], 'fields.service_end': [printed('2026-11-30'), remembered('2026-12-31')] } });
+  const value = (name) => ctx.picker.targets.get(name).value();
+  assert.deepEqual(['invoice_id', 'amount', 'service_start', 'date'].map(value), ['RE-5', '', '', ''], 'the day it arrived is no answer');
+  assert.match(text(pane), /Learned/);
+  assert.match(text(pane), /Page 1 shows 99\. Use it.*shows, where earlier invoices of this vendor have it, 88\.2\. Use it/);
+  const use = (label) => nodes.findLast((node) => node.attrs?.['aria-label'] === label).attrs.onclick();
+  use('Use printed value 2026-12-01 for Date');
+  use('Use remembered value 88.2 for Invoice total');
+  use('Use remembered value 2026-12-01 for Service from');
+  assert.deepEqual(['amount', 'service_start', 'service_end'].map(value), ['88.2', '2026-12-01', '2026-12-31']);
+  await ctx.acceptInboxInvoice(doc, review);
+  const saved = JSON.parse(JSON.stringify(requests.find(({ method }) => method === 'PATCH').body));
+  for (const name of ['invoice_id', 'amount', 'fields.service_end']) assert.deepEqual(saved.invoice_field_sources[name], { kind: 'remembered', page: 1 });
+  assert.deepEqual(saved.invoice_picks, {});
+});
+
 test('the box of a field is the one at its place, not another with the same value', () => {
   const { ctx } = harness();
   const target = (value, evidence) => ({ kind: 'amount', value: () => value, evidence: () => evidence });

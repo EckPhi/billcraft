@@ -14,7 +14,7 @@ function open(vendor, fail) {
   let actions;
   const ctx = vm.createContext({ ...require('./language.cjs'),
     PAYMENT_METHODS: { transfer: 'Transfer', direct_debit: 'Direct debit', paid: 'Already paid' },
-    h, icon: () => null, currentOrg: 'org', inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }), field: () => null, toast() {}, render() {}, renderInPlace: () => reloads.push('shown'), mailDecisions: () => null, companySearch: () => null,
+    h, icon: () => null, currentOrg: 'org', inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }), field: () => null, toast() {}, render() {}, renderInPlace: () => reloads.push('shown'), mailDecisions: () => null, vendorLayouts: () => null, companySearch: () => null,
     registerDetails: () => ({ beside: {}, unresolved: () => null, source: () => null }), modal: (_title, _body, list) => { actions = list; },
     reload: async (...what) => { reloads.push(what); }, api: async (method, path, body) => { requests.push(JSON.parse(JSON.stringify({ method, path, body }))); if (fail) throw new Error('changed'); },
   });

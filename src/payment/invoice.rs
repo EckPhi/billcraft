@@ -9,6 +9,7 @@ mod discount;
 mod layouts;
 mod method;
 mod period;
+pub(crate) mod remembered;
 mod sender;
 pub(super) use details::scalar_from_quote;
 pub(crate) use details::{
@@ -53,6 +54,9 @@ pub struct Suggestion {
     /// From the invoice data in or beside the PDF, not from a page.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub e_invoice: bool,
+    /// From the place where an earlier invoice of the vendor had it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remembered: bool,
     pub value: String,
     pub evidence: Evidence,
 }
@@ -453,6 +457,7 @@ impl Found {
     fn add(&mut self, field: &str, rank: u8, value: String, evidence: &Evidence) {
         let new = || {
             Some(Suggestion {
+                remembered: false,
                 ocr: false,
                 e_invoice: false,
                 value: value.clone(),
@@ -1168,6 +1173,10 @@ pub(crate) enum FieldSource {
     EInvoice {
         page: u32,
     },
+    /// The place where an earlier invoice of the vendor had it.
+    Remembered {
+        page: u32,
+    },
     /// What a person saved for the vendor, such as how it is usually paid.
     Vendor,
 }
@@ -1180,13 +1189,17 @@ impl FieldSource {
             Self::Ocr { .. } => "ocr",
             Self::PdfText { .. } => "pdf_text",
             Self::EInvoice { .. } => "e_invoice",
+            Self::Remembered { .. } => "remembered",
             Self::Vendor => "vendor",
         }
     }
 
     pub(crate) fn page(&self) -> Option<u32> {
         match self {
-            Self::Ocr { page } | Self::PdfText { page } | Self::EInvoice { page } => Some(*page),
+            Self::Ocr { page }
+            | Self::PdfText { page }
+            | Self::EInvoice { page }
+            | Self::Remembered { page } => Some(*page),
             Self::Manual | Self::Vendor => None,
         }
     }
@@ -1307,6 +1320,8 @@ pub(crate) fn record_field_sources(
                 page,
                 if value["e_invoice"] == true {
                     "e_invoice"
+                } else if value["remembered"] == true {
+                    "remembered"
                 } else if value["ocr"] == true {
                     "ocr"
                 } else {
@@ -1335,6 +1350,16 @@ pub(crate) fn record_field_sources(
             },
             value,
         );
+    }
+    // Where a layout and the page differ, the person chooses one of them.
+    for (path, both) in evidence["differing_places"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        for value in both.as_array().into_iter().flatten() {
+            add_candidate(path, value);
+        }
     }
     for (path, source) in &saved {
         if let (Some(page), Some(value)) = (source.page(), previous.get(path)) {
@@ -1376,7 +1401,8 @@ pub(crate) fn record_field_sources(
             Some(
                 source @ (FieldSource::Ocr { page }
                 | FieldSource::PdfText { page }
-                | FieldSource::EInvoice { page }),
+                | FieldSource::EInvoice { page }
+                | FieldSource::Remembered { page }),
             ) => {
                 if !current.get(&path).is_some_and(|value| {
                     candidates.contains(&(

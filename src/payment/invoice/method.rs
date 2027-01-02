@@ -259,6 +259,7 @@ fn printed(text: &str, found: &DetailedSuggestions) -> Option<Suggestion> {
     let mut clear = clear(text, found);
     let (method, notice) = clear.next()?;
     clear.all(|(other, _)| other == method).then(|| Suggestion {
+        remembered: false,
         ocr: false,
         e_invoice: false,
         value: method.key().into(),
@@ -400,6 +401,7 @@ pub(crate) fn suggest(
             iban.as_ref()
         })?;
         Some(Suggestion {
+            remembered: false,
             value: PaymentMethod::Transfer.key().into(),
             ..iban.clone()
         })
@@ -632,6 +634,7 @@ mod tests {
         let says = |value: &str| {
             let evidence = serde_json::from_str(r#"{"page": 1, "quote": "", "region": null}"#);
             Data::Says(Suggestion {
+                remembered: false,
                 ocr: false,
                 e_invoice: true,
                 value: value.into(),
@@ -705,6 +708,7 @@ mod tests {
     fn says(value: PaymentMethod) -> Data {
         let evidence = serde_json::from_str(r#"{"page": 1, "quote": "", "region": null}"#);
         Data::Says(Suggestion {
+            remembered: false,
             ocr: false,
             e_invoice: true,
             value: value.key().into(),

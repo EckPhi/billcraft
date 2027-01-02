@@ -26,6 +26,10 @@ pub enum Hold {
     Total,
     Currency,
     Payment,
+    /// A value is somewhere else than on the earlier invoices.
+    Differs,
+    /// A value comes from a place that a person did not confirm often enough.
+    Unproven,
     /// The values can't be saved as they were read.
     Values,
     CreditNote,
@@ -51,6 +55,12 @@ impl Hold {
             Self::Total => "BillCraft found no clear total.",
             Self::Currency => "BillCraft found no currency.",
             Self::Payment => "It is not clear how this invoice is paid.",
+            Self::Differs => {
+                "It shows a value at another place than earlier invoices of this vendor."
+            }
+            Self::Unproven => {
+                "It has a value from a remembered place that is not certain enough yet."
+            }
             Self::Values => "BillCraft could not save the values that it read.",
             Self::CreditNote => "It may be a credit note.",
             Self::Iban => "It shows an IBAN that is not saved for the vendor.",
@@ -165,6 +175,8 @@ fn source(found: &Value) -> Option<FieldSource> {
     let page = u32::try_from(found["evidence"]["page"].as_u64()?).ok()?;
     Some(if found["e_invoice"] == true {
         FieldSource::EInvoice { page }
+    } else if found["remembered"] == true {
+        FieldSource::Remembered { page }
     } else if found["ocr"] == true {
         FieldSource::Ocr { page }
     } else {
@@ -355,6 +367,16 @@ fn holds(
     for hold in missing(new) {
         check(true, hold);
     }
+    let differing = found.data["differing_places"].as_object();
+    check(
+        differing.is_some_and(|fields| !fields.is_empty()),
+        Hold::Differs,
+    );
+    let unproven = found.data["unproven_places"].as_array();
+    check(
+        unproven.is_some_and(|fields| !fields.is_empty()),
+        Hold::Unproven,
+    );
     let question = crate::type_check::open(old) == Some(crate::type_check::Open::Question);
     let heading = !found.data["invoice_detail_suggestions"]["credit_note"].is_null();
     let settled = matches!(
@@ -486,4 +508,4 @@ pub fn take(state: &mut State, index: usize, found: Option<&Found>) -> Outcome {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
