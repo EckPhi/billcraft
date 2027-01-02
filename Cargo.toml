@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:keyring", "dep:wry", "dep:tao", "dep:rfd", "dep:sys-locale", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk"]
+desktop = ["dep:keyring", "dep:wry", "dep:tao", "dep:rfd", "dep:sys-locale", "dep:muda", "dep:objc2", "dep:objc2-app-kit", "dep:gtk", "dep:block2", "dep:objc2-foundation", "dep:objc2-local-authentication", "dep:windows", "dep:windows-future"]
 # Sends exporter, supplier and ERP requests to local test services. Never enable it in a release.
 package-test = []
 
@@ -79,6 +79,10 @@ unicode-width = "0.2"
 keyring = { version = "3.6", optional = true, default-features = false, features = ["apple-native"] }
 muda = { version = "0.22", optional = true, default-features = false }
 objc2 = { version = "0.6", optional = true }
+block2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSError", "NSString"] }
+# Touch ID and the password of the Mac.
+objc2-local-authentication = { version = "0.3", optional = true, default-features = false, features = ["std", "block2", "LAContext", "LAError", "LABiometryType"] }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSScreen", "NSView"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -87,6 +91,9 @@ gtk = { version = "0.19", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", optional = true, default-features = false, features = ["windows-native"] }
+# Windows Hello.
+windows = { version = "0.62", optional = true, features = ["Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
+windows-future = { version = "0.3", optional = true }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
@@ -97,6 +104,11 @@ p256 = { version = "0.14", features = ["ecdsa"] }
 [[test]]
 name = "desktop_keys"
 path = "tests/desktop_keys.rs"
+harness = false
+
+[[test]]
+name = "desktop_sign_in"
+path = "tests/desktop_sign_in.rs"
 harness = false
 
 [profile.release]
