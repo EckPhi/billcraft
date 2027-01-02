@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 pub mod devices;
+pub mod sign_ins;
 
 pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS people (

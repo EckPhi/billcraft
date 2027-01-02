@@ -2,6 +2,7 @@
 use crate::api_auth::Credential;
 use crate::model::*;
 use crate::notifications::MailServer;
+use crate::people::sign_ins::{Device, NewSignIn, LONGEST};
 use crate::people::{devices::Code, Person, Role, SignIn};
 use crate::plugin_store::package;
 use crate::runner::App;
@@ -73,7 +74,6 @@ pub const MASK: &str = "********";
 
 pub struct Web {
     pub app: Arc<App>,
-    sessions: Mutex<HashMap<String, access::Session>>,
     /// Checking a password takes much memory, so only a few run at once.
     password_checks: tokio::sync::Semaphore,
     slowdown: access::Slowdown,
@@ -294,9 +294,11 @@ fn router_with_rescue(
     password_rescue: bool,
     upload_token: Option<String>,
 ) -> Router {
+    if let Err(error) = app.store.end_server_password_sign_ins() {
+        eprintln!("Could not end earlier sign-ins with the server password: {error:#}");
+    }
     let web = Arc::new(Web {
         app,
-        sessions: Default::default(),
         password_checks: tokio::sync::Semaphore::new(2),
         slowdown: Default::default(),
         sign_in_ceremonies: Default::default(),
@@ -328,6 +330,11 @@ fn router_with_rescue(
         .route("/api/account/language", put(people::choose_language))
         .route("/api/account/guide", put(people::saw_guide))
         .route("/api/account/devices", get(devices::list))
+        .route(
+            "/api/account/sign-ins",
+            get(people::sign_ins).delete(people::end_other_sign_ins),
+        )
+        .route("/api/account/sign-ins/{id}", delete(people::end_sign_in))
         .route("/api/account/passkeys/start", post(devices::add_start))
         .route("/api/account/passkeys", post(devices::add))
         .route("/api/account/passkeys/{id}/remove", post(devices::remove))
@@ -1005,13 +1012,26 @@ struct LoginBody {
     /// Of the authenticator app, or a recovery code.
     #[serde(default)]
     code: Option<String>,
+    #[serde(flatten)]
+    browser: Browser,
+}
+
+/// What the sign-in page adds to each way of signing in.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Browser {
+    /// The choice "Stay signed in".
+    stay: bool,
+    /// Whether it is the window of the desktop app.
+    desktop_app: bool,
 }
 
 const WRONG_PASSWORD_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
 /// How often a long connection checks that its sender still has access.
 const ACCESS_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
-async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
+async fn login(State(web): S, headers: HeaderMap, Json(mut b): Json<LoginBody>) -> Response {
+    let browser = std::mem::take(&mut b.browser);
     let (person, second_step) = if b.name.trim().is_empty() {
         match (&web.password, access::protected(&web)) {
             (Some(p), _) if constant_eq(p.as_bytes(), b.password.as_bytes()) => {
@@ -1036,23 +1056,39 @@ async fn login(State(web): S, Json(b): Json<LoginBody>) -> Response {
             Err(refused) => return refused,
         }
     };
-    signed_in(&web, person, second_step)
+    signed_in(&web, &headers, &browser, person, second_step)
 }
 
-/// Starts a session for a person, or for someone who entered the server password.
-fn signed_in(web: &Web, person: Option<(String, String)>, second_step: bool) -> Response {
+/// Signs in a person, or someone who entered the server password.
+fn signed_in(
+    web: &Web,
+    headers: &HeaderMap,
+    browser: &Browser,
+    person: Option<(String, String)>,
+    second_step: bool,
+) -> Response {
     let token = format!("{}{}", new_id(), new_id());
-    let since = Instant::now();
-    let mut sessions = web.sessions.lock().unwrap();
-    sessions.retain(|_, old| old.since.elapsed().as_secs() < access::SESSION_SECONDS);
-    let session = access::Session {
-        person,
+    let user_agent = headers.get(header::USER_AGENT);
+    let user_agent = user_agent.and_then(|value| value.to_str().ok());
+    let new = NewSignIn {
+        person: person.as_ref().map(|(id, stamp)| (&**id, &**stamp)),
         second_step,
-        since,
+        stay: browser.stay,
+        device: Device::new(user_agent.unwrap_or_default(), browser.desktop_app),
     };
-    sessions.insert(token.clone(), session);
-    let age = access::SESSION_SECONDS;
-    let cookie = format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={age}");
+    let store = &web.app.store;
+    // This one replaces an earlier one in the same browser.
+    let earlier = session_cookie(headers).map_or(Ok(()), |earlier| store.sign_out(&earlier));
+    if let Err(error) = earlier.and_then(|()| store.add_sign_in(&token, &new)) {
+        eprintln!("Could not save a sign-in: {error:#}");
+        return access::storage_unavailable().into_response();
+    }
+    // Without an age, the browser forgets it when it closes.
+    let age = match browser.stay {
+        true => format!("; Max-Age={LONGEST}"),
+        false => String::new(),
+    };
+    let cookie = format!("ir_session={token}; HttpOnly; SameSite=Lax; Path=/{age}");
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
 }
 
@@ -1153,7 +1189,10 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
 
 async fn logout(State(web): S, headers: HeaderMap) -> Response {
     if let Some(s) = session_cookie(&headers) {
-        web.sessions.lock().unwrap().remove(&s);
+        if let Err(error) = web.app.store.sign_out(&s) {
+            eprintln!("Could not sign out: {error:#}");
+            return access::storage_unavailable().into_response();
+        }
     }
     (
         [(
