@@ -80,6 +80,38 @@ impl Files {
     }
 }
 
+/// The names, types and choices of `Settings`, for programs, which have no form.
+pub const SETTINGS: &[(&str, &str, &[&str])] = &[
+    ("language", "string", &["mixed", "de", "en"]),
+    (
+        "files",
+        "string",
+        &["text", "scan", "e_invoice", "xml", "mixed"],
+    ),
+    ("arrival", "string", &["inbox", "accepted"]),
+    ("content", "string", &["single", "series"]),
+    ("count", "number", &[]),
+    ("credit_notes", "boolean", &[]),
+    ("months", "number", &[]),
+    ("missing", "boolean", &[]),
+    ("twice", "boolean", &[]),
+    ("expensive", "boolean", &[]),
+    ("allow_export", "boolean", &[]),
+];
+
+/// `SETTINGS` as a plugin describes its own.
+pub fn schema() -> Value {
+    let settings = SETTINGS.iter().map(|(name, kind, options)| {
+        let mut setting = json!({ "type": kind });
+        if !options.is_empty() {
+            let options = options.iter().map(|option| json!({ "value": option }));
+            setting["options"] = options.collect();
+        }
+        ((*name).to_owned(), setting)
+    });
+    Value::Object(settings.collect())
+}
+
 /// The configuration of the integration.
 #[derive(Debug, Deserialize)]
 #[serde(default)]

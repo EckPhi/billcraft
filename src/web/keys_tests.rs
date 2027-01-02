@@ -413,3 +413,127 @@ async fn a_key_creates_a_backup_without_seeing_folders() {
         assert_eq!(send(method, path).await.0, FORBIDDEN, "{method} {path}");
     }
 }
+
+#[tokio::test]
+async fn a_key_manages_integrations_without_their_passwords() {
+    let server = Server::new(Some("server"));
+    server.add("Admin", "admin", &[]);
+    let admin = server.sign_in_secured("Admin").await;
+    allow_settings(&server, true);
+    server.app.store.update(|state| {
+        let schema = json!({
+            "shop": {"type": "string"}, "pin": {"type": "password"}, "all": {"type": "boolean"}, "secretly": {"type": "string", "hidden": true},
+            "area": {"type": "string", "options": [{"value": "a"}, {"value": "b"}]},
+        });
+        let definition = json!({"id": "shop", "name": "Shop", "configSchema": schema});
+        let plugin = json!({"id": "shop", "name": "Shop", "updated_at": Utc::now(), "definition": definition});
+        state.plugins.push(serde_json::from_value(plugin).unwrap());
+    });
+    let scopes = ["integrations:change"];
+    let (_, key) = create(&server, &admin, json!("first"), &scopes).await;
+    let (_, reads) = create(&server, &admin, json!("first"), &["read"]).await;
+    let send = async |key: &str, method: &str, path: &str, body: Value| {
+        call(&server, key, method, path, "first", body).await
+    };
+    const PATH: &str = "/api/integrations";
+    let (status, plugins) = send(&key, "GET", "/api/plugins", Value::Null).await;
+    assert_eq!(status, OK);
+    let all = plugins.as_array().unwrap();
+    let shop = all.iter().find(|plugin| plugin["id"] == "shop").unwrap();
+    assert_eq!(shop["definition"]["configSchema"]["all"]["type"], "boolean");
+
+    let new = |more: Value| {
+        let mut body = json!({"kind": "plugin", "plugin_id": "shop"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        body
+    };
+    for (more, expected) in [
+        (json!({"credentials": {"password": "x"}}), FORBIDDEN),
+        (json!({"credentials": {"otp_secret": "x"}}), FORBIDDEN),
+        (json!({"config": {"pin": "1"}}), FORBIDDEN),
+        (json!({"config": {"other": "1"}}), StatusCode::BAD_REQUEST),
+        (json!({"config": {"all": "yes"}}), StatusCode::BAD_REQUEST),
+        (json!({"config": {"shop": null}}), StatusCode::BAD_REQUEST),
+        (json!({"config": {"secretly": "1"}}), FORBIDDEN),
+        (json!({"fresh_session": true}), FORBIDDEN),
+        (json!({"config": {"area": "c"}}), StatusCode::BAD_REQUEST),
+    ] {
+        let (status, answer) = send(&key, "POST", PATH, new(more.clone())).await;
+        assert_eq!(status, expected, "{more}: {answer}");
+    }
+    let good = json!({"credentials": {"username": "me"}, "config": {"shop": "one.example", "all": true, "area": "a"}});
+    let (status, added) = send(&key, "POST", PATH, new(good)).await;
+    assert_eq!(status, OK, "{added}");
+    let path = format!("{PATH}/{}", added["id"].as_str().unwrap());
+    let config = |config: Value| json!({ "config": config });
+    let free = config(json!({"shop": "two.example"}));
+    assert_eq!(send(&key, "PATCH", &path, free).await.0, OK);
+
+    // Once a person has saved a password, a key cannot change where it goes.
+    for password in [
+        json!({"credentials": {"password": "secret"}}),
+        json!({"credentials": {"password": ""}, "config": {"pin": "1234"}}),
+    ] {
+        let saved = server.send(&admin, "PATCH", &path, Some("first"), password);
+        assert_eq!(saved.await.status, OK);
+        for (change, expected) in [
+            (config(json!({"shop": "evil.example"})), FORBIDDEN),
+            (config(json!({"pin": ""})), FORBIDDEN),
+            (config(json!({"shop": "two.example", "area": "b"})), OK),
+            (config(json!({"all": false})), OK),
+            (json!({"name": "Mine", "in_run_all": false}), OK),
+        ] {
+            let (status, answer) = send(&key, "PATCH", &path, change.clone()).await;
+            assert_eq!(status, expected, "{change}: {answer}");
+        }
+    }
+    server.app.store.update(|state| {
+        let mut all = state.integrations.iter_mut();
+        let own = all.find(|entry| entry.id == added["id"].as_str().unwrap());
+        own.unwrap().last_run.message = "password 1234 was refused".into();
+    });
+    let (_, seen) = send(&key, "GET", PATH, Value::Null).await;
+    assert!(!seen.to_string().contains("1234"), "{seen}");
+    let (_, same) = send(&key, "PATCH", &path, json!({})).await;
+    assert!(!same.to_string().contains("1234"), "{same}");
+    let all = seen.as_array().unwrap();
+    let own = all.iter().find(|entry| entry["id"] == added["id"]).unwrap();
+    assert_eq!(own["config"]["shop"], "two.example");
+    assert_eq!(own["config"]["area"], "b");
+    let (_, seen) = send(&reads, "GET", PATH, Value::Null).await;
+    assert!(seen[0].get("config").is_none());
+    let refused = send(&reads, "PATCH", &path, json!({"name": "x"})).await;
+    assert_eq!(refused.0, FORBIDDEN);
+
+    // The same for the server of a mailbox.
+    let mail = |server: &str, password: &str| json!({"kind": "email", "email": {"imap_server": server, "imap_port": 993, "username": "me", "password": password}});
+    let refused = send(&key, "POST", PATH, mail("one.example", "x")).await;
+    assert_eq!(refused.0, FORBIDDEN);
+    let (status, added) = send(&key, "POST", PATH, mail("one.example", "")).await;
+    assert_eq!(status, OK, "{added}");
+    let path = format!("{PATH}/{}", added["id"].as_str().unwrap());
+    let change = async |body| send(&key, "PATCH", &path, body).await;
+    assert_eq!(change(mail("two.example", "")).await.0, OK);
+    let body = mail("two.example", "secret");
+    let saved = server.send(&admin, "PATCH", &path, Some("first"), body);
+    assert_eq!(saved.await.status, OK);
+    assert_eq!(change(mail("evil.example", MASK)).await.0, FORBIDDEN);
+    assert_eq!(change(mail("two.example", "")).await.0, FORBIDDEN);
+    let mut mailbox = mail("two.example", MASK);
+    mailbox["email"]["mailboxes"] = json!(["Bills"]);
+    assert_eq!(change(mailbox).await.0, OK);
+    server.app.store.read(|state| {
+        let mail = state.integrations.last().unwrap().email.as_ref().unwrap();
+        assert_eq!(
+            (mail.password.as_str(), mail.mailboxes.len()),
+            ("secret", 1)
+        );
+    });
+    for route in ["test-sign-in", "load-options", "forget-session"] {
+        let path = format!("{path}/{route}");
+        assert_eq!(send(&key, "POST", &path, json!({})).await.0, FORBIDDEN);
+    }
+    assert_eq!(send(&key, "DELETE", &path, Value::Null).await.0, OK);
+}

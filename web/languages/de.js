@@ -1914,6 +1914,7 @@ TRANSLATIONS.de = {
   "Change: create, rename and delete": "Ändern: anlegen, umbenennen und löschen",
   "Server settings": "Servereinstellungen",
   "Without passwords": "Ohne Passwörter",
+  "Without their passwords": "Ohne ihre Passwörter",
   "Change: also add one": "Ändern: auch eine anlegen",
   "In the backup folder of the server": "Im Backup-Ordner des Servers",
   "ERP mappings and sync": "ERP-Zuordnungen und Abgleich",

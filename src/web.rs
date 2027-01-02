@@ -750,7 +750,17 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
     match (method, parts.as_slice()) {
         // Collectors may follow their own runs; run data is sanitised and limited to one org.
         (&Method::GET, ["", "api", "run" | "runs"]) => &["read", "collect"],
-        (&Method::GET, ["", "api", "documents" | "invoices" | "integrations"]) => &["read"],
+        (&Method::GET, ["", "api", "documents" | "invoices"]) => &["read"],
+        (&Method::GET, ["", "api", "integrations"]) => {
+            &["read", "integrations:read", "integrations:change"]
+        }
+        // The settings that an integration of each plugin needs.
+        (&Method::GET, ["", "api", "plugins"]) => &["integrations:read", "integrations:change"],
+        // Passwords stay with people, see `check_integration_by_key`.
+        (&Method::POST, ["", "api", "integrations"])
+        | (&Method::PATCH | &Method::DELETE, ["", "api", "integrations", _]) => {
+            &["integrations:change"]
+        }
         // Rules name their tags by ID.
         (&Method::GET, ["", "api", "tags"]) => {
             &["read", "tags:change", "rules:read", "rules:change"]
@@ -836,6 +846,12 @@ fn has_right(caller: &Option<Extension<Caller>>, right: &str) -> bool {
     caller
         .as_ref()
         .is_some_and(|caller| caller.has_right(right))
+}
+
+/// Whether a key may read the settings of integrations. Without this it only sees their names.
+fn key_reads_integrations(key: &Option<Extension<Credential>>) -> bool {
+    key.as_ref()
+        .is_some_and(|key| key.has("integrations:read") || key.has("integrations:change"))
 }
 
 /// Whether the sender may change everything. Automation never may.
@@ -3589,6 +3605,16 @@ fn mask_integration(state: &crate::model::State, i: &Integration) -> Value {
     v
 }
 
+/// An integration as a key sees it. The reason of a run stays with people, because it can repeat what
+/// a website or a mail server said.
+fn integration_by_key(state: &crate::model::State, i: &Integration) -> Value {
+    let mut shown = mask_integration(state, i);
+    if let Some(run) = shown["last_run"].as_object_mut() {
+        run.remove("message");
+    }
+    shown
+}
+
 async fn integrations(
     State(web): S,
     headers: HeaderMap,
@@ -3601,7 +3627,9 @@ async fn integrations(
             .iter()
             .filter(|i| i.org_id == org.id)
             .map(|i| {
-                if credential.is_some() {
+                if key_reads_integrations(&credential) {
+                    integration_by_key(s, i)
+                } else if credential.is_some() {
                     json!({"id": i.id, "name": i.name, "kind": i.kind, "org_id": i.org_id})
                 } else {
                     let mut listed = mask_integration(s, i);
@@ -3627,6 +3655,91 @@ async fn integrations(
             .collect::<Vec<_>>()
     });
     Ok(Json(json!(list)))
+}
+
+/// Refuses what only a person may do with an integration: passwords, and settings that can decide
+/// where a saved password is sent. It also checks the values, because a key has no form.
+fn check_integration_by_key(
+    state: &crate::model::State,
+    i: &Integration,
+    change: &mut Value,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    // Unreadable passwords are masked as well.
+    let saved = mask_integration(state, i);
+    for pointer in INTEGRATION_SECRETS {
+        let entered = change.pointer(pointer).filter(|value| *value != MASK);
+        if entered.is_some_and(|new| {
+            !crate::secrets::blank(new) || saved.pointer(pointer) == Some(&json!(MASK))
+        }) {
+            return Err(people_only("the passwords of integrations"));
+        }
+    }
+    let plugin = state.plugins.iter().find(|p| p.id == i.plugin_id);
+    let schema = plugin.map(|p| &p.definition["configSchema"]);
+    let config = saved["config"].as_object().into_iter().flatten();
+    let has_password = INTEGRATION_SECRETS
+        .iter()
+        .filter_map(|pointer| saved.pointer(pointer))
+        .chain(config.map(|(_, value)| value))
+        .any(|value| value == MASK);
+    let keeps_password = |what: &str| {
+        err(
+            StatusCode::FORBIDDEN,
+            format!("{what} can decide where the saved password is sent. Only a person can change it, in the web interface"),
+        )
+    };
+    if let Some(mail) = change.get_mut("email").filter(|mail| mail.is_object()) {
+        mail["password"] = json!(MASK);
+        let new: EmailSettings = serde_json::from_value(mail.clone()).map_err(bad)?;
+        if has_password && !i.email.as_ref().is_some_and(|old| same_mailbox(old, &new)) {
+            return Err(keeps_password("The mail server"));
+        }
+    }
+    if change["fresh_session"]
+        .as_bool()
+        .is_some_and(|fresh| fresh != i.fresh_session)
+    {
+        return Err(people_only("whether a saved sign-in is kept"));
+    }
+    let own = (i.kind == crate::test_invoices::KIND).then(crate::test_invoices::schema);
+    let schema = own.as_ref().or(schema);
+    for (key, value) in change["config"].as_object().into_iter().flatten() {
+        let old = saved["config"].get(key);
+        if Some(value) == old {
+            continue;
+        }
+        let setting = schema.map(|schema| &schema[key]);
+        let Some(setting) = setting.filter(|setting| setting.is_object()) else {
+            return Err(bad(format!("There is no setting {key}")));
+        };
+        if setting["hidden"] == true {
+            return Err(people_only(&format!("the setting {key}")));
+        }
+        if setting["type"] == "password" || old.is_some_and(|old| old == MASK) || value == MASK {
+            return Err(people_only("the passwords of integrations"));
+        }
+        let found = i.config_options.get(key).into_iter().flatten();
+        let options = setting["options"].as_array();
+        let mut choices = options.into_iter().flatten();
+        let choice = found
+            .map(|option| &option.value)
+            .any(|known| value == known)
+            || choices.any(|option| option["value"] == *value);
+        let fits = match setting["type"].as_str() {
+            _ if choice => true,
+            _ if options.is_some() => false,
+            Some("boolean") => value.is_boolean(),
+            Some("number") => value.is_number(),
+            _ => value.is_string(),
+        };
+        if !fits {
+            return Err(bad(format!("The setting {key} does not accept this value")));
+        }
+        if has_password && !choice && value.is_string() {
+            return Err(keeps_password(&format!("The setting {key}")));
+        }
+    }
+    Ok(())
 }
 
 /// A saved mail password that cannot be read now is `unreadable`.
@@ -3715,7 +3828,12 @@ fn apply_integration(i: &mut Integration, v: &Value, unreadable: bool) -> Result
     Ok(())
 }
 
-async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> ApiResult {
+async fn integration_create(
+    State(web): S,
+    headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
+    Json(mut v): Json<Value>,
+) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
     let kind = v["kind"].as_str().unwrap_or("plugin").to_string();
     let plugin_id = v["plugin_id"].as_str().unwrap_or("").to_string();
@@ -3760,8 +3878,14 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
         read_again: None,
         created_at: Utc::now(),
     };
-    apply_integration(&mut i, &v, false).map_err(bad)?;
     let store = &web.app.store;
+    if credential.is_some() {
+        if !["plugin", "email", crate::test_invoices::KIND].contains(&kind.as_str()) {
+            return Err(bad("Choose the kind plugin, email or test"));
+        }
+        store.read(|s| check_integration_by_key(s, &i, &mut v))?;
+    }
+    apply_integration(&mut i, &v, false).map_err(bad)?;
     let saved = store.try_update(|s| {
         if i.kind == "plugin"
             && !s
@@ -3781,21 +3905,38 @@ async fn integration_create(State(web): S, headers: HeaderMap, Json(v): Json<Val
 async fn integration_patch(
     State(web): S,
     headers: HeaderMap,
+    credential: Option<Extension<Credential>>,
     Path(id): Path<String>,
-    Json(v): Json<Value>,
+    Json(mut v): Json<Value>,
 ) -> ApiResult {
     check_integration(&web, &headers, &id)?;
+    let mut refused = None;
     let saved = web.app.store.try_update(|s| {
         let index = s.integrations.iter().position(|i| i.id == id);
         let index = index.ok_or_else(|| anyhow::anyhow!("Not found"))?;
+        if credential.is_some() {
+            // Together with the change, so that nobody saves a password in between.
+            let checked = check_integration_by_key(s, &s.integrations[index], &mut v);
+            if let Err(refusal) = checked {
+                refused = Some(refusal);
+                anyhow::bail!("Refused");
+            }
+        }
         let org = s.integrations[index].org_id.clone();
         let place = crate::secrets::integration_place(&org, &id, "/email/password");
         let unreadable = s.secrets.is_unreadable(&place);
         apply_integration(&mut s.integrations[index], &v, unreadable)
             .map_err(anyhow::Error::msg)?;
         forget_replaced(s, &org, &id, &v);
-        Ok(Json(mask_integration(s, &s.integrations[index])))
+        let saved = &s.integrations[index];
+        Ok(Json(match credential {
+            Some(_) => integration_by_key(s, saved),
+            None => mask_integration(s, saved),
+        }))
     });
+    if let Some(refused) = refused {
+        return Err(refused);
+    }
     let saved = saved.map_err(bad)?;
     if saved["kind"] == crate::test_invoices::KIND {
         web.app
@@ -4051,9 +4192,14 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
 
 // ---------- plugins ----------
 
-async fn plugins(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value> {
+async fn plugins(
+    State(web): S,
+    caller: Option<Extension<Caller>>,
+    credential: Option<Extension<Credential>>,
+) -> Json<Value> {
     let admin = is_admin(&caller);
-    let integrations = has_right(&caller, "integrations:read");
+    let integrations =
+        has_right(&caller, "integrations:read") || key_reads_integrations(&credential);
     Json(json!(web.app.store.read(|s| s
         .included_plugins
         .iter()

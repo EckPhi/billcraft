@@ -162,6 +162,7 @@ pub fn run_cli() -> Result<bool> {
                 | "collect"
                 | "questions"
                 | "organizations"
+                | "integrations"
                 | "backups"
                 | "vendors"
                 | "tags"

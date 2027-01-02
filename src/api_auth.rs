@@ -47,6 +47,8 @@ const SCOPES: &[(&str, Role)] = &[
     ("mappings:change", Role::Admin),
     ("organizations:read", Role::Admin),
     ("organizations:change", Role::Admin),
+    ("integrations:read", Role::Admin),
+    ("integrations:change", Role::Admin),
     ("server:read", Role::Admin),
     ("backups:create", Role::Admin),
 ];
