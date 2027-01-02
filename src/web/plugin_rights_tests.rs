@@ -298,6 +298,27 @@ async fn an_update_to_other_websites_needs_somebody_who_may_approve() {
 }
 
 #[tokio::test]
+async fn only_administrators_choose_a_variable_of_the_server() {
+    let server = Server::new(Some("server"));
+    server.add_with_rights("Approves", "editor", &["first"], &["plugins:approve"]);
+    let approves = server.sign_in("Approves").await;
+    for (name, allowed) in [
+        ("BC_MISTRAL_OTHER_COMPANY", false),
+        ("BC_MISTRAL_API_KEY", true),
+    ] {
+        let body = json!({"enabled": false, "plugin": "billcraft-mistral-ocr", "values": {}, "key_env": name});
+        for (method, path) in [
+            ("PUT", "/api/payment-ocr"),
+            ("POST", "/api/payment-ocr/test"),
+        ] {
+            let answer = server.send(&approves, method, path, Some("first"), body.clone());
+            let answer = answer.await;
+            assert_eq!(answer.status != FORBIDDEN, allowed, "{}", answer.body);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_source_that_fails_does_not_tell_editors_where_it_is() {
     let fixture = Fixture::new();
     let server = &fixture.server;

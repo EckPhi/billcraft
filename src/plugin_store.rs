@@ -1558,14 +1558,30 @@ pub async fn update(
         .map(|checked| checked.plugin)
 }
 
+/// The host at the start of a text. It can contain templates with any text, such as
+/// "{{ config.tenant }}.example.com".
+fn host(text: &str) -> String {
+    let (mut host, mut depth) = (String::new(), 0_usize);
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 && (c.is_whitespace() || "/?#\\\"'`<>),;".contains(c)) => break,
+            _ => {}
+        }
+        if !c.is_whitespace() {
+            host.extend(c.to_lowercase());
+        }
+    }
+    host
+}
+
 /// The websites that a definition names anywhere, such as in its steps.
 fn sites(value: &Value, found: &mut std::collections::BTreeSet<String>) {
     match value {
         Value::String(text) => {
             for (at, _) in text.match_indices("://") {
-                let rest = &text[at + 3..];
-                let end = rest.find(|c: char| "/?#\\\"'`<>),; ".contains(c) || c.is_whitespace());
-                let host = rest[..end.unwrap_or(rest.len())].to_lowercase();
+                let host = host(&text[at + 3..]);
                 if !host.is_empty() {
                     found.insert(host);
                 }
@@ -1806,6 +1822,21 @@ async fn check_official(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_collector_names_its_new_websites() {
+        let definition = |url: &str| json!({"id": "a", "name": "A", "homepage": "https://a.example", "getDocuments": [{"action": "navigate", "url": url}]});
+        let new = |before: &str, after: &str| new_sites(&definition(before), &definition(after));
+        let same = new("https://a.example/1", "https://A.example?page=2");
+        assert!(same.is_empty(), "{same:?}");
+        let other = new(
+            "https://{{ config.tenant }}.shop.example/login",
+            "https://{{ config.tenant || 'x y' }}.evil.example/login",
+        );
+        assert_eq!(other, ["{{config.tenant||'xy'}}.evil.example"]);
+        let code = new("a", "fetch('https://b.example:8443', `http://c.example`)");
+        assert_eq!(code, ["b.example:8443", "c.example"]);
+    }
 
     #[tokio::test]
     async fn git_catalog_paths_preserve_legacy_keys_and_distinguish_v2_packages() {

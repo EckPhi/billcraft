@@ -104,6 +104,7 @@ steps name a website that the installed version does not. Some things about plug
 
 - plugin sources, adding a plugin by its address, and writing, editing, resetting and copying one. An editor cannot update
   or delete such a plugin either, because no source has it.
+- choosing another environment variable of the server for the key of text recognition.
 - the ERP connection itself, and deleting a plugin that has one.
 - export destinations, including new access that an updated exporter asks for.
 

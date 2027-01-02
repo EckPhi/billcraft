@@ -34,6 +34,7 @@ MESSAGES.de = {
   "Only an administrator can change the names of exported files": "Nur ein Administrator kann die Namen exportierter Dateien ändern",
   "Somebody wrote, edited or added this plugin without a source, so only an administrator can change it": "Jemand hat dieses Plugin geschrieben, bearbeitet oder ohne Quelle hinzugefügt. Deshalb kann nur ein Administrator es ändern",
   "This plugin has an ERP connection, so only an administrator can delete it": "Dieses Plugin hat eine ERP-Verbindung. Deshalb kann nur ein Administrator es löschen",
+  "Only an administrator can choose another environment variable for the key": "Nur ein Administrator kann eine andere Umgebungsvariable für den Schlüssel wählen",
   "Only an administrator can change the ERP connection": "Nur ein Administrator kann die ERP-Verbindung ändern",
   "The new version uses other websites: {0}. Somebody who may approve plugins has to install it": "Die neue Version verwendet andere Websites: {0}. Jemand, der Plugins freigeben darf, muss sie installieren",
   "BillCraft could not read this plugin source": "BillCraft konnte diese Plugin-Quelle nicht lesen",

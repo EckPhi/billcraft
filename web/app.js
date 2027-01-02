@@ -6690,7 +6690,7 @@ function ocrSetup(id, plugin) {
       saved ? h("div", { class: "row" }, button(tr`Remove ${keyName}`, removeKey)) : null,
       bar.testRow,
       // Only the providers that were part of BillCraft before can use one.
-      info.keyVariable == null ? null : h("details", {}, h("summary", {}, tr("Use an environment variable instead")),
+      info.keyVariable == null || !can("admin") ? null : h("details", {}, h("summary", {}, tr("Use an environment variable instead")),
         field(tr("Environment variable"), environment, [tr("The name of a variable on the server, not the key itself. A saved key takes precedence."),
           account ? tr("It contains the JSON or the path of its file.") : fixed ? "" : tr("It also needs a variable with the same name and _ORIGIN that contains the address.")].filter(Boolean).join(" ")))),
     setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, pluginText(info.about, plugin?.definition)) : null),
