@@ -2125,6 +2125,30 @@ function docPane(d, extra, review, sourceLabel) {
     typeQuestion.replaceChildren(...(question ? [question] : []));
     detailEditor.creditNote(f.type.value === "refund");
   };
+  // What an invoice needs before it can be accepted. The server checks the same in src/required.rs.
+  const requiredNote = h("p", { class: "required-note small", role: "status", hidden: true });
+  const required = () => {
+    const filled = (name) => String(f[name].value ?? "").trim();
+    const { input, label } = detailEditor.payment;
+    return [[labels.vendor, picker.title, d.vendor_id, picker.element],
+      ...["invoice_id", "date", "amount", "currency"].map((name) => [labels[name], f[name], filled(name), controls[paths[name]], paths[name]]),
+      [label, input, input.value || f.type.value !== "invoice", detailEditor.payment.element]]
+      .map(([label, input, value, element, path]) => ({ label, input, element, path, missing: !value && f.type.value !== "other" }));
+  };
+  const showMissing = () => {
+    // Saved values arrive with the details of the payment.
+    if (!paymentEvidence) return;
+    const all = required(), missing = all.filter((one) => one.missing);
+    for (const { element, input, missing } of all) {
+      element.classList.toggle("is-missing", missing);
+      input.setAttribute("aria-invalid", String(missing));
+    }
+    detailEditor.show(missing.map(({ path }) => path).filter(Boolean));
+    const names = missing.map(({ label, input }, i) => [i ? ", " : "", h("button", { type: "button", class: "source-link", onclick: () => input.focus() }, label)]);
+    requiredNote.replaceChildren(...missing.length ? trParts`Missing: ${names}`.flat(Infinity) : []);
+    requiredNote.hidden = !missing.length;
+    extra?.accept?.classList.toggle("waits", missing.length > 0);
+  };
   const typeField = field(tr("Type"), h("div", {}, f.type, selectedSlots.type));
   const detailEditor = invoiceDetailEditor(d, controls, retained?.details, retained?.detailSources, () => { retainDraft(); summarize(); showVendorUpdate(); }, typeField, picks);
   let savedAmount = String(d.amount ?? "");
@@ -2240,6 +2264,15 @@ function docPane(d, extra, review, sourceLabel) {
       accounts: invoiceBankAccounts(paymentEvidence), doc: d, org: currentOrg };
   });
   review.hasUnsavedChanges = () => saving || changedFields().length > 0 || detailEditor.hasChanges();
+  // Nothing is saved or accepted while a required field is empty.
+  review.complete = async () => {
+    await payment?.paymentReady;
+    const open = paymentEvidence ? required().find((one) => one.missing) : null;
+    if (!open) return true;
+    // The line above the buttons says what is missing. A message would cover it.
+    open.input.focus();
+    return false;
+  };
   // Accept also saves what the form shows.
   review.save = async () => {
     if (saving) return stillSaving();
@@ -2347,6 +2380,7 @@ function docPane(d, extra, review, sourceLabel) {
     folds.recipient.summary(texts.recipient, check(open([], "recipient")));
     folds.other.summary([texts.other, f.note.value.trim()].filter(Boolean).join(", "), check(open([], "other")));
     folds.recipient.element.hidden = recipient.hidden;
+    showMissing();
     payment?.drawSummary?.();
     picks.changed();
   };
@@ -2378,7 +2412,7 @@ function docPane(d, extra, review, sourceLabel) {
         picker.element, detailEditor.parts.main, payment,
         h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
         extra?.window ? null : [creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)])),
-      h("div", { class: "review-bar" }, saveError, h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
+      h("div", { class: "review-bar" }, saveError, only("editor", requiredNote), h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
         h("button", { class: extra?.window ? "btn primary" : "btn", onclick: () => save() }, tr("Save")), extra?.accept])))));
   summarize();
   return pane;
@@ -2402,6 +2436,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   const usualPayment = h("div", { class: "suggestion usual-payment", hidden: true });
   const scalarSources = {};
   const scalarControls = {};
+  // Required fields that the template leaves out. They stay once they were shown.
+  const shownAnyway = new Set();
   const changedFields = new Set();
   const savedFields = {};
   const prefilled = {};
@@ -2778,7 +2814,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   const parts = { ...reviewGrids, items: h("div", {}, items.section, tax.section, reviewGrids.items) };
   const refreshLayout = () => {
     const controls = { ...basicControls, ...scalarControls };
-    const keys = (layout ?? [...MAIN, ...Object.keys(controls).filter((key) => !MAIN.includes(key))]).filter((key) => controls[key]);
+    const keys = (layout ? [...layout, ...[...shownAnyway].filter((key) => !layout.includes(key))]
+      : [...MAIN, ...Object.keys(controls).filter((key) => !MAIN.includes(key))]).filter((key) => controls[key]);
     for (const [place, grid] of Object.entries(reviewGrids)) {
       const nodes = keys.filter((key) => placeOf(key) === place).map((key) => controls[key]);
       if (place === "main") nodes.splice(1, 0, typeField);
@@ -2808,6 +2845,12 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     accounts: accounts.section, parts,
     dueDate: () => scalarInputs.due_date.value,
     paymentMethod: () => scalarInputs.payment_method.value,
+    payment: { input: scalarInputs.payment_method, label: scalarSources.payment_method.label, element: scalarControls[scalarPaths.payment_method] },
+    show(keys) {
+      const added = keys.filter((key) => !shownAnyway.has(key));
+      for (const key of added) shownAnyway.add(key);
+      if (layout && added.some((key) => !layout.includes(key))) refreshLayout();
+    },
     /** How many values of a part of the review differ from what the document says. */
     differing: (part) => Object.keys(scalarInputs).filter((name) => placeOf(scalarPaths[name]) === part && differs(name)).length
       + (part === "items" ? items.offered() + tax.offered() : 0),
@@ -3902,16 +3945,22 @@ function restoreInboxReviewScroll(pane, top) {
   });
 }
 
-async function acceptInboxInvoice(d, review) {
+/** Without an open form (`review`), `open` shows an invoice that somebody has to look at first. */
+async function acceptInboxInvoice(d, review, open) {
   const key = `${currentOrg}:${d.id}`;
   if (review?.accepting) return;
   if (review) review.accepting = true;
   try {
+    if (review?.complete && !(await review.complete())) return;
     // The open form is saved first. A failed save says why and keeps the invoice in the Inbox.
     if (review?.save && !(await review.save())) return;
     if (!review && S.ui.inboxInvoiceDrafts.has(key)) {
       toast(tr("Open the invoice and save its details before accepting."), true);
       return;
+    }
+    if (!review && d.missing?.length) {
+      toast(tr("Check the values of this invoice, then accept it."));
+      return open();
     }
     const payment = paymentDrafts.get(key);
     if (payment?.busy || Object.keys(payment?.changes || {}).length) {
@@ -4182,7 +4231,7 @@ function inboxPage() {
         // An open invoice has these buttons in its form.
         reviewing || !can("editor") ? null : [inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, tr("It is an invoice")) : null,
           h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, tr("Ignore")),
-          inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null); } }, tr("Accept"))]));
+          inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null, open); } }, tr("Accept"))]));
     }
     left.append(block);
   }
@@ -8294,7 +8343,7 @@ function inboxVendorPicker(doc, assign, detected) {
     draw();
   };
   suggest();
-  return { suggest, element: field(tr("Vendor"), h("div", {},
+  return { suggest, title, element: field(tr("Vendor"), h("div", {},
     doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, tr("Multiple vendors match this invoice. Choose the correct vendor below.")) : null,
     dropdown, selectedSource, suggestion)), evidence: supplierReview(doc) };
 }

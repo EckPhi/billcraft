@@ -217,6 +217,12 @@ Inbox shows the original file. Only the first 20 pages can be used.
   **Edit** opens your own values, the comparison of printed and QR values, and the printed payment accounts.
 - Line items and tax, vendor details, bill-to details and other fields are in closed sections with a short
   summary. A section says so if one of its values differs from the document.
+- **Required fields.** An invoice needs a vendor, an invoice number, a date, a total, a currency and **How it is paid**. A
+  credit note needs no way to pay, a receipt and an outgoing document neither, and a document of the type **Other** needs
+  nothing. Empty ones are marked and listed next to **Accept**, which only works once they are set. **Save** always works.
+  **Accept** in the list opens the invoice instead if one of these values is not saved yet, so that you see
+  what BillCraft filled in. Invoices that are accepted without a person, such as those from a website or through Auto
+  Accept, are not held back. **Edit** marks what they lack.
 - **Save** saves the invoice and changed payment details. **Accept** saves them too and then accepts the
   invoice. It never confirms bank details that you have not confirmed. If saving fails, the invoice stays
   in the Inbox.

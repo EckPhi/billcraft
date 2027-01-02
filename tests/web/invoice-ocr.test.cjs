@@ -11,7 +11,8 @@ function harness() {
   const h = (tag, attrs = {}, ...children) => {
     const node = {
       tag, attrs, children, value: attrs.value ?? '',
-      isConnected: true, closest() { return null; },
+      isConnected: true, closest() { return null; }, focus() { node.focused = true; }, setAttribute(key, value) { this.attrs[key] = value; },
+      classes: new Set(), classList: { toggle(name, on) { node.classes[on ? 'add' : 'delete'](name); } },
       addEventListener(event, listener) {
         const before = this[event];
         this[event] = (...args) => { before?.(...args); return listener(...args); };
@@ -492,9 +493,9 @@ test('a credited invoice is filled in only once the document is a credit note', 
 test('Accept saves what the form shows first, and a failed save keeps the invoice in the Inbox', async () => {
   const { ctx, nodes, requests, receive } = harness();
   const review = {};
-  const invoice = { id: 'new', status: 'pending', metadata: {} };
+  const invoice = { id: 'new', status: 'pending', metadata: {}, ...COMPLETE, invoice_id: '' };
   ctx.docPane(invoice, undefined, review);
-  receive({ invoice_suggestions: { invoice_id: { value: '0007', evidence: { page: 1 } } } });
+  receive({ ...PAID, invoice_suggestions: { invoice_id: { value: '0007', evidence: { page: 1 } } } });
   const { api } = ctx;
   ctx.api = async () => { throw new Error('Refused'); };
   await ctx.acceptInboxInvoice(invoice, review);
@@ -504,6 +505,77 @@ test('Accept saves what the form shows first, and a failed save keeps the invoic
   await Promise.all([ctx.acceptInboxInvoice(invoice, review), ctx.acceptInboxInvoice(invoice, review)]);
   assert.deepEqual(requests.map((r) => r.url), ['/api/documents/new', '/api/documents/status']);
   assert.equal(requests[0].body.invoice_id, '0007');
+});
+
+const COMPLETE = { vendor: 'Acme', vendor_id: 'v1', invoice_id: '0007', date: '2026-12-01', amount: 5, currency: 'EUR', type: 'invoice' };
+const PAID = { invoice_details: { fields: { payment_method: 'paid' } } };
+
+/** An Inbox invoice in its form, with what Accept does there. */
+function opened(change = {}, data = PAID) {
+  const app = harness();
+  const { ctx, nodes, requests } = app;
+  const review = {};
+  const invoice = { id: 'new', status: 'pending', metadata: {}, ...COMPLETE, ...change };
+  const accept = ctx.h('button', {}, 'Accept');
+  ctx.docPane(invoice, { accept }, review);
+  const note = nodes.find((n) => n.attrs?.class === 'required-note small');
+  if (data) app.receive(data);
+  const label = (name) => nodes.findLast((n) => n.attrs?.['aria-label'] === name);
+  return { ...app, invoice, review, label, note, dimmed: () => accept.classes.has('waits'),
+    missing: () => note.hidden ? '' : note.children.flat(Infinity).map((n) => n?.children ? n.children.join('') : n).join(''),
+    accept: async () => { await ctx.acceptInboxInvoice(invoice, review); return requests.map((r) => r.url); } };
+}
+
+test('Accept waits until every required field is set', async () => {
+  const app = opened({ invoice_id: '', amount: null, currency: '' }, {});
+  assert.equal(app.missing(), 'Missing: Invoice ID, Invoice total, Currency, How it is paid');
+  assert.equal(app.dimmed(), true);
+  assert.deepEqual(await app.accept(), []);
+  assert.equal(app.label('Invoice ID').focused, true);
+  assert.equal(app.label('Invoice ID').attrs['aria-invalid'], 'true');
+
+  for (const [name, value] of [['Invoice ID', 'RE-1'], ['Invoice total', '0'], ['How it is paid', 'transfer']]) {
+    Object.assign(app.label(name), { value });
+    app.label(name).dispatchEvent(new Event('input'));
+  }
+  assert.equal(app.missing(), 'Missing: Currency');
+  assert.equal(app.label('Invoice ID').attrs['aria-invalid'], 'false');
+  Object.assign(app.nodes.find((n) => n.attrs?.maxlength === 3), { value: 'EUR' }).input();
+  assert.equal(app.missing(), '');
+  assert.equal(app.dimmed(), false);
+  assert.deepEqual(await app.accept(), ['/api/documents/new', '/api/documents/status']);
+});
+
+test('a suggestion in the form counts as set, and the vendor has to be assigned', async () => {
+  const method = { value: 'direct_debit', evidence: { page: 1, quote: 'Lastschrift' } };
+  const read = { invoice_detail_suggestions: { details: { fields: { payment_method: method } } } };
+  assert.equal(opened({}, read).missing(), '');
+  assert.equal(opened({ vendor_id: null }, read).missing(), 'Missing: Vendor');
+});
+
+test('a credit note needs no way to pay, and another document needs nothing', () => {
+  const app = opened({}, {});
+  const type = app.nodes.find((n) => n.tag === 'select');
+  assert.equal(app.missing(), 'Missing: How it is paid');
+  type.value = 'refund';
+  type.onchange();
+  assert.equal(app.missing(), '');
+  assert.equal(opened({ type: 'other', invoice_id: '', vendor_id: null }, {}).missing(), '');
+});
+
+test('the way to pay is not called missing before the saved one has arrived', async () => {
+  const app = opened({ invoice_id: '' }, null);
+  assert.equal(app.missing(), '');
+  app.receive(PAID);
+  assert.equal(app.missing(), 'Missing: Invoice ID');
+});
+
+test('a required field that a template leaves out is shown while it is missing', () => {
+  const app = opened({ currency: '' }, { ...PAID, template: ['invoice_details.invoice_number'] });
+  const grid = () => app.nodes.filter((n) => n.attrs?.class === 'grid2').flatMap((n) => n.children);
+  const shows = (name) => grid().some((n) => n?.children?.some?.((child) => child?.attrs?.['aria-label'] === name || (name === 'Currency' && child?.attrs?.maxlength === 3)));
+  assert.equal(shows('Currency'), true);
+  assert.equal(shows('Invoice total'), false);
 });
 
 test('a suggestion is shown only while the field differs from it', () => {
