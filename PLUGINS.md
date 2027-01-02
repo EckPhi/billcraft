@@ -347,7 +347,7 @@ Available updates are at the top of the page, and the menu shows how many there 
 organizations need the same update, one row names them and **Update** installs it in all of them. To
 update only the selected organization, choose its name above the list. **Update all** leaves out the
 plugins that you edited, because an update replaces your changes. BillCraft downloads each release
-once. If an update fails in one organization, the others still get it, and the page names the one
+of the official catalog once. **Check for updates** covers the same organizations as the list. If an update fails in one organization, the others still get it, and the page names the one
 that failed. An updated ERP
 plugin or data provider stays paused until you approve it again, and so does a
 destination whose exporter needs new access. **Finish these updates** lists what is left to do, for

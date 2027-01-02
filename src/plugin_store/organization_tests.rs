@@ -432,6 +432,26 @@ fn a_copy_replaces_a_plugin_only_after_a_person_saw_the_differences() -> Result<
     assert_eq!((name(A), name(B)), ("New".into(), "New".into()));
     assert!(store.read(|state| state.plugins.get("org-c", "portal").is_none()));
 
+    // A variant with the same package ID is next to the plugin of a source.
+    let mut variant = collector("portal");
+    (variant.id, variant.org_id) = ("variant".into(), A.into());
+    variant.definition["name"] = json!("Variant");
+    install_for_the_server(&store, [variant.clone()]);
+    (variant.org_id, variant.definition["name"]) = (B.into(), json!("Old"));
+    install_for_the_server(&store, [variant.clone()]);
+    let Copied::Replace(preview) = copy(&store, A, "variant", B, None)? else {
+        panic!("It did not ask");
+    };
+    copy(&store, A, "variant", B, Some(&preview.token))?;
+    assert_eq!(name(B), "New");
+    let changed = store.read(|state| state.plugins.get(B, "variant").unwrap().definition.clone());
+    assert_eq!(changed["name"], "Variant");
+    variant.id = "third".into();
+    variant.org_id = A.into();
+    install_for_the_server(&store, [variant]);
+    let several = copy(&store, A, "third", B, None).err().unwrap();
+    assert!(several.to_string().contains("several plugins"));
+
     // An edited plugin keeps its source, so the other organization gets its updates.
     let mut definition = crate::plugin::example_plugin();
     (definition["id"], definition["name"]) = (json!("sourced"), json!("Edited"));

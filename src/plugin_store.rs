@@ -1241,7 +1241,7 @@ pub fn copy(store: &Store, org: &str, id: &str, to: &str, token: Option<&str>) -
         let plugin = state.plugins.get(org, id);
         let plugin = plugin.context("Plugin no longer exists")?.clone();
         let own = plugin.source_file.is_empty() && matches!(&*plugin.source_url, "" | "demo");
-        if package::is_wasm(&plugin.definition) || !(own || plugin.is_modified) {
+        if !package::is_collector(&plugin.definition) || !(own || plugin.is_modified) {
             bail!("Install this plugin from its source in the other organization");
         }
         let mut copy = PluginEntry {
@@ -1249,12 +1249,21 @@ pub fn copy(store: &Store, org: &str, id: &str, to: &str, token: Option<&str>) -
             updated_at: Utc::now(),
             ..plugin
         };
+        // Somebody can have a variant with the same package ID next to a plugin from a source.
         let same = |entry: &&PluginEntry| entry.definition["id"] == copy.definition["id"];
-        let existing = state.plugins.of(to).find(same).cloned();
-        let Some(existing) = existing else {
-            let copy = insert(&mut state.plugins, to, copy);
-            return Ok(Copied::Plugin(Box::new(copy)));
+        let same: Vec<_> = state.plugins.of(to).filter(same).cloned().collect();
+        let twin = same.iter().find(|entry| entry.id == copy.id);
+        let existing = match (&same[..], twin) {
+            ([], _) => {
+                let copy = insert(&mut state.plugins, to, copy);
+                return Ok(Copied::Plugin(Box::new(copy)));
+            }
+            (_, Some(existing)) | ([existing], None) => existing,
+            _ => bail!("The other organization has several plugins with this ID. Edit or delete them there first"),
         };
+        if package::is_wasm(&existing.definition) {
+            bail!("Install this plugin from its source in the other organization");
+        }
         ensure_installed(&existing.id)?;
         package::ensure_same_package(&existing.definition, &copy.definition)?;
         if existing.definition == copy.definition {
@@ -1265,14 +1274,14 @@ pub fn copy(store: &Store, org: &str, id: &str, to: &str, token: Option<&str>) -
             let mut diff = String::new();
             append_diff("", before, after, &mut diff);
             return Ok(Copied::Replace(Preview {
-                token: preview_token(&existing, &copy.definition),
+                token: preview_token(existing, &copy.definition),
                 version: copy.version,
                 diff,
                 edited: existing.is_modified,
             }));
         };
-        verify_preview(&existing, &copy.definition, Some(token))?;
-        crate::supplier::service::ensure_replaceable(store, &existing)?;
+        verify_preview(existing, &copy.definition, Some(token))?;
+        crate::supplier::service::ensure_replaceable(store, existing)?;
         copy.id.clone_from(&existing.id);
         *find_mut(&mut state.plugins, to, &existing.id)? = copy.clone();
         Ok(Copied::Plugin(Box::new(copy)))

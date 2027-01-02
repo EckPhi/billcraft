@@ -795,7 +795,7 @@ test('dialogs change the plugin of the organization in which they were opened', 
   await elsewhere(() => context.installPlugin('/api/plugins/install', {}, async () => {}), () => confirmTerms(() => {}));
   refuse = true;
   vm.runInContext('let pluginUpdateCheck = null, pluginUpdating = null;', context);
-  Object.assign(context, { S: { plugins: [] }, pluginCheckable: () => false, managePluginSources() {}, pluginType() {}, isInvoiceCollector() {}, can: () => true, inp: () => ({ value: 'https://plugin.test' }), field() {}, pluginButton: (label, open) => { if (label === 'Add from URL') context.addFromUrl = open; } });
+  Object.assign(context, { S: { orgs: [], plugins: [] }, pluginCheckable: () => false, managePluginSources() {}, pluginType() {}, isInvoiceCollector() {}, can: () => true, inp: () => ({ value: 'https://plugin.test' }), field() {}, pluginButton: (label, open) => { if (label === 'Add from URL') context.addFromUrl = open; } });
   vm.runInContext(cut('function pluginActions(', 'function pluginsSettings('), context);
   context.pluginActions();
   await elsewhere(() => context.addFromUrl(), () => action());
@@ -887,4 +887,33 @@ test('a collector that somebody wrote can be copied, and replaces another one on
   assert.deepEqual(app.messages, ['Mine copied to Second Company']);
   app.context.currentOrg = 'org';
   assert.match(await names('Mine'), /Copy to another organization/);
+});
+
+test('a check for updates covers the organizations of the list', async () => {
+  const app = harness('all', catalogs);
+  const second = { id: 'second', name: 'Second Company' };
+  app.context.S.orgs.push(second);
+  const checks = [];
+  app.context.api = async (method, path, body, org) => {
+    if (path.endsWith('/check')) { checks.push([path, org]); if (org === 'second') throw new Error('No connection'); return {}; }
+    if (path === '/api/plugins') return [{ id: 'theirs', name: 'Theirs', source_category: 'git', source_file: 'theirs.json' }, { id: 'own', name: 'Own', source_category: 'local' }];
+    return { updates: [], steps: [], blocked: [], plugins: [] };
+  };
+  await app.context.checkAllPluginUpdates();
+  assert.deepEqual(checks, [['/api/plugins/installed/check', 'org'], ['/api/plugins/theirs/check', 'second']]);
+  assert.match(text(app.context.pluginsPage()), /Theirs in Second Company: No connection/);
+  checks.length = 0;
+  app.context.S.ui.pluginUpdatesHere = true;
+  await app.context.checkAllPluginUpdates();
+  assert.deepEqual(checks, [['/api/plugins/installed/check', 'org']]);
+});
+
+test('the choice of organizations appears only for what the page shows', async () => {
+  const second = { id: 'second', name: 'Second Company' };
+  const app = harness('all', { ...catalogs, pending: { updates: [update('shop', { name: 'Shop', organization: second })] } });
+  app.context.S.orgs.push(second);
+  app.context.pluginsPage();
+  await app.settle();
+  assert.match(text(app.context.pluginsPage()), /All organizations/);
+  assert.doesNotMatch(text(app.context.pluginsPage('erp')), /All organizations|No updates in this organization/);
 });
