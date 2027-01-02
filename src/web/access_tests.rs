@@ -48,6 +48,16 @@ impl Server {
         }
     }
 
+    /// The data of another test.
+    pub fn over(store: Arc<crate::store::Store>) -> Self {
+        let (app, _) = App::new(store, true);
+        Server {
+            router: router_with_credentials(app.clone(), Some("server".into()), None),
+            app,
+            _directory: None,
+        }
+    }
+
     /// The same data after a restart with BC_PASSWORD_RESCUE.
     pub fn with_rescue(&self) -> Self {
         let app = self.app.clone();

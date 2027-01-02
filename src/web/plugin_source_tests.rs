@@ -641,7 +641,7 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     Ok(())
 }
 
-fn company_with_terms() -> Value {
+pub(super) fn company_with_terms() -> Value {
     let mut definition: Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/plugins/synthetic-company.json"
     ))

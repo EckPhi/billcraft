@@ -71,6 +71,7 @@ test('a right opens its settings pages, and nothing else', () => {
   assert.equal(run('settingsStart()'), '#/settings/tags');
   assert.equal(run('may("tags:change")'), false);
   assert.deepEqual(opened('editor', ['mappings:read', 'organizations:read']), ['general', 'erp-mappings', 'erp-sync', 'erp-vendors']);
+  assert.deepEqual(opened('editor', ['plugins:read', 'plugins:change']), ['plugins']);
   // Integrations have pages of their own.
   assert.deepEqual(opened('editor', ['integrations:read']), []);
   assert.equal(run('settingsStart()'), undefined);
@@ -112,9 +113,30 @@ test('an editor gets a right for each setting, and another role gets none', asyn
   selects.Organizations.value = '0';
   await save();
   assert.deepEqual(requests[1].rights, ['tags:change', 'rules:change', 'mappings:read']);
+  assert.deepEqual(selects.Plugins.options, ['No access', 'Read', 'Change', 'Change + approve']);
+  for (const [level, right] of [['1', 'read'], ['2', 'change'], ['3', 'approve']]) {
+    selects.Plugins.value = level;
+    await save();
+    assert.equal(requests.pop().rights.at(-1), `plugins:${right}`);
+    assert.equal(personDialog({ id: 'anna', role: 'editor', organizations: [], rights: [`plugins:${right}`] }).selects.Plugins.value, level);
+  }
   selects.Role.value = 'reader';
   selects.Role.onchange();
   assert.equal(hidden(), true);
   await save();
   assert.deepEqual(requests[2].rights, []);
+});
+
+test('the first load also gets the plugin sources of an editor who may read them', async () => {
+  for (const [rights, asked] of [[['plugins:read'], 1], [[], 0]]) {
+    const requests = [];
+    const context = vm.createContext({ SOURCES: { state: '/api/state', pluginSources: '/api/plugin-sources' }, S: { state: null, pluginSources: [] }, currentOrg: 'a',
+      api: async (method, path) => { requests.push(path); return path === '/api/state' ? { orgId: 'a', rights } : [{ id: 'official' }]; }, usesFullDocumentList: () => false });
+    context.may = (right) => !!context.S.state?.rights.includes(right);
+    vm.runInContext(source.slice(source.indexOf('async function reload('), source.indexOf('async function switchOrg(')), context);
+    await context.reload();
+    await context.reload('state');
+    assert.equal(requests.filter((path) => path === '/api/plugin-sources').length, asked);
+    assert.equal(context.S.pluginSources.length, asked);
+  }
 });

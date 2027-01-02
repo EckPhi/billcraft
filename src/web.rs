@@ -39,6 +39,8 @@ mod payment_reminders;
 #[cfg(test)]
 mod payment_tests;
 mod people;
+#[cfg(test)]
+mod plugin_rights_tests;
 mod same_invoice;
 mod scheduled_backup;
 mod supplier;
@@ -796,7 +798,19 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
             &["read", "integrations:read", "integrations:change"]
         }
         // The settings that an integration of each plugin needs.
-        (&Method::GET, ["", "api", "plugins"]) => &["integrations:read", "integrations:change"],
+        (&Method::GET, ["", "api", "plugins"]) => &[
+            "integrations:read",
+            "integrations:change",
+            "plugins:read",
+            "plugins:change",
+        ],
+        (&Method::GET, ["", "api", "plugin-sources"])
+        | (&Method::GET, ["", "api", "plugins", "catalog"]) => &["plugins:read", "plugins:change"],
+        // Approving what a plugin may do stays with people, see also `check_managed`.
+        (&Method::GET, ["", "api", "plugins", _, "preview"])
+        | (&Method::POST, ["", "api", "plugins", "install"])
+        | (&Method::POST, ["", "api", "plugins", _, "check" | "update"])
+        | (&Method::DELETE, ["", "api", "plugins", _]) => &["plugins:change"],
         // Passwords stay with people, see `check_integration_by_key`.
         (&Method::POST, ["", "api", "integrations"])
         | (&Method::PATCH | &Method::DELETE, ["", "api", "integrations", _]) => {
@@ -4339,6 +4353,106 @@ async fn email_test(State(web): S, headers: HeaderMap, Json(v): Json<Value>) -> 
 
 // ---------- plugins ----------
 
+/// What the sender may know about plugins.
+struct PluginViewer {
+    admin: bool,
+    /// Versions, sources by name, and what the plugin may reach.
+    plugins: bool,
+    /// The settings that an integration of each collector needs.
+    integrations: bool,
+}
+
+impl PluginViewer {
+    fn new(caller: &Option<Extension<Caller>>, credential: &Option<Extension<Credential>>) -> Self {
+        let key = |scopes: &[&str]| {
+            let key = credential.as_ref();
+            key.is_some_and(|key| scopes.iter().any(|scope| key.has(scope)))
+        };
+        Self {
+            admin: is_admin(caller),
+            plugins: has_right(caller, "plugins:read") || key(&["plugins:read", "plugins:change"]),
+            integrations: has_right(caller, "integrations:read")
+                || key_reads_integrations(credential),
+        }
+    }
+
+    fn sees(&self, plugin: &PluginEntry, included: bool, managed: bool) -> Value {
+        let mut p = plugin.clone();
+        let conflict = (!included)
+            .then(|| crate::plugin_store::included::conflict(&p))
+            .flatten();
+        p.original_definition = None;
+        // The config fields "getConfigOptions" offers choices for, so the settings form
+        // doesn't repeat the walk.
+        let collector = package::is_collector(&p.definition);
+        p.wasm_module = Default::default();
+        let mut v = json!(p);
+        v["collector"] = json!(collector);
+        v["included"] = json!(included);
+        v["replaced"] = json!(!included && crate::plugin_store::included::replaces(&p.definition));
+        if let Some(conflict) = conflict {
+            v["conflict"] = json!(conflict);
+        }
+        v["kind"] = json!(package::catalog_kind(&p.definition, false));
+        // Whether people with the right, and keys, may update and delete it.
+        v["managed"] = json!(managed);
+        if collector && self.integrations {
+            v["option_keys"] = json!(crate::plugin::option_keys(
+                &p.definition["getConfigOptions"]
+            ));
+        }
+        if self.admin {
+            return v;
+        }
+        // Enough for names and pictures, without where a plugin comes from or how it works.
+        let mut fields = vec![
+            "id",
+            "name",
+            "homepage",
+            "definition",
+            "collector",
+            "included",
+            "replaced",
+            "kind",
+            "option_keys",
+        ];
+        if self.plugins {
+            fields.extend([
+                "description",
+                "version",
+                "latest_version",
+                "is_modified",
+                "source_category",
+                "source_file",
+                "conflict",
+                "managed",
+            ]);
+        }
+        keep(&mut v, &fields);
+        // The manifest of other plugins says what they may reach. That of a collector is its code.
+        if collector || !self.plugins {
+            // The form of an integration also needs the settings of its plugin.
+            let form = (self.integrations && collector).then_some("configSchema");
+            let shown = ["id", "name", "kind", "translations"];
+            let shown: Vec<_> = shown.into_iter().chain(form).collect();
+            keep(&mut v["definition"], &shown);
+        }
+        v
+    }
+
+    /// The answer to a change of a plugin.
+    fn changed(&self, web: &Web, plugin: PluginEntry) -> Value {
+        if self.admin {
+            return plugin_response(plugin);
+        }
+        let managed = web
+            .app
+            .store
+            .read(|s| crate::plugin_store::managed(&s.settings, &plugin));
+        self.sees(&plugin, false, managed)
+    }
+}
+
 async fn plugins(
     State(web): S,
     headers: HeaderMap,
@@ -4346,75 +4460,64 @@ async fn plugins(
     credential: Option<Extension<Credential>>,
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
-    let admin = is_admin(&caller);
-    let integrations =
-        has_right(&caller, "integrations:read") || key_reads_integrations(&credential);
-    Ok(Json(json!(web.app.store.read(|s| s
-        .included_plugins
-        .iter()
-        .map(|p| (p, true))
-        .chain(s.plugins.of(&org.id).map(|p| (p, false)))
-        .map(|(p, included)| {
-            let mut p = p.clone();
-            let conflict = (!included)
-                .then(|| crate::plugin_store::included::conflict(&p))
-                .flatten();
-            p.original_definition = None;
-            // The config fields "getConfigOptions" offers choices for, so the settings form
-            // doesn't repeat the walk.
-            let collector = package::is_collector(&p.definition);
-            p.wasm_module = Default::default();
-            let mut v = json!(p);
-            v["collector"] = json!(collector);
-            v["included"] = json!(included);
-            v["replaced"] =
-                json!(!included && crate::plugin_store::included::replaces(&p.definition));
-            if let Some(conflict) = conflict {
-                v["conflict"] = json!(conflict);
-            }
-            v["kind"] = json!(package::catalog_kind(&p.definition, false));
-            if collector && integrations {
-                v["option_keys"] = json!(crate::plugin::option_keys(
-                    &p.definition["getConfigOptions"]
-                ));
-            }
-            if !admin {
-                // Enough for names and pictures, without where a plugin comes from or how it works.
-                // The form of an integration also needs the settings of its plugin.
-                let settings = integrations && collector;
-                let form = settings.then_some("configSchema");
-                keep(
-                    &mut v,
-                    &[
-                        "id",
-                        "name",
-                        "homepage",
-                        "definition",
-                        "collector",
-                        "included",
-                        "replaced",
-                        "kind",
-                        "option_keys",
-                    ],
-                );
-                let shown = ["id", "name", "kind", "translations"];
-                let shown: Vec<_> = shown.into_iter().chain(form).collect();
-                keep(&mut v["definition"], &shown);
-            }
-            v
-        })
-        .collect::<Vec<_>>()))))
+    let viewer = PluginViewer::new(&caller, &credential);
+    let mut plugins = web.app.store.read(|s| {
+        let included = s.included_plugins.iter();
+        let included = included.map(|p| viewer.sees(p, true, false));
+        let installed = s.plugins.of(&org.id);
+        let installed =
+            installed.map(|p| viewer.sees(p, false, crate::plugin_store::managed(&s.settings, p)));
+        included.chain(installed).collect::<Vec<_>>()
+    });
+    for plugin in &mut plugins {
+        if viewer.plugins && plugin["kind"] == "financial-integration" {
+            // Only an administrator can delete an ERP plugin with a connection.
+            let id = plugin["id"].as_str().unwrap_or_default();
+            plugin["connected"] = json!(financial::connects(&web, &org.id, id)?);
+        }
+    }
+    Ok(Json(json!(plugins)))
+}
+
+/// People with the right to change plugins, and keys, work with the sources that an administrator
+/// chose. What somebody wrote, edited or added by its address stays with administrators, because no
+/// source has it.
+fn check_managed(
+    web: &Web,
+    caller: &Option<Extension<Caller>>,
+    org: &str,
+    id: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let managed = |s: &crate::model::State| {
+        let plugin = s.plugins.get(org, id);
+        plugin.is_none_or(|plugin| crate::plugin_store::managed(&s.settings, plugin))
+    };
+    if is_admin(caller) || web.app.store.read(managed) {
+        return Ok(());
+    }
+    Err(err(
+        StatusCode::FORBIDDEN,
+        "Somebody wrote, edited or added this plugin without a source, so only an administrator can change it",
+    ))
 }
 
 async fn plugin_example() -> Json<Value> {
     Json(crate::plugin::example_plugin())
 }
 
-async fn plugin_sources(State(web): S) -> Json<Value> {
-    Json(json!(web
+async fn plugin_sources(State(web): S, caller: Option<Extension<Caller>>) -> Json<Value> {
+    let sources = web
         .app
         .store
-        .read(|s| crate::plugin_store::sources(&s.settings))))
+        .read(|s| crate::plugin_store::sources(&s.settings));
+    let mut sources = json!(sources);
+    if !is_admin(&caller) {
+        // An address can be a folder of the server.
+        for source in sources.as_array_mut().into_iter().flatten() {
+            keep(source, &["id", "name", "source_type"]);
+        }
+    }
+    Json(sources)
 }
 
 async fn plugin_source_add(
@@ -4442,18 +4545,24 @@ async fn plugin_source_update(
 async fn plugin_catalog(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
     Query(query): Query<CatalogQuery>,
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
-    crate::plugin_store::catalog_response(
-        &web.app.store,
-        &org.id,
-        query.source.as_deref().unwrap_or("official"),
-        query.refresh,
-    )
-    .await
-    .map(Json)
-    .map_err(bad)
+    let (store, refresh) = (&web.app.store, query.refresh);
+    let source = query.source.as_deref().unwrap_or("official");
+    let found = crate::plugin_store::catalog_response(store, &org.id, source, refresh).await;
+    if is_admin(&caller) || source == crate::export::package::SOURCE {
+        return found.map(Json).map_err(bad);
+    }
+    // Only administrators see where their sources are. The log has the reason.
+    let mut found = found.map_err(|_| bad("BillCraft could not read this plugin source"))?;
+    for plugin in found["plugins"].as_array_mut().into_iter().flatten() {
+        if let Some(plugin) = plugin.as_object_mut() {
+            plugin.remove("location");
+        }
+    }
+    Ok(Json(found))
 }
 
 #[derive(Deserialize)]
@@ -4483,14 +4592,33 @@ async fn plugins_pending(
     let fetch = query.fetch && allowed;
     let pending =
         crate::plugin_store::pending::pending(&web.app.store, |org| caller.sees(org), fetch).await;
-    pending
-        .map(|pending| Json(json!(pending)))
-        .map_err(storage_failure)
+    let mut pending = pending.map_err(storage_failure)?;
+    if caller.role() != Role::Admin {
+        // The others are for administrators, see `check_managed`.
+        web.app.store.read(|s| {
+            pending.updates.retain(|update| {
+                let plugin = s.plugins.get(&update.organization.id, &update.id);
+                plugin.is_some_and(|plugin| crate::plugin_store::managed(&s.settings, plugin))
+            })
+        });
+    }
+    Ok(Json(json!(pending)))
 }
 
 fn plugin_response(mut plugin: PluginEntry) -> Value {
     plugin.wasm_module = Default::default();
     json!(plugin)
+}
+
+/// What people see if a source fails. Only administrators know where it is.
+fn source_error(
+    caller: &Option<Extension<Caller>>,
+    error: anyhow::Error,
+) -> (StatusCode, Json<Value>) {
+    if !is_admin(caller) && error.is::<crate::plugin_store::GitFailed>() {
+        return bad("BillCraft could not read this plugin source");
+    }
+    install_error(error)
 }
 
 /// Unconfirmed terms are a conflict (409) that carries what to review and confirm.
@@ -4507,14 +4635,29 @@ fn install_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
 async fn plugin_install(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
+    credential: Option<Extension<Credential>>,
     Json(body): Json<crate::plugin_store::InstallRequest>,
 ) -> ApiResult {
     let org = org_for_plugins(&web, &headers)?;
+    let terms = || {
+        err(
+            StatusCode::FORBIDDEN,
+            "This plugin has terms that only a person can accept, in the web interface",
+        )
+    };
+    if credential.is_some() && body.confirmation.accept_terms {
+        return Err(terms());
+    }
     let plugin = crate::plugin_store::install_selected(&web.app.store, &org.id, body)
         .await
-        .map_err(install_error)?;
+        .map_err(|error| match credential {
+            Some(_) if error.is::<crate::plugin_store::TermsReview>() => terms(),
+            _ => source_error(&caller, error),
+        })?;
     requeue_unblocked(&web.app);
-    Ok(Json(plugin_response(plugin)))
+    let viewer = PluginViewer::new(&caller, &credential);
+    Ok(Json(viewer.changed(&web, plugin)))
 }
 
 #[derive(Deserialize)]
@@ -4572,10 +4715,12 @@ struct PluginPreviewQuery {
 async fn plugin_preview(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
     Path(id): Path<String>,
     Query(query): Query<PluginPreviewQuery>,
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
+    check_managed(&web, &caller, &org.id, &id)?;
     let update = match query.operation.as_str() {
         "update" => true,
         "reset" => false,
@@ -4590,8 +4735,17 @@ async fn plugin_preview(
         query.sha256.as_deref(),
     )
     .await
-    .map_err(bad)?;
-    Ok(Json(json!(preview)))
+    .map_err(|error| source_error(&caller, error))?;
+    let mut preview = json!(preview);
+    let collector = web.app.store.read(|s| {
+        let plugin = s.plugins.get(&org.id, &id);
+        plugin.is_none_or(|plugin| package::is_collector(&plugin.definition))
+    });
+    if collector && !is_admin(&caller) {
+        // The manifest of a collector is its code.
+        preview.as_object_mut().expect("an object").remove("diff");
+    }
+    Ok(Json(preview))
 }
 
 #[derive(Deserialize)]
@@ -4611,12 +4765,20 @@ async fn plugin_reset(
     Ok(Json(plugin_response(plugin)))
 }
 
-async fn plugin_check(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+async fn plugin_check(
+    State(web): S,
+    headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
+    credential: Option<Extension<Credential>>,
+    Path(id): Path<String>,
+) -> ApiResult {
     let org = org_for_plugins(&web, &headers)?;
+    check_managed(&web, &caller, &org.id, &id)?;
     let checked = crate::plugin_store::check_for_updates(&web.app.store, &org.id, &id)
         .await
-        .map_err(bad)?;
-    let mut response = plugin_response(checked.plugin);
+        .map_err(|error| source_error(&caller, error))?;
+    let viewer = PluginViewer::new(&caller, &credential);
+    let mut response = viewer.changed(&web, checked.plugin);
     if let Some(warning) = checked.catalog_warning {
         response["catalog_warning"] = json!(warning);
     }
@@ -4635,20 +4797,26 @@ struct UpdateBody {
 async fn plugin_update(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
+    credential: Option<Extension<Credential>>,
     Path(id): Path<String>,
     Json(body): Json<UpdateBody>,
 ) -> ApiResult {
     let org = org_for_plugins(&web, &headers)?;
-    let plugin = crate::plugin_store::check(
+    check_managed(&web, &caller, &org.id, &id)?;
+    let approves = is_admin(&caller) || has_right(&caller, "plugins:approve");
+    let plugin = crate::plugin_store::update(
         &web.app.store,
         &org.id,
         &id,
-        Some(&body.version),
+        &body.version,
         body.token.as_deref(),
+        approves && credential.is_none(),
     )
     .await
-    .map_err(bad)?;
-    Ok(Json(plugin_response(plugin)))
+    .map_err(|error| source_error(&caller, error))?;
+    let viewer = PluginViewer::new(&caller, &credential);
+    Ok(Json(viewer.changed(&web, plugin)))
 }
 
 #[derive(Deserialize)]
@@ -4674,8 +4842,20 @@ async fn plugin_copy(
     Ok(Json(json!(copied.map_err(bad)?)))
 }
 
-async fn plugin_delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+async fn plugin_delete(
+    State(web): S,
+    headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
+    Path(id): Path<String>,
+) -> ApiResult {
     let org = org_for_plugins(&web, &headers)?;
+    check_managed(&web, &caller, &org.id, &id)?;
+    if !is_admin(&caller) && financial::connects(&web, &org.id, &id)? {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "This plugin has an ERP connection, so only an administrator can delete it",
+        ));
+    }
     crate::plugin_store::delete(&web.app.store, &org.id, &id).map_err(bad)?;
     ok()
 }

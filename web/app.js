@@ -430,6 +430,7 @@ const may = (right) => can("admin") || !!S.state?.rights?.includes(right);
 const PAGE_RIGHTS = {
   general: ["organizations:read"], tags: ["tags:change", "rules:change"],
   "erp-mappings": ["mappings:read"], "erp-sync": ["mappings:read"], "erp-vendors": ["mappings:read"],
+  plugins: ["plugins:read"], "provider-plugins": ["plugins:read"], "exporter-plugins": ["plugins:read"], plugin: ["plugins:read"],
 };
 const opens = (page) => can("admin") || Object.hasOwn(PAGE_RIGHTS, page) && PAGE_RIGHTS[page].some(may);
 /** The address of the first settings page that the person can open, if any. */
@@ -469,7 +470,7 @@ const SOURCES = { state: "/api/state", docs: "/api/documents", missedMails: "/ap
 async function reload(...what) {
   const keys = what.length ? what : Object.keys(SOURCES);
   const org = currentOrg;
-  const requested = keys.filter((key) => key === "docs" ? usesFullDocumentList() : key !== "pluginSources" || can("admin"));
+  const requested = keys.filter((key) => key === "docs" ? usesFullDocumentList() : key !== "pluginSources" || may("plugins:read"));
   // Counts change with tags and the listed invoice population (upload, accept, delete, restore).
   // Refresh even when this page skips the full document list; state-only polling stays cheap.
   if ((keys.includes("docs") || keys.includes("tags")) && !requested.includes("tagCounts")) requested.push("tagCounts");
@@ -482,6 +483,8 @@ async function reload(...what) {
   // An older state must not undo a switch to another organization.
   if (requested.includes("state") && S.state && S.state.orgId !== currentOrg) { currentOrg = S.state.orgId; localStorage.setItem("billcraft-org", currentOrg); }
   if (keys.includes("settings")) applyTheme(S.settings.theme);
+  // The state says what a person may see, so the first load does not ask for the sources yet.
+  if (requested.includes("state") && !requested.includes("pluginSources") && !S.pluginSources.length && may("plugins:read")) await reload("pluginSources");
 }
 async function switchOrg(id, open = true) {
   currentOrg = id; localStorage.setItem("billcraft-org", id);
@@ -4885,8 +4888,8 @@ function settingsShell(page, arg, extra) {
   const side = h("aside", { class: "side" },
     h("div", { class: "side-top" }, h("span", { class: "grow muted small", style: "padding-left:8px" }, S.state?.organization), h("a", { class: "icon-btn", href: "#/invoices", title: tr("Back") }, icon("back", "ico"))),
     h("nav", { class: "side-nav" },
-      ["general", "tags"].some(opens) && h("div", { class: "side-head" }, tr("General")),
-      link("general", "sliders", tr("Settings")), can("admin") && sideNavLink("#/settings/plugins", icon("box"), tr("Plugins"), ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", tr("Tags")), link("export", "upload", tr("Export")), link("notifications", "alert", tr("Notifications")), link("people", "users", tr("People")), link("server", "server", tr("Server")), link("backup", "download", tr("Backup & Restore")),
+      ["general", "tags", "plugins"].some(opens) && h("div", { class: "side-head" }, tr("General")),
+      link("general", "sliders", tr("Settings")), opens("plugins") && sideNavLink("#/settings/plugins", icon("box"), tr("Plugins"), ["plugins", "plugin", "erp"].includes(page), pluginBadge()), link("tags", "tag", tr("Tags")), link("export", "upload", tr("Export")), link("notifications", "alert", tr("Notifications")), link("people", "users", tr("People")), link("server", "server", tr("Server")), link("backup", "download", tr("Backup & Restore")),
       may("mappings:read") && h("div", { class: "side-head" }, tr("ERP")),
       link("erp-mappings", "tag", tr("Mappings")), link("erp-sync", "upload", tr("Sync")), link("erp-vendors", "users", tr("Vendors")), link("erp-bank", "building", tr("Bank Data")),
       may("integrations:read") && [h("div", { class: "side-head" }, h("span", {}, tr`Your Integrations (${S.integrations.length})`), may("integrations:change") && h("button", { class: "icon-btn", style: "width:24px;height:24px", title: tr("Add Integration"), onclick: (e) => addIntegrationMenu(e.currentTarget) }, icon("plus"))),
@@ -6890,7 +6893,7 @@ function ocrSetup(id, plugin) {
       saved ? h("div", { class: "row" }, button(tr`Remove ${keyName}`, removeKey)) : null,
       bar.testRow,
       // Only the providers that were part of BillCraft before can use one.
-      info.keyVariable == null ? null : h("details", {}, h("summary", {}, tr("Use an environment variable instead")),
+      info.keyVariable == null || !can("admin") ? null : h("details", {}, h("summary", {}, tr("Use an environment variable instead")),
         field(tr("Environment variable"), environment, [tr("The name of a variable on the server, not the key itself. A saved key takes precedence."),
           account ? tr("It contains the JSON or the path of its file.") : fixed ? "" : tr("It also needs a variable with the same name and _ORIGIN that contains the address.")].filter(Boolean).join(" ")))),
     setupSection(info.local ? "localRequests" : "requests", requests, info.about ? h("p", { class: "muted" }, pluginText(info.about, plugin?.definition)) : null),
@@ -6900,7 +6903,7 @@ function ocrSetup(id, plugin) {
     active ? null : setupSection(info.local ? "localEnable" : "enable",
       h("p", {}, trParts`${info.local ? tr("BillCraft then reads each new PDF with this plugin.") : tr("BillCraft then sends each new PDF to this provider.")} For earlier invoices, start the analysis in their preview.`, other ? tr` This replaces ${other}.` : ""),
       h("div", { class: "row" }, turnOn)),
-    plugin && !plugin.included ? setupSection("remove", h("p", { class: "muted" }, tr("This also deletes the saved keys for it. The settings and the results stay.")),
+    plugin && !plugin.included && managesPlugin(plugin) ? setupSection("remove", h("p", { class: "muted" }, tr("This also deletes the saved keys for it. The settings and the results stay.")),
       h("div", { class: "row" }, button(tr("Delete plugin"), () => deletePlugin(plugin), "danger"))) : null));
     showAddress();
     return status;
@@ -7018,6 +7021,7 @@ const KEY_PERMISSIONS = [
   { label: tr("Tagging rules"), settings: true, levels: [[tr("Read"), ["rules:read"]], [tr("Change"), ["rules:change"], "rules:change"]] },
   { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), settings: true, levels: [[tr("Read"), ["mappings:read"], "mappings:read"], [tr("Change"), ["mappings:change"], "mappings:change"]] },
   { label: tr("Integrations"), hint: tr("Without their passwords"), settings: true, levels: [[tr("Read"), ["integrations:read"], "integrations:read"], [tr("Change"), ["integrations:change"], "integrations:change"]] },
+  { label: tr("Plugins"), hint: tr("Change: install, update and delete, from the sources of this server"), settings: true, levels: [[tr("Read"), ["plugins:read"], "plugins:read"], [tr("Change"), ["plugins:change"], "plugins:change"]] },
   { label: tr("Organizations"), hint: tr("Change: also add one"), settings: true, levels: [[tr("Read"), ["organizations:read"], "organizations:read"], [tr("Change"), ["organizations:change"], "organizations:change"]] },
   { label: tr("Plugin development (MCP)"), hint: tr("For all organizations. Reaches signed-in pages and plugins that use saved passwords"), settings: true, levels: [[tr("Allowed"), ["plugins:develop"], "admin"]] },
   { label: tr("Server settings"), hint: tr("Without passwords"), settings: true, levels: [[tr("Read"), ["server:read"], "admin"]] },
@@ -7403,8 +7407,14 @@ const PERSON_RIGHTS = [
   { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), name: "mappings", levels: [tr("No access"), tr("Read"), tr("Change")] },
   { label: tr("Organizations"), hint: tr("Change: their settings, and add new ones"), name: "organizations", levels: [tr("No access"), tr("Read"), tr("Change")] },
   { label: tr("Integrations"), hint: tr("Change: also their sign-in data, and signing in to websites"), name: "integrations", levels: [tr("No access"), tr("Read"), tr("Change")] },
+  { label: tr("Plugins"), hint: tr("Change: install, update and delete. Approve: also set up data providers and text recognition with their keys, and let plugins send data"), name: "plugins", highest: "approve", levels: [tr("No access"), tr("Read"), tr("Change"), tr("Change + approve")] },
 ];
-const personRight = ({ name, levels }, rights = []) => rights.includes(`${name}:change`) ? levels.length - 1 : rights.includes(`${name}:read`) ? levels.length - 2 : 0;
+// The right of each level, counted from the highest. Every level below them has none.
+const rightLevels = ({ highest }) => highest === "approve" ? ["approve", "change", "read"] : ["change", "read"];
+const personRight = (right, rights = []) => {
+  const given = rightLevels(right).findIndex((level) => rights.includes(`${right.name}:${level}`));
+  return given < 0 ? 0 : right.levels.length - 1 - given;
+};
 const rightPills = (rights) => {
   const given = PERSON_RIGHTS.map((right) => [right, personRight(right, rights)]).filter(([, level]) => level);
   return given.length ? h("div", { class: "row", style: "flex-wrap:wrap;gap:5px;margin-top:7px" }, given.map(([right, level]) => h("span", { class: "pill" }, `${right.label}: ${right.levels[level]}`))) : null;
@@ -7421,7 +7431,7 @@ function personDialog(person, saved) {
   const rights = PERSON_RIGHTS.map((right) => ({ ...right, select: sel(String(personRight(right, person?.rights)), right.levels.map((label, level) => [String(level), label]), { "aria-label": right.label }) }));
   const settings = h("div", {}, h("div", { class: "section-title" }, tr("Settings this person may change")),
     h("div", { class: "rows key-permissions" }, rights.map((right) => rowItem(right.label, right.hint, right.select))),
-    h("p", { class: "muted small" }, tr("Only for administrators: people, server settings, backups, plugins and ERP connections.")),
+    h("p", { class: "muted small" }, tr("Only for administrators: people, server settings, backups, export destinations and ERP connections.")),
     h("p", { class: "muted small" }, tr("The keys of this person never get more than this.")));
   const update = () => {
     hint.textContent = ROLE_HINTS[role.value];
@@ -7438,7 +7448,7 @@ function personDialog(person, saved) {
     if (role.value !== "admin" && !all.input.checked && !organizations.length) throw new Error(tr("Choose at least one organization"));
     if (!person && !password.value) throw new Error(tr("Enter a password"));
     const input = { name: name.value, role: role.value, all_organizations: all.input.checked, organizations: all.input.checked ? [] : organizations, password: password.value || null,
-      rights: role.value !== "editor" ? [] : rights.filter(({ select }) => select.value !== "0").map(({ name, levels, select }) => `${name}:${Number(select.value) === levels.length - 1 ? "change" : "read"}`) };
+      rights: role.value !== "editor" ? [] : rights.filter(({ select }) => select.value !== "0").map((right) => `${right.name}:${rightLevels(right)[right.levels.length - 1 - Number(right.select.value)]}`) };
     await adminRequest(person ? "PATCH" : "POST", person ? `/api/people/${encodeURIComponent(person.id)}` : "/api/people", input);
     account.people = true;
     if (person && person.id === S.state.person?.id) { await reload(); render(); }
@@ -7586,7 +7596,11 @@ function pluginKindLabel(kind) {
   }
 }
 // BillCraft never runs a plugin that an included one replaces, so updating it is pointless.
-const pluginCheckable = (p) => !p.replaced && !!(p.source_file || (p.source_url && p.source_url !== "demo"));
+const pluginCheckable = (p) => !p.replaced && managesPlugin(p) && !!(p.source_file || (p.source_url && p.source_url !== "demo"));
+/** Whether the person may update and delete a plugin. What somebody wrote or edited is for administrators, like the server says. */
+const managesPlugin = (p) => can("admin") || may("plugins:change") && !!p.managed;
+/** Whether the person may set up a plugin and approve what it sends. The ERP connection is for administrators. */
+const setsUpPlugin = (type) => can("admin") || type !== "erp" && may("plugins:approve");
 let pluginUpdateCheck = null;
 
 function exporterAccess(capability, fields) {
@@ -7689,7 +7703,7 @@ let drawPendingPlugins = null;
 let pluginBadgeNode = null;
 function pluginBadge() {
   // The settings are drawn again every few seconds, and the menu needs no newer count than this.
-  if (can("admin") && Date.now() - pendingLoaded > 60000) {
+  if (may("plugins:read") && Date.now() - pendingLoaded > 60000) {
     const fetch = Date.now() - pendingFetched > 3600000;
     if (fetch) pendingFetched = Date.now();
     // A newer catalog can take long, so the saved one comes first.
@@ -7779,6 +7793,7 @@ function updateEffect(updates) {
     const count = used.reduce((sum, update) => sum + update.destinations.length, 0);
     return trn(count, "If it needs new access, confirm {0} destination again", "If it needs new access, confirm {0} destinations again", count);
   }
+  if (!may("plugins:approve")) return used.length < updates.length ? tr`Pauses in ${organizationNames(used)} until somebody with that right approves it again` : tr("Pauses until somebody with that right approves it again");
   return used.length < updates.length ? tr`Pauses in ${organizationNames(used)} until you approve it again` : tr("Pauses until you approve it again");
 }
 
@@ -7825,10 +7840,13 @@ async function turnOffStep(step) {
     finishedStep(tr`${step.name} is off for ${step.organization.name}`);
   });
 }
+/** An exporter asks in the settings of its destination, which are for administrators. */
+const finishesStep = (step) => can("admin") || step.kind !== "exporter" && may("plugins:approve");
 function stepActions(step) {
   const setup = () => inOrganization(step.organization, () => { location.hash = pluginSetupPath(step.id); });
+  if (!finishesStep(step)) return [];
   switch (step.kind) {
-    case "erp": return [pluginButton(tr("Turn off"), () => turnOffStep(step)), pluginButton(tr("Approve and turn on"), () => approveErp(step), "primary")];
+    case "erp": return [can("admin") ? pluginButton(tr("Turn off"), () => turnOffStep(step)) : null, pluginButton(tr("Approve and turn on"), () => approveErp(step), "primary")];
     case "provider": return [pluginButton(tr("Turn off"), () => turnOffStep(step)), pluginButton(tr("Review and turn on"), setup, "primary")];
     case "exporter": return [pluginButton(tr("Confirm access"), () => inOrganization(step.organization, () => {
       const destination = S.destinations.find((d) => d.id === step.destination.id);
@@ -7863,8 +7881,8 @@ function pendingSections(shows) {
   if (steps.length) sections.push(h("section", { class: "plugin-pending" },
     heading(tr("Finish these updates"), steps.length, tr("BillCraft does not use these until you finish")),
     h("div", { class: "plugin-list" }, steps.map((step) => row(installed(step.id), step.name,
-      [step.kind === "exporter" ? tr`Version ${displayVersion(step.version)} needs new access for the destination “${step.destination.name || step.name}”` : tr`Version ${displayVersion(step.version)} needs your approval`, " · ", h("b", {}, step.organization.name)],
-      null, [h("span", { class: "pill warn" }, tr("Paused")), stepActions(step)])))));
+      [step.kind === "exporter" ? tr`Version ${displayVersion(step.version)} needs new access for the destination “${step.destination.name || step.name}”` : finishesStep(step) ? tr`Version ${displayVersion(step.version)} needs your approval` : tr`Version ${displayVersion(step.version)} needs an approval`, " · ", h("b", {}, step.organization.name)],
+      finishesStep(step) ? null : step.kind === "exporter" ? tr("An administrator has to do this.") : tr("An administrator, or somebody who may approve plugins, has to do this."), [h("span", { class: "pill warn" }, tr("Paused")), stepActions(step)])))));
   if (updates.length || blocked.length || running || choice) {
     // An update replaces the edits of a person, so it needs a look first.
     const safe = all.filter((update) => !update.edited);
@@ -7872,7 +7890,7 @@ function pendingSections(shows) {
       h("button", { class: !!S.ui.pluginUpdatesHere === here ? "on" : "", "aria-pressed": String(!!S.ui.pluginUpdatesHere === here), onclick: () => { S.ui.pluginUpdatesHere = here; drawPluginBadge(); drawPendingPlugins?.(); } }, label))) : null;
     sections.push(h("section", { class: "plugin-pending" },
       heading(tr("Updates"), updates.length, running ? tr`Updating ${Math.min(pluginUpdating.completed + 1, pluginUpdating.total)} of ${pluginUpdating.total}…` : pendingPlugins.verified_at ? tr`Catalog from ${fmtTime(pendingPlugins.verified_at)}` : "",
-        [scope, groupUpdates(safe).length > 1 ? button(tr`Update all ${groupUpdates(safe).length}`, () => updatePlugins(groupUpdates(safe).flat()), "primary") : null]),
+        [scope, groupUpdates(safe).length > 1 && may("plugins:change") ? button(tr`Update all ${groupUpdates(safe).length}`, () => updatePlugins(groupUpdates(safe).flat()), "primary") : null]),
       updates.length ? h("div", { class: "plugin-list" }, updates.map((group) => {
         const [update] = group;
         const plugin = { id: update.id, name: update.name, homepage: update.homepage, is_modified: update.edited };
@@ -7880,7 +7898,7 @@ function pendingSections(shows) {
         const edited = update.edited ? tr("You edited this plugin. The update replaces your changes.") : null;
         return row(plugin, plugin.name, [pluginKindLabel(update.plugin_kind), " · ", displayVersion(update.installed), " → ", h("b", {}, displayVersion(update.version)), choice && !S.ui.pluginUpdatesHere ? [" · ", organizationNames(group)] : null],
           [edited, updateEffect(group)].filter(Boolean).join(" ") || null,
-          edited ? [button(tr("Review"), review)] : [button(tr("Changes"), review, "ghost"), button(tr("Update"), () => updatePlugins(group))]);
+          !may("plugins:change") ? [] : edited ? [button(tr("Review"), review)] : [button(tr("Changes"), review, "ghost"), button(tr("Update"), () => updatePlugins(group))]);
       })) : running || blocked.length ? null : h("p", { class: "muted" }, tr("No updates in this organization")),
       blocked.map((message) => h("p", { class: "muted small" }, message))));
   }
@@ -7926,7 +7944,7 @@ const pluginSearchPath = (type, id) => `#/settings/plugins/${type}/${encodeURICo
 function pluginMissing(type, id, effect = "") {
   const name = id ? tr`The plugin ${id}` : tr("This plugin");
   return [h("p", { class: "notice" }, [tr`${name} is not installed.`, effect].filter(Boolean).join(" ")),
-    !can("admin") ? null : h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? tr("Find plugin") : tr("Browse plugins"))];
+    !may("plugins:change") ? null : h("a", { class: "btn", href: type ? pluginSearchPath(type, id) : "#/settings/plugins" }, type ? tr("Find plugin") : tr("Browse plugins"))];
 }
 // Without a readable package ID, only the file name can tell which plugin it is.
 const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === type && (p.id ?? p.file.split("/").pop().replace(/\.(json|zip)$/, "")) === id;
@@ -7934,6 +7952,7 @@ const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === typ
 function pluginSetup(id) {
   const plugin = installedPlugin(id);
   const type = plugin && pluginType(plugin, isInvoiceCollector);
+  if (!setsUpPlugin(plugin ? type : missingPlugin("ocr", id) ? "ocr" : "erp")) return h("div", { class: "content" }, h("p", { class: "notice" }, type === "erp" || !plugin && !missingPlugin("ocr", id) ? tr("Only administrators can set up this plugin.") : tr("An administrator, or somebody who may approve plugins, has to do this.")));
   if (type === "provider") return supplierSetup(plugin);
   if (type === "erp") return erpSetup(plugin.definition.id, plugin);
   if (type === "ocr") return ocrSetup(plugin.definition.id, plugin);
@@ -8000,10 +8019,11 @@ const pluginButton = (label, action, cls = "") => h("button", { class: `btn sm $
 } }, label);
 
 function pluginActions() {
+  if (!may("plugins:change")) return null;
   return h("div", { class: "row" },
     h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !!pluginUpdating?.running || !(S.orgs.length > 1 || S.plugins.some(pluginCheckable)), onclick: () => checkAllPluginUpdates().catch(fail) },
       pluginUpdateCheck?.running ? tr("Checking for updates…") : tr("Check for updates")),
-    pluginButton(tr("Manage sources"), managePluginSources),
+    ...!can("admin") ? [] : [pluginButton(tr("Manage sources"), managePluginSources),
     pluginButton(tr("Add from URL"), (opener) => {
       const org = currentOrg, url = inp("", { placeholder: "https://…" });
       modal(tr("Add plugin from URL"), field(tr("Plugin JSON or ZIP URL"), url), [{ label: tr("Add"), class: "primary", onclick: () => installPlugin("/api/plugins/import", { url: url.value }, async (installed) => {
@@ -8013,7 +8033,7 @@ function pluginActions() {
         await refreshPlugins(tr("Plugin added"));
       }, opener, org) }]);
     }),
-    pluginButton(tr("New collector"), async () => { const org = currentOrg; editPlugin(await api("GET", "/api/plugins/example"), null, org); }));
+    pluginButton(tr("New collector"), async () => { const org = currentOrg; editPlugin(await api("GET", "/api/plugins/example"), null, org); })]);
 }
 
 function pluginsSettings(type = "", focus = "") {
@@ -8029,25 +8049,25 @@ function pluginsSettings(type = "", focus = "") {
   // The status and main action of a plugin; the rest is in its menu.
   const pluginState = (p) => {
     switch (pluginType(p, isInvoiceCollector)) {
-      case "collector": return [count(S.integrations.filter((i) => i.plugin_id === p.id).length, (n) => trn(n, "{0} integration", "{0} integrations", n), tr("No integration")), pluginButton(tr("Add integration"), () => newPluginIntegration(p))];
+      case "collector": return [count(S.integrations.filter((i) => i.plugin_id === p.id).length, (n) => trn(n, "{0} integration", "{0} integrations", n), tr("No integration")), may("integrations:change") ? pluginButton(tr("Add integration"), () => newPluginIntegration(p)) : null];
       case "exporter": {
         if (p.replaced) return [null, null];
         const id = p.definition?.id;
         return [count(S.destinations.filter((d) => d.exporter_id === id).length, (n) => trn(n, "{0} destination", "{0} destinations", n), tr("No destination")),
-          pluginButton(tr("Add destination"), () => newDestination(p.definition))];
+          can("admin") ? pluginButton(tr("Add destination"), () => newDestination(p.definition)) : null];
       }
       case "provider": if (p.kind !== "supplier-data-provider" || !(p.definition?.adapter || p.definition?.wasmAbiVersion)) return [null, null];
       // falls through
       default: {
         const state = pluginStates.org === org ? pluginStates.states.get(p.id) : null;
-        return [state, h("a", { class: "btn sm", href: pluginSetupPath(p.id) }, state?.[2] === "unset" ? tr("Set up") : tr("Settings"))];
+        return [state, !setsUpPlugin(pluginType(p, isInvoiceCollector)) ? null : h("a", { class: "btn sm", href: pluginSetupPath(p.id) }, state?.[2] === "unset" ? tr("Set up") : tr("Settings"))];
       }
     }
   };
   const pluginMenu = (p) => {
     const path = pluginPath(p);
     const items = [
-      p.definition?.wasmAbiVersion ? null : [tr("Edit"), () => editPlugin(p.definition, p)],
+      p.definition?.wasmAbiVersion || !can("admin") ? null : [tr("Edit"), () => editPlugin(p.definition, p)],
       pluginCheckable(p) ? [tr("Check for update"), async () => {
         const result = await api("POST", path + "/check");
         const version = result.latest_version && displayVersion(result.latest_version);
@@ -8057,11 +8077,12 @@ function pluginsSettings(type = "", focus = "") {
           : (version ? tr`Version ${version} available` : blocked ? "" : tr("Plugin is up to date"));
         await refreshPlugins([message, blocked].filter(Boolean).join(" · "));
       }] : null,
-      p.is_modified ? [tr("Reset"), () => previewPlugin(p, "reset")] : null,
+      p.is_modified && can("admin") ? [tr("Reset"), () => previewPlugin(p, "reset")] : null,
       // Other plugins have a source that every organization can install them from.
-      S.orgs.length > 1 && isInvoiceCollector(p) && (p.is_modified || !(p.source_file || (p.source_url && p.source_url !== "demo"))) ? [tr("Copy to another organization"), () => copyPlugin(p)] : null,
-      [tr("Delete"), () => deletePlugin(p), "danger"],
+      can("admin") && S.orgs.length > 1 && isInvoiceCollector(p) && (p.is_modified || !(p.source_file || (p.source_url && p.source_url !== "demo"))) ? [tr("Copy to another organization"), () => copyPlugin(p)] : null,
+      managesPlugin(p) && (can("admin") || !p.connected) ? [tr("Delete"), () => deletePlugin(p), "danger"] : null,
     ].filter(Boolean);
+    if (!items.length) return null;
     return h("button", { class: "icon-btn", title: tr("More actions"), "aria-label": tr`More actions for ${p.name}`, onclick: (event) => {
       const close = popup(event.currentTarget, items.map(([label, action, cls = ""]) => h("button", { class: `mi ${cls}`, onclick: async () => {
         close();
@@ -8092,13 +8113,13 @@ function pluginsSettings(type = "", focus = "") {
       const [label, kind] = count(S.integrations.filter((i) => i.kind === "email").length, (n) => trn(n, "{0} integration", "{0} integrations", n), tr("No integration"));
       rows.push(h("div", { class: "rowi plugin-row" }, h("span", { class: "avatar" }, icon("mail")),
         h("div", { class: "t" }, h("b", {}, tr("Email")), h("div", { class: "d" }, tr("Invoice collector for an IMAP inbox · Included with BillCraft"))),
-        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton(tr("Add integration"), newEmailIntegration))));
+        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), may("integrations:change") ? pluginButton(tr("Add integration"), newEmailIntegration) : null)));
     }
     if ((!type || type === "collector") && matches(tr("Test invoices"), "random sample generator")) {
       const [label, kind] = count(S.integrations.filter((i) => i.kind === "test").length, (n) => trn(n, "{0} integration", "{0} integrations", n), tr("No integration"));
       rows.push(h("div", { class: "rowi plugin-row" }, h("span", { class: "avatar" }, icon("flask")),
         h("div", { class: "t" }, h("b", {}, tr("Test invoices")), h("div", { class: "d" }, tr("Makes random invoices to try BillCraft with · Included with BillCraft"))),
-        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), pluginButton(tr("Add integration"), newTestIntegration))));
+        h("div", { class: "row plugin-actions" }, h("span", { class: `pill ${kind}` }, label), may("integrations:change") ? pluginButton(tr("Add integration"), newTestIntegration) : null)));
     }
     installed.replaceChildren(h("h2", {}, tr("Installed")), rows.length ? h("div", { class: "plugin-list" }, rows) : h("p", { class: "muted" }, tr("No matching installed plugins")));
   };
@@ -8109,7 +8130,7 @@ function pluginsSettings(type = "", focus = "") {
       location.hash = `#/settings/plugins/${type}`;
     } else renderInPlace();
   } });
-  const installButton = (source, p) => pluginButton(tr("Install"), (opener) => installPlugin("/api/plugins/install",
+  const installButton = (source, p) => !may("plugins:change") ? null : pluginButton(tr("Install"), (opener) => installPlugin("/api/plugins/install",
     { source: source.id, file: p.file, version: p.version, sha256: p.sha256 }, () => refreshPlugins(tr("Plugin installed")), opener));
   const drawMissing = () => {
     const rows = (S.state?.missingPlugins ?? []).filter((p) => !type || p.kind === type).map((needed) => {
@@ -8125,7 +8146,7 @@ function pluginsSettings(type = "", focus = "") {
           h("div", { class: "d" }, [PLUGIN_NAMES[needed.kind], needed.used_by.length ? tr`Used by ${needed.used_by.map((use) => use.name || tr("a destination without a name")).join(", ")}` : tr("Set up for this organization")].join(" · ")),
           problem ? h("div", { class: "plugin-incompatible" }, problem) : null),
         h("div", { class: "row plugin-actions" }, h("span", { class: "pill warn" }, tr("Not installed")),
-          ["erp", "ocr"].includes(needed.kind) ? h("a", { class: "btn sm", href: pluginSetupPath(needed.id) }, tr("Settings")) : null, offered && !offered.incompatibility ? installButton(source, offered) : null));
+          ["erp", "ocr"].includes(needed.kind) && setsUpPlugin(needed.kind) ? h("a", { class: "btn sm", href: pluginSetupPath(needed.id) }, tr("Settings")) : null, offered && !offered.incompatibility ? installButton(source, offered) : null));
     }).filter(Boolean);
     missing.style.marginBottom = rows.length ? "24px" : "";
     missing.replaceChildren(...rows.length ? [h("h2", {}, tr("Needed but not installed")),
@@ -8238,7 +8259,8 @@ async function previewPlugin(plugin, operation, selected, group = []) {
       ? tr("Review the changes to the installed definition.")
       : tr("Applying this change replaces your local edits.")),
     updating && group.length && S.orgs.length > 1 ? h("p", {}, tr`Updates it in: ${organizationNames(group)}`) : null,
-    pluginDiff(preview.diff),
+    // The definition of a collector is its code, which only administrators see.
+    preview.diff === undefined ? h("p", {}, preview.new_sites.length ? tr`The new version uses other websites: ${preview.new_sites.join(", ")}` : tr("The new version uses the same websites as before.")) : pluginDiff(preview.diff),
   ].filter(Boolean), [{ label: updating ? tr("Update") : tr("Reset"), class: "primary", onclick: async () => {
     if (group.length > 1) return updatePlugins(group, preview.diff);
     if (updating) {
@@ -8776,7 +8798,7 @@ function supplierSetup(plugin) {
       limit ? field(simulated ? tr`Monthly cap (${charge.currency} minor units, simulated)` : tr`Monthly cap (${charge.currency} minor units)`, limit) : null,
       h("div", { class: "row" }, provider.active ? button(tr("Save options"), () => save(true)) : null, provider.pending_charge ? reconcile : null)),
     provider.active ? null : setupSection("enable", h("div", { class: "row" }, button(tr("Turn on"), () => save(true), "primary"))),
-    setupSection("remove", h("div", { class: "row" }, button(tr("Delete plugin"), () => deletePlugin(plugin), "danger")))));
+    managesPlugin(plugin) ? setupSection("remove", h("div", { class: "row" }, button(tr("Delete plugin"), () => deletePlugin(plugin), "danger"))) : null));
     return status;
   };
   api("GET", "/api/supplier-providers").then((providers) => {
@@ -8966,7 +8988,7 @@ function supplierReview(doc) {
 }
 
 function reconcileCharge(provider, org, otherwise) {
-  if (!can("admin")) return [h("p", {}, trParts`An administrator has to clear a pending charge first. ${otherwise}`)];
+  if (!may("plugins:approve")) return [h("p", {}, trParts`An administrator has to clear a pending charge first. ${otherwise}`)];
   const message = h("p", {});
   const reconcile = h("button", { class: "btn sm", onclick: async () => {
     if (org !== currentOrg) return;
@@ -10136,7 +10158,7 @@ function integrationPage(id) {
   const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Choices loaded") : tr`Loading choices: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Sign-in works") : tr`Sign-in test: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${serverText(lr.message)}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? serverText(lr.message) || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
   const live = (S.run?.live || []).includes(i.id);
   return Object.assign(h("div", { class: "content", style: "max-width:900px" },
-    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, can("admin") ? tr("The settings stay, but nothing is collected until you install it.") : tr("The settings stay, but nothing is collected until an administrator installs it."))) : null,
+    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, may("plugins:change") ? tr("The settings stay, but nothing is collected until you install it.") : tr("The settings stay, but nothing is collected until an administrator installs it."))) : null,
     h("div", { class: "card", style: "padding:0;overflow:hidden" },
       h("div", { class: "row", style: "padding:18px 20px 6px" }, integrationAvatar(i, "avatar"),
         h("b", !changes ? { style: "font-size:17px" } : { style: "font-size:17px;cursor:pointer", title: tr("Rename"), onclick: () => { const n = inp(i.name); modal(tr("Rename"), [field(tr("Name"), n)], [{ label: tr("Save"), class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", changes && icon("pencil")),

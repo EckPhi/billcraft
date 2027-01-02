@@ -145,9 +145,28 @@ fn approve(setup: &Setup, shown: Option<&Value>, address: &str) -> Result<(), Re
         .ok_or(Refused(StatusCode::CONFLICT, message))
 }
 
+/// A variable of the server can hold the key of another organization, so only an administrator
+/// chooses one. The usual variable of the provider is there for everybody.
+fn check_variable(
+    caller: &Option<Extension<Caller>>,
+    saved: &OcrSettings,
+    settings: &OcrSettings,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    let name = settings.key_env.as_str();
+    let usual = crate::payment::default_variable(&settings.plugin);
+    if is_admin(caller) || name.is_empty() || name == saved.key_env || usual == Some(name) {
+        return Ok(());
+    }
+    Err(err(
+        StatusCode::FORBIDDEN,
+        "Only an administrator can choose another environment variable for the key",
+    ))
+}
+
 pub(super) async fn put_settings(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
     Json(mut payload): Json<Value>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
@@ -173,6 +192,14 @@ pub(super) async fn put_settings(
     });
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
+    let outdated = |revision: &Value| *revision != revision_of(&org.payment_ocr);
+    if revision.as_ref().is_some_and(outdated) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Somebody else changed these settings meanwhile. Reload the page",
+        ));
+    }
+    check_variable(&caller, &org.payment_ocr, &settings)?;
     settings.approved_address.clear();
     settings.key_removed = false;
     let mut setup = web
@@ -316,6 +343,7 @@ fn check_entered_key(
 pub(super) async fn test_settings(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
     Json(mut payload): Json<Value>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
@@ -328,6 +356,7 @@ pub(super) async fn test_settings(
     let (entered, shown) = (take("key"), take("address"));
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
+    check_variable(&caller, &org.payment_ocr, &settings)?;
     settings.enabled = true;
     settings.key_removed = false;
     settings
