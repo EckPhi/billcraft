@@ -47,7 +47,7 @@ test('every status, field and orphan reason has a label', () => {
   assert.equal(variants('Orphan').length, 5);
   for (const orphan of variants('Orphan')) assert.doesNotMatch(app.text(app.context.erpLinkContent(link({ orphan }), () => {})), /undefined/);
   const fields = [...rust.slice(rust.indexOf('const FIELDS')).split('];')[0].matchAll(/"(\w+)"/g)].map((match) => match[1]);
-  assert.equal(fields.length, 17);
+  assert.equal(fields.length, 18);
   const changes = fields.map((field) => ({ field, before: null, after: 'x' }));
   assert.doesNotMatch(app.text(app.context.erpLinkContent(link({ changes }), () => {})), /undefined/);
 });

@@ -318,7 +318,7 @@ fn check(
         }
         group = Some(own);
         let value = units(part.share.trim(), digits).filter(|value| *value > 0);
-        let value = value.ok_or_else(|| match basis {
+        let value = value.ok_or(match basis {
             ShareBasis::Percent => {
                 "Enter each share as a percentage above 0, with at most two decimal places"
             }
