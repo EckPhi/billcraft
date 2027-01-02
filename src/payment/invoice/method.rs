@@ -143,10 +143,12 @@ static LABEL: LazyLock<Regex> = LazyLock::new(|| {
 static TRANSFER_NAMES: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[r"\b(?:\w*überweisung|rechnung|vorkasse|vorauskasse|transfer|invoice)\b"])
 });
+static ON_INVOICE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&[r"rechnung|invoice|vorkasse|vorauskasse"]));
 /// "Zahlungsweise: monatlich" says when, not how.
 static INTERVAL: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
-        r"^(?:\w*monatlich|\w*jährlich|quartalsweise|einmalig|monthly|quarterly|yearly|annual\w*)\b",
+        r"^(?:\w*monatlich|\w*jährlich|quartalsweise|einmalig|monthly|quarterly|yearly|annual\w*)\W*$",
     ])
 });
 /// What a label calls a direct debit.
@@ -319,18 +321,30 @@ fn named_otherwise(usual: PaymentMethod, text: &str) -> Option<Against> {
         PaymentMethod::Paid => &PAID_NAMES,
     };
     let lines: Vec<&str> = text.lines().collect();
-    lines.iter().enumerate().find_map(|(at, line)| {
-        let label = LABEL.find(line)?;
+    let labels = lines.iter().enumerate().flat_map(|(at, line)| {
+        let labels = LABEL.find_iter(line);
+        labels.map(move |label| (at, *line, label))
+    });
+    // "Klarna Rechnung" is not paid yet.
+    let fits = |value: &str| fitting.is_match(value) && !ON_INVOICE.is_match(value);
+    let mut labels = labels.map(|(at, line, label)| {
         // The value is beside the label or below it. What comes after it is about something else.
         let has_text = |text: &&str| text.chars().any(char::is_alphanumeric);
-        let beside = Some(&line[label.end()..]).filter(has_text);
-        let value = beside.or_else(|| lines[at + 1..].iter().copied().find(has_text))?;
+        let rest = &line[label.end()..];
+        let below = lines[at + 1..].iter().copied().find(has_text);
+        let value = Some(rest).filter(has_text).or(below)?;
         let value = value.trim_matches(|c: char| !c.is_alphanumeric());
         let value = value.split("  ").next()?;
-        if fitting.is_match(value) || INTERVAL.is_match(value) {
+        if fits(value) || INTERVAL.is_match(value) {
             return None;
         }
         let transfer = TRANSFER_NAMES.is_match(value);
+        // Below the heads of a table, the value is somewhere in the row.
+        let head = !rest.trim_start().starts_with(':');
+        let row = below.filter(|below| head && !below.contains(':'));
+        if !transfer && row.is_some_and(fits) {
+            return None;
+        }
         Some(Against {
             document: if transfer {
                 PaymentMethod::Transfer.key()
@@ -342,7 +356,8 @@ fn named_otherwise(usual: PaymentMethod, text: &str) -> Option<Against> {
                 .take(80)
                 .collect(),
         })
-    })
+    });
+    labels.find_map(|against| against)
 }
 
 /// The document names a way to pay that is none of `PaymentMethod`, or not clearly one.
@@ -715,6 +730,8 @@ mod tests {
                 DirectDebit,
             ),
             ("Zahlungsweise: monatlich", DirectDebit),
+            ("Zahlungsart   Fällig am\nEinzug   05.01.2027", DirectDebit),
+            ("Kundennummer   Zahlungsart\n12345   Einzug", DirectDebit),
             (
                 "Informationen zur alternativen Streitbeilegung",
                 DirectDebit,
@@ -754,6 +771,24 @@ mod tests {
         use PaymentMethod::{DirectDebit, Paid, Transfer};
         let paid = "Der Betrag wurde bereits bezahlt.";
         for (lines, data, method, document) in [
+            (
+                "Zahlungsweise: jährlich per Rechnung",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            (
+                "Zahlungsweise: monatlich   Zahlungsart: Rechnung",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            (
+                "Zahlungsart: PayPal Rechnungskauf",
+                Data::Nothing,
+                Paid,
+                "other",
+            ),
             (
                 "Zahlungsart: Lastschrift",
                 Data::Nothing,
