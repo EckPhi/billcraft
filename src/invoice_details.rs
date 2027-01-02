@@ -30,6 +30,10 @@ field_keys!(Field {
     CreditedInvoice,
     /// One of the keys of `PaymentMethod`.
     PaymentMethod,
+    /// What may be deducted from the total for an early payment ("Skonto"), such as `3%` or `12.50`.
+    Discount,
+    /// The last day on which that is possible.
+    DiscountDate,
 });
 
 /// How an invoice gets paid. Nobody transfers money for the last two.
@@ -54,6 +58,68 @@ impl PaymentMethod {
 
     pub fn of(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|method| method.key() == key)
+    }
+}
+
+/// A cash discount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Discount {
+    /// In thousandths of a percent.
+    Percent(u64),
+    /// In cents.
+    Amount(u64),
+}
+
+impl Discount {
+    /// Reads `3%`, `2,5 %` or `12.50`.
+    pub fn of(raw: &str) -> Option<Self> {
+        let raw = raw.trim().replace(',', ".");
+        let (number, percent) = match raw.strip_suffix('%') {
+            Some(number) => (number.trim_end(), true),
+            None => (&*raw, false),
+        };
+        let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+        let digits = if percent { 3 } else { 2 };
+        let plain = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+        if whole.is_empty()
+            || whole.len() > 9
+            || fraction.len() > digits
+            || number.ends_with('.')
+            || !plain(whole)
+            || !plain(fraction)
+        {
+            return None;
+        }
+        let value: u64 = format!("{whole}{fraction:0<digits$}").parse().ok()?;
+        match percent {
+            _ if value == 0 => None,
+            true => (value < 100_000).then_some(Self::Percent(value)),
+            false => Some(Self::Amount(value)),
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Self::Percent(value) => {
+                let text = format!("{}.{:03}", value / 1000, value % 1000);
+                format!("{}%", text.trim_end_matches('0').trim_end_matches('.'))
+            }
+            Self::Amount(cents) => format!("{}.{:02}", cents / 100, cents % 100),
+        }
+    }
+
+    /// What is left of a total in cents.
+    pub fn reduced(self, total: u64) -> Option<u64> {
+        let less = match self {
+            Self::Percent(value) => {
+                let product = u128::from(total) * u128::from(value);
+                u64::try_from((product + 50_000) / 100_000).ok()?
+            }
+            Self::Amount(cents) => cents,
+        };
+        total
+            .checked_sub(less)
+            .filter(|left| *left > 0 && *left < total)
     }
 }
 field_keys!(ItemField {
@@ -141,6 +207,10 @@ impl Details<String> {
         let mut details: Self = serde_json::from_value(value.clone())?;
         validate(&mut details.fields, |key, raw| match key {
             Field::DueDate => date(raw, "due date"),
+            Field::DiscountDate => date(raw, "end of the cash discount"),
+            Field::Discount => Discount::of(raw).map(Discount::text).context(
+                "Enter the cash discount as a percentage such as 3% or as an amount such as 12.50",
+            ),
             Field::ServiceStart | Field::ServiceEnd => date(raw, "service period"),
             Field::Subtotal | Field::OutstandingBalance | Field::Total => manual_decimal(raw),
             Field::BillingAddress => text(raw, true),
@@ -177,6 +247,13 @@ impl Details<String> {
     /// How a person said that the invoice gets paid.
     pub fn payment_method(&self) -> Option<PaymentMethod> {
         PaymentMethod::of(self.fields.get(&Field::PaymentMethod)?.as_deref()?)
+    }
+
+    /// The cash discount and its last day.
+    pub fn discount(&self) -> Option<(Discount, NaiveDate)> {
+        let value = |key| self.fields.get(&key)?.as_deref();
+        let discount = Discount::of(value(Field::Discount)?)?;
+        Some((discount, value(Field::DiscountDate)?.parse().ok()?))
     }
 
     pub fn changes_period(&self) -> bool {
@@ -441,4 +518,26 @@ pub(crate) fn printed_decimal(raw: &str) -> Option<String> {
     } else {
         format!("{sign}{integer}.{fraction}")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_discount_is_exact() {
+        let left = |raw: &str, total| Discount::of(raw).unwrap().reduced(total);
+        assert_eq!(left("3%", 10_000), Some(9_700));
+        // 2.5 % of 10.10 EUR is 0.2525 EUR.
+        assert_eq!(left("2,5 %", 1_010), Some(985));
+        assert_eq!(left("12.50", 10_000), Some(8_750));
+        assert_eq!(left("12.50", 1_250), None);
+        assert_eq!(left("0.001%", 100), None);
+        for wrong in ["", "%", "0%", "100%", "-3%", "3.", "1.234", "drei", "1e3"] {
+            assert_eq!(Discount::of(wrong), None, "{wrong}");
+        }
+        for (raw, text) in [("3,0%", "3%"), ("2.25 %", "2.25%"), ("5", "5.00")] {
+            assert_eq!(Discount::of(raw).unwrap().text(), text);
+        }
+    }
 }

@@ -112,6 +112,7 @@ impl ExportContext {
                     price_notice_percent: crate::price_notice::PERCENT,
                     price_notice_holds: false,
                     export_pattern: ExportPattern::default(),
+                    payment_accounts: Vec::new(),
                     created_at: chrono::Utc::now(),
                 }),
             classification: Classification::of(Catalog::of(state), doc),

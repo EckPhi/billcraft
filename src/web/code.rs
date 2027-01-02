@@ -4,13 +4,41 @@ use crate::financial::{bank::due, vendors};
 use crate::invoice_details::PaymentMethod;
 use crate::payment::{code, normalize};
 
-pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
-    let doc = payment::document(&web, &headers, &id)?;
+/// Something a person should know about a transfer.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub(super) struct Note {
+    pub text: String,
+    /// It can speak against the payment, so a person has to look at this invoice.
+    pub check: bool,
+}
+
+impl Note {
+    fn info(text: impl Into<String>) -> Self {
+        let (text, check) = (text.into(), false);
+        Self { text, check }
+    }
+    fn check(text: impl Into<String>) -> Self {
+        let (text, check) = (text.into(), true);
+        Self { text, check }
+    }
+}
+
+/// A transfer that nothing speaks against.
+pub(super) struct Offer {
+    pub transfer: code::Transfer,
+    pub due: due::Due,
+    pub notes: Vec<Note>,
+}
+
+/// The transfer to pay an invoice, or the reasons why there is none.
+pub(super) fn offer(
+    web: &Web,
+    doc: &Document,
+) -> Result<Result<Offer, Vec<String>>, (StatusCode, Json<Value>)> {
     let store = &web.app.store;
-    let none = |problems: Vec<String>| Ok(Json(json!({"problems": problems})));
-    let due = due::due(store, &doc.org_id, &doc).map_err(financial::refused)?;
-    if let Some(problem) = unsuitable(store, &doc).or(due.stop.map(str::to_owned)) {
-        return none(vec![problem]);
+    let due = due::due(store, &doc.org_id, doc).map_err(financial::refused)?;
+    if let Some(problem) = unsuitable(store, doc).or(due.stop.map(str::to_owned)) {
+        return Ok(Err(vec![problem]));
     }
     let review = doc.payment_review.as_ref();
     let mut fields = review.map_or_else(BTreeMap::new, |review| review.fields.clone());
@@ -21,7 +49,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         && saved("iban")
         && doc.vendor_id.is_some()
         && !doc.vendor.is_empty()
-        && only_the_vendor(&payment::review_data(&web, &doc)?, &names(store, &doc))
+        && only_the_vendor(&payment::review_data(web, doc)?, &names(store, doc))
     {
         fields.insert("payee".into(), Some(doc.vendor.clone()));
         from_vendor = true;
@@ -31,7 +59,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
     let mut problems = Vec::new();
     if let Some(open) = open.filter(|open| open.currency != "EUR") {
         problems.push(format!(
-            "The open amount in the ERP is in {}, and the code can only have euros.",
+            "The open amount in the ERP is in {}, and only euros can be transferred this way.",
             open.currency
         ));
     }
@@ -43,7 +71,7 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         Ok(transfer) => transfer,
         Err(more) => {
             problems.extend(more);
-            return none(problems);
+            return Ok(Err(problems));
         }
     };
     let mut notes = Vec::new();
@@ -75,45 +103,78 @@ pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String
         }
     }
     if !problems.is_empty() {
-        return none(problems);
+        return Ok(Err(problems));
     }
-    let saved = |name: &str| fields.get(name).is_some_and(Option::is_some);
     if !compared {
-        notes.push("No IBAN is saved for the vendor, so BillCraft could not compare it. Check it before you pay.".into());
+        notes.push(Note::check("No IBAN is saved for the vendor, so BillCraft could not compare it. Check it before you pay."));
     }
     let confirmed = fields.get("amount").and_then(Option::as_deref);
     let confirmed = confirmed.and_then(|amount| normalize("amount", amount));
-    let total = due.total.and_then(|total| code::cents(&total.amount));
+    let total = due.total.as_ref();
+    let total = total.and_then(|total| code::cents(&total.amount));
     // A deposit was settled, or the saved amount itself. BillCraft cannot tell which one.
     let below = confirmed.as_ref().zip(total.as_ref());
     if due.part && below.is_some_and(|(confirmed, total)| code::above(total, confirmed)) {
-        notes.push("A part of the invoice is settled in the ERP, and the saved amount is less than the invoice total. Check whether the saved amount was already paid.".into());
+        notes.push(Note::check("A part of the invoice is settled in the ERP, and the saved amount is less than the invoice total. Check whether the saved amount was already paid."));
     }
     if let Some(open) = open.and_then(|open| code::cents(open.amount)) {
         match confirmed {
-            _ if open != transfer.amount => notes.push(format!(
-                "The ERP has {open} EUR open for this invoice. The code asks for the saved amount."
-            )),
+            _ if open != transfer.amount => notes.push(Note::info(format!(
+                "The ERP has {open} EUR open for this invoice. The transfer has the saved amount."
+            ))),
             Some(confirmed) if confirmed == open => {}
-            Some(confirmed) => notes.push(format!(
-                "The ERP has only {open} EUR open, so the code asks for that instead of the saved {confirmed} EUR."
-            )),
-            None => notes.push("The amount is what the ERP has open.".into()),
+            Some(confirmed) => notes.push(Note::info(format!(
+                "The ERP has only {open} EUR open, so the transfer has that instead of the saved {confirmed} EUR."
+            ))),
+            None => notes.push(Note::info("The amount is what the ERP has open.")),
         }
     }
     if from_vendor {
-        notes.push("No payee is saved, so the code has the name of the vendor.".into());
+        notes.push(Note::info(
+            "No payee is saved, so the transfer has the name of the vendor.",
+        ));
     }
     let method = doc.invoice_details.payment_method();
-    if method.is_none() && collected(&web, &doc)? {
-        notes.push("The invoice mentions direct debit or prior payment. Check whether a transfer is required.".into());
+    if method.is_none() && collected(web, doc)? {
+        notes.push(Note::check("The invoice mentions direct debit or prior payment. Check whether a transfer is required."));
     }
-    if transfer.reference.is_some() && saved("remittance") {
-        notes.push("The remittance text is left out, because a code can have only one of text and reference.".into());
+    if transfer.reference.is_some() && fields.get("remittance").is_some_and(Option::is_some) {
+        notes.push(Note::info("The remittance text is left out, because a transfer can have only one of text and reference."));
     }
+    Ok(Ok(Offer {
+        transfer,
+        due,
+        notes,
+    }))
+}
+
+pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let doc = payment::document(&web, &headers, &id)?;
+    let Offer {
+        transfer,
+        due,
+        mut notes,
+    } = match offer(&web, &doc)? {
+        Ok(offer) => offer,
+        Err(problems) => return Ok(Json(json!({ "problems": problems }))),
+    };
     if transfer.reference.is_none() && transfer.remittance.is_none() {
-        notes.push("No reference is saved, so the code has none.".into());
+        notes.push(Note::info("No reference is saved, so the code has none."));
     }
+    let payment = payment_files::payment(&doc, transfer.clone());
+    let day = web.app.store.read(|state| {
+        let files = payment_files::containing(state, &doc.org_id, &payment);
+        files.last().map(|file| file.written_at.date())
+    });
+    if let Some(day) = day {
+        notes.insert(
+            0,
+            Note::check(format!(
+                "This invoice is in a payment file from {day}. Pay it only once."
+            )),
+        );
+    }
+    let notes: Vec<_> = notes.into_iter().map(|note| note.text).collect();
     let svg = transfer.svg().map_err(|error| {
         eprintln!("Could not draw a payment code: {error:#}");
         err(

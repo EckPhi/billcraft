@@ -44,6 +44,7 @@ billcraft invoices text ID                        # the text of the PDF
 billcraft invoices pdf ID --output invoice.pdf
 billcraft invoices set ID --vendor Acme --number A-1 --date 2026-12-01 \
   --total 120.00 --net 100.00 --taxes 20:100.00:20.00 --currency EUR --tag "Cost center/House"
+billcraft invoices set ID --discount 3% --discount-until 2026-12-12   # cash discount (Skonto)
 billcraft invoices accept ID ID
 
 billcraft questions list                          # Open Issues in the web interface

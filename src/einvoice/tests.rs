@@ -40,11 +40,56 @@ fn both_syntaxes_give_the_same_fields() {
                 }],
                 reference: some(number),
                 credited_invoice: None,
+                discount: None,
                 period: None,
                 items: found.items.clone(),
             }
         );
     }
+}
+
+#[test]
+fn a_cash_discount_counts_only_if_it_is_for_the_whole_total() {
+    let cii = |terms: &str| {
+        let xml = String::from_utf8(fixture("cii-invoice")).unwrap();
+        let end = "</ram:SpecifiedTradePaymentTerms>";
+        assert!(xml.contains(end));
+        parse(xml.replacen(end, &format!("{terms}{end}"), 1).as_bytes())
+            .unwrap()
+            .discount
+    };
+    let terms = |more: &str| {
+        format!("<ram:ApplicableTradePaymentDiscountTerms><ram:BasisPeriodMeasure unitCode=\"DAY\">10</ram:BasisPeriodMeasure>{more}<ram:CalculationPercent>3.00</ram:CalculationPercent></ram:ApplicableTradePaymentDiscountTerms>")
+    };
+    let expected = Some(("3%".to_owned(), "2026-12-11".to_owned()));
+    assert_eq!(cii(&terms("")), expected);
+    let basis = |amount: &str| terms(&format!("<ram:BasisAmount>{amount}</ram:BasisAmount>"));
+    assert_eq!(cii(&basis("120.00")), expected);
+    assert_eq!(cii(&basis("100.00")), None);
+    assert_eq!(cii(&format!("{}{}", terms(""), terms(""))), None);
+
+    let ubl = |note: &str| {
+        let xml = String::from_utf8(fixture("ubl-invoice")).unwrap();
+        let start = xml.find("<cac:PaymentTerms>").map(|at| at + 18);
+        let (at, before, after) = match start {
+            Some(at) => (at, "", ""),
+            None => (
+                xml.find("<cac:TaxTotal>").unwrap(),
+                "<cac:PaymentTerms>",
+                "</cac:PaymentTerms>",
+            ),
+        };
+        let note = format!("{before}<cbc:Note>{note}</cbc:Note>{after}");
+        parse(format!("{}{note}{}", &xml[..at], &xml[at..]).as_bytes())
+            .unwrap()
+            .discount
+    };
+    let line = "#SKONTO#TAGE=14#PROZENT=2.25#";
+    let expected = Some(("2.25%".to_owned(), "2026-12-15".to_owned()));
+    assert_eq!(ubl(line), expected);
+    assert_eq!(ubl(&format!("{line}BASISBETRAG=120.00#")), expected);
+    assert_eq!(ubl(&format!("{line}BASISBETRAG=100.00#")), None);
+    assert_eq!(ubl(&format!("{line}\n#SKONTO#TAGE=7#PROZENT=3.00#")), None);
 }
 
 #[test]

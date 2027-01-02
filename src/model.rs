@@ -1026,6 +1026,9 @@ pub struct Organization {
     pub price_notice_holds: bool,
     #[serde(default)]
     pub export_pattern: ExportPattern,
+    /// The accounts that pay, for payment files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payment_accounts: Vec<crate::payment_file::Account>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1065,6 +1068,8 @@ pub struct State {
     /// Emails that are payment reminders. A PDF has its reminder in the check of its document.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mail_reminders: Vec<crate::payment_reminder::MailReminder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payment_files: Vec<crate::payment_file::PaymentFile>,
     #[serde(default)]
     pub plugins: crate::plugin_store::installed::Plugins,
     #[serde(default)]

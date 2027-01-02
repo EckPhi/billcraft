@@ -34,6 +34,7 @@ mod mcp_tests;
 mod missing_totals;
 mod notifications;
 mod payment;
+mod payment_files;
 mod payment_reminders;
 #[cfg(test)]
 mod payment_tests;
@@ -433,6 +434,19 @@ fn router_with_rescue(
         )
         .route("/api/documents/{id}/payment", get(payment::get))
         .route("/api/documents/{id}/payment-code", get(code::get))
+        .route(
+            "/api/payment-files",
+            get(payment_files::list).post(payment_files::create),
+        )
+        .route(
+            "/api/payment-files/accounts",
+            put(payment_files::save_accounts),
+        )
+        .route("/api/payment-files/{id}/xml", get(payment_files::xml))
+        .route(
+            "/api/payment-files/{id}/take-back",
+            post(payment_files::take_back),
+        )
         .route(
             "/api/documents/{id}/payment/analyze",
             post(payment::analyze),
@@ -1701,6 +1715,7 @@ async fn org_create(State(web): S, sender: Organizer, Json(v): Json<Value>) -> A
         price_notice_percent: crate::price_notice::PERCENT,
         price_notice_holds: false,
         export_pattern: ExportPattern::default(),
+        payment_accounts: Vec::new(),
         created_at: Utc::now(),
     };
     if v.get("name")
@@ -1809,6 +1824,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
             s.vendors.retain(|v| v.org_id != id);
             s.integrations.retain(|i| i.org_id != id);
             s.missed_mails.retain(|mail| mail.org_id != id);
+            s.payment_files.retain(|file| file.org_id != id);
             s.mail_reminders.retain(|mail| mail.org_id != id);
             s.plugins.remove_organization(&id);
             s.destinations.retain(|d| d.org_id != id);

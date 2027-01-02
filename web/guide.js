@@ -49,6 +49,8 @@ const newStops = () => [
     text: tr("You can let an editor install and update plugins. Letting plugins send data is a level of its own.") },
   { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".inbox-list .vendor-block", ".inbox-body .card"), title: tr("Missing fields are marked"),
     text: tr("An open invoice shows which required fields are empty. You can accept it once they are set, including how it is paid.") },
+  { version: "2.18.0", when: can("editor"), path: "#/payments", mark: () => firstShown(".pay-table", ".page-head"), title: tr("Pay several invoices at once"),
+    text: tr("Choose invoices, download one file and upload it to your bank. The list also shows until when a cash discount counts.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */
