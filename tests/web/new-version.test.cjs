@@ -51,15 +51,15 @@ test('a desktop app without a file for this computer is not treated as a server'
 
 function windowBar(lang = 'en') {
   const sent = [], elements = {};
-  const element = () => ({ hidden: false, attrs: {}, children: [], setAttribute(name, value) { this.attrs[name] = value; }, append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; } });
+  const element = () => ({ hidden: false, attrs: {}, children: [], setAttribute(name, value) { this.attrs[name] = value; }, append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; }, focus() { elements.focused = this; }, select() {} });
   const page = fs.readFileSync('web/desktop.html', 'utf8');
   for (const [, tag, id] of page.matchAll(/<(\w+) [^>]*?\bid="([\w-]+)"/g)) elements[id] = Object.assign(element(), { tag });
-  for (const id of ['manage', 'release', 'release-toggle', 'terminal']) elements[id].hidden = true;
+  for (const id of ['manage', 'release', 'release-toggle', 'terminal', 'setup', 'locked']) elements[id].hidden = true;
   const window = { ipc: { postMessage: (text) => sent.push(JSON.parse(text)) } };
   const context = vm.createContext({ window, document: { documentElement: { lang }, querySelectorAll: () => [], getElementById: (id) => elements[id], createElement: element } });
   vm.runInContext(page.slice(page.indexOf('<script>') + 8, page.indexOf('</script>')), context);
   const show = (newer_release, terminal_command = null) => window.updateState({ instances: [], active: null, default_instance: null, message: '', newer_release, terminal_command });
-  return { elements, sent, show };
+  return { elements, sent, show, window };
 }
 
 test('the window bar shows the new version and names only the action', () => {
@@ -132,6 +132,139 @@ test('the window bar has one open panel', () => {
   el['release-toggle'].onclick();
   assert.equal(el.release.hidden, true);
   assert.deepEqual(sent.at(-1), { action: 'manage', open: false });
+});
+
+function setupPopup(state = {}) {
+  const bar = windowBar();
+  const show = (changes) => bar.window.updateState({ instances: [], active: null, default_instance: null, message: '', newer_release: null, lock: null, lock_on: null, locked: false, lock_problem: '', ...state, ...changes });
+  const el = bar.elements;
+  el['setup-form'].elements = { lock: { value: 'yes' } };
+  show();
+  const submit = () => { el['setup-form'].onsubmit({ preventDefault() {} }); return bar.sent.at(-1); };
+  const reply = (command, answer) => bar.window.setup({ attempt: command.attempt, ...answer });
+  const step = () => ['address', 'sign-in', 'code', 'lock'].filter((id) => !el[`step-${id}`].hidden).join();
+  return { ...bar, el, show, submit, reply, step };
+}
+const office = { url: 'https://office.example.com', protected: true, people: true };
+
+test('adding a server asks for its address, the sign-in, a code and the lock', () => {
+  const { el, sent, submit, reply, step } = setupPopup({ lock: 'touch_id' });
+  el['add-server'].onclick();
+  assert.deepEqual([el.setup.hidden, step(), sent.at(-1)], [false, 'address', { action: 'setup', open: true }]);
+  Object.assign(el.url, { value: 'https://office.example.com/' });
+  el.name.value = 'Office';
+  let command = submit();
+  assert.equal(command.action, 'check_server');
+  reply(command, { server: office });
+  assert.equal(step(), 'sign-in');
+  el.person.value = 'Anna';
+  el.password.value = 'secret';
+  command = submit();
+  assert.deepEqual([command.url, command.name, command.password, command.code], [office.url, 'Anna', 'secret', null]);
+  const count = sent.length;
+  submit();
+  assert.equal(sent.length, count, 'a second Enter sends nothing');
+  reply(command, { error: 'Wrong name or password' });
+  assert.equal(el['setup-problem'].textContent, 'Wrong name or password');
+  const wrong = command;
+  command = submit();
+  reply(wrong, { signed_in: true });
+  assert.equal(step(), 'sign-in', 'a late answer changes nothing');
+  reply(command, { needs_code: true });
+  assert.equal(step(), 'code');
+  el.code.value = '123456';
+  command = submit();
+  assert.deepEqual([command.password, command.code], ['secret', '123456']);
+  reply(command, { signed_in: true });
+  assert.deepEqual([step(), el.password.value], ['lock', '']);
+  const signIn = command.attempt;
+  command = submit();
+  assert.equal(command.sign_in, signIn);
+  assert.deepEqual([command.action, command.id, command.name, command.url, command.lock], ['finish', null, 'Office', office.url, true]);
+  reply(command, { error: '' });
+  assert.deepEqual([el['setup-next'].disabled, el['setup-problem'].hidden], [false, true], 'after Cancel in the question of the computer');
+  reply(submit(), { finished: true });
+  assert.equal(el.setup.hidden, true);
+  assert.equal(sent.at(-1).action, 'finish', 'the app closes the popup itself');
+});
+
+test('a new server can use its own sign-in page, and needs a name', () => {
+  const { el, sent, submit, reply, step } = setupPopup({ lock: 'touch_id' });
+  el['add-server'].onclick();
+  Object.assign(el.url, { value: office.url });
+  el.name.value = '  ';
+  submit();
+  assert.deepEqual([sent.at(-1).action, el['setup-problem'].textContent], ['setup', 'Enter a name']);
+  el.name.value = 'Office';
+  reply(submit(), { server: office });
+  assert.equal(el['setup-page'].hidden, false);
+  const slow = submit();
+  el['setup-page'].onclick();
+  reply(slow, { signed_in: true });
+  assert.deepEqual([step(), el['setup-back'].hidden], ['lock', true]);
+  const command = submit();
+  assert.deepEqual([command.action, command.sign_in], ['finish', null]);
+  reply(command, { error: 'The app could not keep the sign-in' });
+  assert.equal(el['setup-back'].hidden, false, 'a failure leaves a way out');
+  el['setup-back'].onclick();
+  assert.equal(el.setup.hidden, true);
+});
+
+test('the popup closes when the app has finished it, also after another click', () => {
+  const { el, submit, reply } = setupPopup({ lock: 'touch_id', lock_on: true });
+  el['add-server'].onclick();
+  Object.assign(el.url, { value: office.url });
+  el.name.value = 'Office';
+  reply(submit(), { server: office });
+  el['setup-page'].onclick();
+  const finish = submit();
+  el['setup-back'].onclick();
+  reply(finish, { finished: true });
+  assert.deepEqual([el.setup.hidden, el.header.inert], [true, false]);
+});
+
+test('the lock is only offered once, and not on a computer that cannot ask', () => {
+  for (const state of [{ lock: null }, { lock: 'windows_hello', lock_on: false }]) {
+    const { window, sent, submit, reply } = setupPopup(state);
+    window.setup({ again: { id: 'a', name: 'Office', server: office } });
+    reply(submit(), { signed_in: true });
+    const { action, id, lock } = sent.at(-1);
+    assert.deepEqual([action, id, lock], ['finish', 'a', null]);
+  }
+});
+
+test('the popup comes back when nobody is signed in, and can be closed', () => {
+  const { el, window, sent, show, step } = setupPopup();
+  window.setup({ again: { id: null, name: '', server: { ...office, people: false } } });
+  assert.deepEqual([step(), el['person-label'].hidden, el['setup-title'].textContent], ['sign-in', true, 'Sign in to Local']);
+  el['setup-back'].onclick();
+  assert.deepEqual([el.setup.hidden, sent.at(-1)], [true, { action: 'setup', open: false }]);
+  show({ locked: true });
+  window.setup({ again: { id: null, name: '', server: office } });
+  assert.equal(el.setup.hidden, true);
+});
+
+test('a server gets a new name without being reached', () => {
+  const { el, sent, show, submit } = setupPopup();
+  show({ instances: [{ id: 'a', name: 'Office', url: office.url }] });
+  el.servers.children[0].children[2].onclick();
+  el.name.value = 'Home';
+  submit();
+  assert.deepEqual(sent.at(-2), { action: 'save', id: 'a', name: 'Home', url: office.url });
+  assert.equal(el.setup.hidden, true);
+});
+
+test('a locked app shows only the lock, and the switch follows the answer of the computer', () => {
+  const { el, sent, show } = setupPopup({ lock: 'mac_password' });
+  show({ locked: true, lock_problem: 'Too many attempts' });
+  assert.deepEqual([el.locked.hidden, el.header.inert, el['locked-problem'].textContent], [false, true, 'Too many attempts']);
+  el.unlock.onclick();
+  assert.deepEqual(sent.at(-1), { action: 'unlock' });
+  show({ lock_on: true });
+  assert.deepEqual([el.locked.hidden, el.header.inert, el['lock-on'].checked], [true, false, true]);
+  el['lock-on'].checked = false;
+  el['lock-on'].onchange();
+  assert.deepEqual([sent.at(-1), el['lock-on'].checked], [{ action: 'lock', on: false }, true]);
 });
 
 test('polling replaces only the notice, and only when it changes', () => {

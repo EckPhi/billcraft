@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; frame-src 'none'; connect-src 'none'">
 <title>BillCraft instances</title>
 <style>
-:root { color-scheme: light dark; font: 13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background: #fafaf9; color: #1c1917; --border: #e7e5e4; --bg: #fff; --muted: #78716c; }
+:root { color-scheme: light dark; font: 13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background: #fafaf9; color: #1c1917; --border: #e7e5e4; --bg: #fff; --muted: #78716c; --cover: #e7e5e4; }
 * { box-sizing: border-box; }
 body { margin: 0; }
 header { height: 48px; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
@@ -28,15 +28,27 @@ select { max-width: 220px; }
 h1 { font-size: 16px; margin: 0 0 12px; }
 .row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 label { display: grid; gap: 5px; }
-form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr) auto; gap: 10px; align-items: end; margin-top: 16px; }
+main { position: fixed; inset: 48px 0 0; display: grid; place-items: center; padding: 16px; overflow: auto; background: var(--cover); }
+.card { width: 400px; max-width: 100%; padding: 22px 24px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 12px 36px #0003; }
+.card h1 { margin: 0 0 4px; }
+.card label { margin-top: 12px; font-weight: 500; }
+.card label.choice { display: flex; gap: 10px; align-items: flex-start; padding: 11px 12px; border: 1px solid var(--border); border-radius: 9px; cursor: pointer; font-weight: 400; }
+.choice:has(:checked) { border-color: #34a86e; }
+.choice .hint { display: block; margin: 2px 0 0; }
+.card .end { justify-content: flex-end; margin: 18px 0 0; }
+.link { margin-right: auto; padding-inline: 0; border-color: transparent; background: none; color: var(--muted); text-decoration: underline; }
+.link:hover { border-color: transparent; }
+.center { text-align: center; }
+.center .primary { margin-top: 8px; }
+[role="alert"] { color: #b91c1c; margin: 12px 0 0; overflow-wrap: anywhere; }
 .list { max-height: 105px; overflow: auto; }
 .url { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .hint { color: var(--muted); margin: 8px 0; }
-@media (prefers-color-scheme: dark) { #terminal-problem { color: #f87171; } :root { background: #151312; color: #fafaf9; --border: #292524; --bg: #1c1917; --muted: #a8a29e; } }
+@media (prefers-color-scheme: dark) { #terminal-problem, [role="alert"] { color: #f87171; } :root { background: #151312; color: #fafaf9; --border: #292524; --bg: #1c1917; --muted: #a8a29e; --cover: #0c0a09; } }
 </style>
 </head>
 <body>
-<header>
+<header id="header">
 <strong>BillCraft</strong>
 <select id="instances" aria-label="Active instance"><option value="">Local</option></select>
 <button id="reload" title="Reload the current instance">Reload</button>
@@ -49,12 +61,8 @@ form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr)
 <h1>Instances</h1>
 <div class="row"><label for="default">Open at startup</label><select id="default"><option value="">Local</option></select></div>
 <div id="servers" class="list"></div>
-<form id="server-form">
-<label>Server name<input id="name" required maxlength="100" placeholder="My server"></label>
-<label>Address<input id="url" type="url" required placeholder="https://billcraft.example.com"></label>
-<button type="submit" id="save">Add server</button>
-</form>
-<p class="hint">Servers open in this window. Sign in using their usual login page.</p>
+<div class="row"><button id="add-server" class="primary">Add server</button></div>
+<div id="lock-row" class="row" hidden><input type="checkbox" id="lock-on"><label for="lock-on" id="lock-label"></label></div>
 </section>
 <section id="release" hidden aria-label="New version">
 <h1 id="release-title"></h1>
@@ -71,6 +79,30 @@ form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr)
 <div class="row"><button id="terminal-add" class="primary"></button><button id="terminal-remove">Remove command</button><button id="terminal-help">Show instructions</button></div>
 <p id="terminal-hint" class="hint"></p>
 </section>
+<main id="setup" hidden role="dialog" aria-modal="true" aria-labelledby="setup-title">
+<form id="setup-form" class="card">
+<h1 id="setup-title"></h1>
+<p id="setup-text" class="hint"></p>
+<div id="step-address">
+<label>Address<input id="url" type="url" required placeholder="https://billcraft.example.com"></label>
+<label>Name in this app<input id="name" required maxlength="100" placeholder="My server"></label>
+</div>
+<div id="step-sign-in">
+<label id="person-label">Name<input id="person" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<label>Password<input id="password" type="password" required maxlength="1000"></label>
+</div>
+<div id="step-code"><label>Code<input id="code" required maxlength="40" autocomplete="off" spellcheck="false"></label></div>
+<div id="step-lock">
+<label class="choice"><input type="radio" name="lock" value="yes" checked><span><b id="lock-yes"></b><span id="lock-hint" class="hint"></span></span></label>
+<label class="choice"><input type="radio" name="lock" value="no"><span><b>Don’t ask</b><span class="hint">Anyone who uses your account on this computer can open it.</span></span></label>
+</div>
+<p id="setup-problem" role="alert" hidden></p>
+<div class="row end"><button type="button" id="setup-page" class="link">Use the server’s own page</button><button type="button" id="setup-back"></button><button id="setup-next" class="primary"></button></div>
+</form>
+</main>
+<main id="locked" hidden>
+<div class="card center"><h1>BillCraft is locked</h1><p id="locked-text" class="hint"></p><p id="locked-problem" role="alert" hidden></p><button id="unlock" class="primary">Unlock</button></div>
+</main>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -85,14 +117,48 @@ const TEXTS = { de: {
   "Instances": "Instanzen",
   "Instance settings": "Einstellungen der Instanzen",
   "Open at startup": "Beim Start öffnen",
-  "Server name": "Name des Servers",
   "My server": "Mein Server",
   "Address": "Adresse",
   "Add server": "Server hinzufügen",
   "Save server": "Server speichern",
   "Edit": "Bearbeiten",
   "Remove": "Entfernen",
-  "Servers open in this window. Sign in using their usual login page.": "Server öffnen sich in diesem Fenster. Melden Sie sich dort wie gewohnt an.",
+  "Name in this app": "Name in dieser App",
+  "Name": "Name",
+  "Password": "Passwort",
+  "Code": "Code",
+  "Add a server": "Server hinzufügen",
+  "Edit server": "Server bearbeiten",
+  "BillCraft checks the address before you go on.": "BillCraft prüft die Adresse, bevor es weitergeht.",
+  "Sign in to {0}": "Bei {0} anmelden",
+  "{0}. The app keeps the sign-in, not your password.": "{0}. Die App merkt sich die Anmeldung, nicht Ihr Passwort.",
+  "{0}. Enter the password of this server.": "{0}. Geben Sie das Passwort dieses Servers ein.",
+  "Enter the code from your authenticator app, or one of your recovery codes.": "Geben Sie den Code aus Ihrer Authenticator-App oder einen Ihrer Wiederherstellungscodes ein.",
+  "Who may open BillCraft on this computer?": "Wer darf BillCraft auf diesem Computer öffnen?",
+  "You can change this later under Instances.": "Sie können das später unter Instanzen ändern.",
+  "Ask for Touch ID": "Nach Touch ID fragen",
+  "Ask for the Mac password": "Nach dem Mac-Passwort fragen",
+  "Ask for Windows Hello": "Nach Windows Hello fragen",
+  "At each start. Your Mac password works too.": "Bei jedem Start. Ihr Mac-Passwort geht auch.",
+  "At each start.": "Bei jedem Start.",
+  "At each start, with your face, finger or PIN.": "Bei jedem Start, mit Gesicht, Finger oder PIN.",
+  "Ask for Touch ID at each start": "Bei jedem Start nach Touch ID fragen",
+  "Ask for the Mac password at each start": "Bei jedem Start nach dem Mac-Passwort fragen",
+  "Ask for Windows Hello at each start": "Bei jedem Start nach Windows Hello fragen",
+  "Don’t ask": "Nicht fragen",
+  "Anyone who uses your account on this computer can open it.": "Alle, die Ihr Benutzerkonto auf diesem Computer verwenden, können es öffnen.",
+  "Use the server’s own page": "Seite des Servers verwenden",
+  "Enter a name": "Geben Sie einen Namen ein",
+  "Cancel": "Abbrechen",
+  "Back": "Zurück",
+  "Continue": "Weiter",
+  "Sign in": "Anmelden",
+  "Open {0}": "{0} öffnen",
+  "BillCraft is locked": "BillCraft ist gesperrt",
+  "Use Touch ID or your Mac password.": "Verwenden Sie Touch ID oder Ihr Mac-Passwort.",
+  "Use your Mac password.": "Verwenden Sie Ihr Mac-Passwort.",
+  "Use Windows Hello.": "Verwenden Sie Windows Hello.",
+  "Unlock": "Entsperren",
   "New version": "Neue Version",
   "Release notes": "Neuigkeiten der Version",
   "Download": "Herunterladen",
@@ -125,7 +191,6 @@ for (const el of document.querySelectorAll("title, body *:not(script)")) {
   for (const node of el.childNodes) if (node.nodeType === 3 && node.data.trim()) node.data = tr(node.data.trim());
 }
 const send = command => window.ipc.postMessage(JSON.stringify(command));
-let editing = null;
 let shownRelease = null;
 let state = { instances: [], active: null, default_instance: null };
 function option(value, text) { const el = document.createElement("option"); el.value = value || ""; el.textContent = text; return el; }
@@ -150,13 +215,15 @@ window.updateState = next => {
     } else if (!$("release").hidden) showPanel(null);
   }
   if (state.terminal_command) showTerminalCommand(state.terminal_command);
-  $("status").textContent = state.message;
-  $("status").title = state.message;
+  showLock();
+  const message = [state.message, state.lock_notice].filter(Boolean).join(" ");
+  $("status").textContent = message;
+  $("status").title = message;
   $("servers").replaceChildren(...state.instances.map(p => {
     const row = document.createElement("div"); row.className = "row";
     const name = document.createElement("b"); name.textContent = p.name;
     const url = document.createElement("span"); url.className = "url"; url.textContent = p.url; url.title = p.url;
-    row.append(name, url, button(tr("Edit"), () => { editing = p.id; $("name").value = p.name; $("url").value = p.url; $("save").textContent = tr("Save server"); $("name").focus(); }), button(tr("Remove"), () => send({ action: "remove", id: p.id })));
+    row.append(name, url, button(tr("Edit"), () => openSetup({ id: p.id, name: p.name, url: p.url })), button(tr("Remove"), () => send({ action: "remove", id: p.id })));
     return row;
   }));
 };
@@ -198,10 +265,129 @@ $("terminal-remove").onclick = () => send({ action: "change_path", add: false })
 $("terminal-help").onclick = () => send({ action: "terminal_help" });
 // This page has no secure address, so the newer clipboard functions are missing.
 $("terminal-copy").onclick = () => { $("terminal-folder").select(); document.execCommand("copy"); };
-$("server-form").onsubmit = e => {
+// What this computer asks for before the app opens.
+const LOCKS = {
+  touch_id: { label: tr("Ask for Touch ID at each start"), choice: tr("Ask for Touch ID"), hint: tr("At each start. Your Mac password works too."), locked: tr("Use Touch ID or your Mac password.") },
+  mac_password: { label: tr("Ask for the Mac password at each start"), choice: tr("Ask for the Mac password"), hint: tr("At each start."), locked: tr("Use your Mac password.") },
+  windows_hello: { label: tr("Ask for Windows Hello at each start"), choice: tr("Ask for Windows Hello"), hint: tr("At each start, with your face, finger or PIN."), locked: tr("Use Windows Hello.") },
+};
+function showLock() {
+  const lock = LOCKS[state.lock];
+  $("lock-row").hidden = !lock;
+  $("lock-label").textContent = lock ? lock.label : "";
+  $("lock-on").checked = !!state.lock_on;
+  $("lock-yes").textContent = lock ? lock.choice : "";
+  $("lock-hint").textContent = lock ? lock.hint : "";
+  $("locked").hidden = !state.locked;
+  $("locked-text").textContent = lock ? lock.locked : "";
+  $("locked-problem").hidden = !state.lock_problem;
+  $("locked-problem").textContent = state.lock_problem || "";
+  $("header").inert = !!state.locked || !!setup;
+}
+// The computer asks first, and the next state then shows the result.
+$("lock-on").onchange = () => { const on = $("lock-on").checked; $("lock-on").checked = !on; send({ action: "lock", on }); };
+$("unlock").onclick = () => send({ action: "unlock" });
+
+// The popup that adds a server and signs in. Without `step`, no popup is open.
+let setup = null;
+let attempts = 0;
+const host = url => { try { return new URL(url).host; } catch { return url; } };
+function openSetup(next) {
+  for (const id of ["manage", "release", "terminal"]) { $(id).hidden = true; $(`${id}-toggle`).setAttribute("aria-expanded", "false"); }
+  setup = { step: "address", ...next };
+  $("name").value = setup.name || "";
+  $("url").value = setup.url || "";
+  for (const id of ["person", "password", "code"]) $(id).value = "";
+  $("setup").hidden = false;
+  send({ action: "setup", open: true });
+  showStep(setup.step);
+}
+function closeSetup(finished) {
+  setup = null;
+  attempts++;
+  $("password").value = $("code").value = "";
+  $("setup").hidden = true;
+  $("header").inert = false;
+  // The app closes the popup itself when it is finished.
+  if (!finished) send({ action: "setup", open: false });
+}
+function showStep(step) {
+  setup.step = step;
+  const name = setup.name || tr("Local");
+  const people = setup.server && setup.server.people;
+  for (const id of ["address", "sign-in", "code", "lock"]) $(`step-${id}`).hidden = id !== step;
+  // A hidden field that is required would block the form.
+  for (const [id, where] of [["url", "address"], ["name", "address"], ["password", "sign-in"], ["code", "code"]]) $(id).disabled = where !== step;
+  $("person-label").hidden = !people;
+  $("setup-title").textContent = step === "address" ? setup.id ? tr("Edit server") : tr("Add a server") : step === "lock" ? tr("Who may open BillCraft on this computer?") : tr("Sign in to {0}", name);
+  $("setup-text").textContent = step === "address" ? tr("BillCraft checks the address before you go on.")
+    : step === "code" ? tr("Enter the code from your authenticator app, or one of your recovery codes.")
+    : step === "lock" ? tr("You can change this later under Instances.")
+    : people ? tr("{0}. The app keeps the sign-in, not your password.", host(setup.server.url)) : tr("{0}. Enter the password of this server.", host(setup.server.url));
+  $("setup-back").textContent = step === "address" || step === "lock" || step === "sign-in" && setup.again ? tr("Cancel") : tr("Back");
+  // Nothing is left to go back to once the person is signed in.
+  $("setup-back").hidden = step === "lock";
+  // For a passkey, which this popup cannot ask for. A saved server shows its page after Cancel.
+  $("setup-page").hidden = step !== "sign-in" || !!setup.again;
+  $("setup-next").textContent = step === "lock" ? tr("Open {0}", name) : step === "address" ? setup.id ? tr("Save server") : tr("Continue") : tr("Sign in");
+  working(false);
+  const first = { address: "url", "sign-in": people ? "person" : "password", code: "code" }[step];
+  if (first) $(first).focus(); else $("setup-next").focus();
+  $("header").inert = true;
+}
+function working(busy, problem = "") {
+  $("setup-next").disabled = busy;
+  $("setup-problem").hidden = !problem;
+  $("setup-problem").textContent = problem;
+}
+function request(command) {
+  working(true);
+  send({ ...command, attempt: ++attempts });
+}
+/** After the sign-in, or at once if the server asks for none. */
+function signedIn() {
+  if (LOCKS[state.lock] && typeof state.lock_on !== "boolean") showStep("lock"); else finish(null);
+}
+const finish = lock => request({ action: "finish", id: setup.again ? setup.id : null, name: setup.name, url: setup.server.url, sign_in: setup.signIn || null, lock });
+window.setup = reply => {
+  // The page in the window has nobody signed in.
+  if (reply.again) {
+    if (!setup && !state.locked) openSetup({ step: "sign-in", again: true, ...reply.again });
+    return;
+  }
+  // The app has already closed the popup, also if this answers an older attempt.
+  if (reply.finished) { if (setup) closeSetup(true); return; }
+  if (!setup || reply.attempt !== attempts) return;
+  if (reply.server) {
+    setup.server = reply.server;
+    if (setup.id) { send({ action: "save", id: setup.id, name: setup.name, url: reply.server.url }); closeSetup(); }
+    else if (reply.server.protected) showStep("sign-in"); else signedIn();
+  } else if (reply.signed_in) { setup.signIn = reply.attempt; $("password").value = $("code").value = ""; signedIn(); }
+  else if (reply.needs_code) { $("code").value = ""; showStep("code"); }
+  else { working(false, reply.error); if (reply.error && setup.step === "lock") $("setup-back").hidden = false; if (setup.step === "code") $("code").select(); }
+};
+$("add-server").onclick = () => openSetup({});
+$("setup-back").onclick = () => {
+  attempts++;
+  if (setup.step === "code") showStep("sign-in");
+  else if (setup.step === "sign-in" && !setup.again) showStep("address");
+  else closeSetup();
+};
+$("setup-page").onclick = () => { attempts++; setup.signIn = null; $("password").value = ""; signedIn(); };
+$("setup").onkeydown = e => { if (e.key === "Escape" && !$("setup-back").hidden) closeSetup(); };
+$("setup-form").onsubmit = e => {
   e.preventDefault();
-  send({ action: "save", id: editing, name: $("name").value, url: $("url").value });
-  editing = null; e.target.reset(); $("save").textContent = tr("Add server");
+  if ($("setup-next").disabled) return;
+  const signIn = code => request({ action: "sign_in", url: setup.server.url, name: setup.server.people ? $("person").value : "", password: $("password").value, code });
+  if (setup.step === "address") {
+    setup.name = $("name").value.trim();
+    if (!setup.name) return working(false, tr("Enter a name"));
+    // A new name does not need the server.
+    if (setup.id && $("url").value === setup.url) { send({ action: "save", id: setup.id, name: setup.name, url: setup.url }); return closeSetup(); }
+    request({ action: "check_server", url: $("url").value });
+  } else if (setup.step === "sign-in") signIn(null);
+  else if (setup.step === "code") signIn($("code").value);
+  else finish($("setup-form").elements.lock.value === "yes");
 };
 send({ action: "ready" });
 </script>

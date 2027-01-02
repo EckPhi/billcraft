@@ -18,6 +18,16 @@ pub struct Profiles {
     /// The command for the terminal. Known once its panel was opened.
     #[cfg(feature = "desktop")]
     pub terminal_command: Option<crate::terminal_command::Status>,
+    /// What this computer can ask for before the app opens.
+    #[cfg(feature = "desktop")]
+    pub lock: Option<crate::desktop_lock::Lock>,
+    /// Whether it asks. None until someone chose.
+    pub lock_on: Option<bool>,
+    /// Nobody has answered yet, so the window shows nothing else.
+    pub locked: bool,
+    pub lock_problem: String,
+    /// Why the app opened without asking. It stays beside all other messages.
+    pub lock_notice: String,
     /// The language of the system, for the message.
     #[serde(skip)]
     pub language: &'static str,
@@ -42,6 +52,12 @@ impl Profiles {
             newer_release: None,
             #[cfg(feature = "desktop")]
             terminal_command: None,
+            #[cfg(feature = "desktop")]
+            lock: None,
+            lock_on: store.read(|s| s.settings.desktop_lock),
+            locked: false,
+            lock_problem: String::new(),
+            lock_notice: String::new(),
             language: "en",
             store,
         };
@@ -63,6 +79,8 @@ impl Profiles {
     pub fn state(&self) -> Result<serde_json::Value> {
         let mut state = serde_json::to_value(self)?;
         state["message"] = translate(self.language, &self.message).into();
+        state["lock_problem"] = translate(self.language, &self.lock_problem).into();
+        state["lock_notice"] = translate(self.language, &self.lock_notice).into();
         if let Some(problem) = state.pointer_mut("/terminal_command/problem") {
             if let Some(text) = problem.as_str() {
                 *problem = translate(self.language, text).into();
@@ -141,6 +159,11 @@ impl Profiles {
         Ok(())
     }
 
+    pub fn set_lock(&mut self, on: bool) {
+        self.lock_on = Some(on);
+        self.store.update(|s| s.settings.desktop_lock = Some(on));
+    }
+
     pub fn set_default(&mut self, id: Option<String>) -> Result<()> {
         if let Some(id) = &id {
             self.find(id)?;
@@ -187,6 +210,18 @@ mod tests {
             show("de", "Saved as C:\\Users\\a\\R-1.pdf."),
             "Gespeichert als C:\\Users\\a\\R-1.pdf."
         );
+    }
+
+    #[test]
+    fn the_lock_is_undecided_until_someone_chooses_and_stays_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let mut profiles = Profiles::new(store.clone());
+        assert_eq!(profiles.lock_on, None);
+        for on in [true, false] {
+            profiles.set_lock(on);
+            assert_eq!(Profiles::new(store.clone()).lock_on, Some(on));
+        }
     }
 
     #[test]
