@@ -30,6 +30,17 @@ pub(crate) fn user_data_dir() -> PathBuf {
     }
 }
 
+/// This app, also if it was started through the link. macOS names the link then.
+pub(crate) fn program() -> std::io::Result<PathBuf> {
+    let program = std::env::current_exe()?;
+    // Windows has no link, and would answer with a path that people cannot use.
+    if cfg!(windows) {
+        return Ok(program);
+    }
+    // An update can have replaced the file while it runs.
+    Ok(program.canonicalize().unwrap_or(program))
+}
+
 pub struct Options {
     pub serve_only: bool,
     pub data_dir: PathBuf,
