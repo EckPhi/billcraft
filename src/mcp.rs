@@ -1,6 +1,7 @@
 //! Opt-in Streamable HTTP MCP at /mcp on the main web server.
-//! No separate listener or background task is needed. The bearer secret lives
-//! outside serializable settings/backups, in a private file created on first enable.
+//! No separate listener or background task is needed. People use their own keys. The shared token
+//! lives outside serializable settings/backups, in a private file. Only a server without people
+//! gets a new one.
 use crate::{cdp::Browser, runner::App};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use axum::{
@@ -29,6 +30,21 @@ pub struct Enabled {
     active: watch::Sender<bool>,
 }
 
+impl Enabled {
+    fn new(app: &Arc<App>, token: Option<String>) -> Self {
+        let (active, rx) = watch::channel(true);
+        Self {
+            connection: Arc::new(Connection {
+                app: Arc::downgrade(app),
+                token,
+                active: rx,
+                requests: Semaphore::new(4),
+            }),
+            active,
+        }
+    }
+}
+
 impl Drop for Enabled {
     fn drop(&mut self) {
         let _ = self.active.send(false);
@@ -38,6 +54,7 @@ impl Drop for Enabled {
 impl Control {
     pub fn status(&self) -> Value {
         match &self.enabled {
+            // Without a token, only the keys of people work.
             Some(r) => json!({"running":true,"url":"/mcp","token":r.connection.token}),
             None => json!({"running":false}),
         }
@@ -47,17 +64,33 @@ impl Control {
         if !enabled || self.enabled.is_some() {
             return Ok(None);
         }
-        let token = read_token(app)?;
-        let (active, rx) = watch::channel(true);
-        Ok(Some(Enabled {
-            connection: Arc::new(Connection {
-                app: Arc::downgrade(app),
-                token,
-                active: rx,
-                requests: Semaphore::new(4),
-            }),
-            active,
-        }))
+        let token = match read_token(app) {
+            // Keys work without it.
+            Err(error) if app.store.has_people()? => {
+                eprintln!("Could not read the shared MCP token: {error:#}");
+                None
+            }
+            token => token?,
+        };
+        Ok(Some(Enabled::new(app, token)))
+    }
+
+    /// Ends the access with the shared token. A server without people gets a new one, because keys
+    /// belong to people.
+    pub fn forget_token(&mut self, app: &Arc<App>) -> Result<()> {
+        let has_people = app.store.has_people()?;
+        match std::fs::remove_file(app.store.dir.join("mcp-token")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        if self.enabled.is_some() {
+            let token = match has_people {
+                true => None,
+                false => read_token(app)?,
+            };
+            self.enabled = Some(Enabled::new(app, token));
+        }
+        Ok(())
     }
 
     pub fn apply(&mut self, enabled: bool, prepared: Option<Enabled>) {
@@ -78,7 +111,7 @@ pub async fn initialize(app: Arc<App>) -> Result<()> {
 }
 
 /// This route intentionally sits outside the web-session/API credential middleware.
-/// Its dedicated bearer token is authoritative even on a password-protected server.
+/// It checks the key of a person, or the shared token from before keys belonged to people.
 pub fn router<S: Clone + Send + Sync + 'static>(app: Arc<App>) -> Router<S> {
     Router::new()
         .route("/mcp", post(message))
@@ -86,7 +119,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(app: Arc<App>) -> Router<S> {
         .route_layer(middleware::from_fn_with_state(app, authorize))
 }
 
-fn read_token(app: &App) -> Result<String> {
+fn read_token(app: &App) -> Result<Option<String>> {
     use std::io::Write;
     let path = app.store.dir.join("mcp-token");
     match std::fs::read_to_string(&path) {
@@ -95,9 +128,12 @@ fn read_token(app: &App) -> Result<String> {
                 token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()),
                 "Invalid MCP token file"
             );
-            Ok(token)
+            Ok(Some(token))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if app.store.has_people()? {
+                return Ok(None);
+            }
             let mut random = [0; 32];
             getrandom::fill(&mut random).map_err(|_| anyhow!("Could not generate MCP token"))?;
             let token = crate::store::hex(&random);
@@ -109,7 +145,7 @@ fn read_token(app: &App) -> Result<String> {
                 options.mode(0o600);
             }
             options.open(path)?.write_all(token.as_bytes())?;
-            Ok(token)
+            Ok(Some(token))
         }
         Err(e) => Err(e.into()),
     }
@@ -117,9 +153,14 @@ fn read_token(app: &App) -> Result<String> {
 
 struct Connection {
     app: Weak<App>,
-    token: String,
+    token: Option<String>,
     active: watch::Receiver<bool>,
     requests: Semaphore,
+}
+
+/// Compares without telling by its time where two secrets differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
 }
 
 async fn authorize(State(app): State<Arc<App>>, mut req: Request, next: Next) -> Response {
@@ -141,20 +182,22 @@ async fn authorize(State(app): State<Arc<App>>, mut req: Request, next: Next) ->
     if req.headers().contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let expected = format!("Bearer {}", connection.token);
-    let supplied = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .map(|h| h.as_bytes())
-        .unwrap_or_default();
-    let same = supplied.len() == expected.len()
-        && supplied
-            .iter()
-            .zip(expected.as_bytes())
-            .fold(0u8, |d, (a, b)| d | (a ^ b))
-            == 0;
-    if !same {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let supplied = req.headers().get(header::AUTHORIZATION);
+    let supplied = supplied.and_then(|value| value.to_str().ok());
+    let supplied = supplied.and_then(|value| value.strip_prefix("Bearer "));
+    let Some(supplied) = supplied.filter(|token| !token.is_empty() && token.len() <= 4096) else {
+        return (StatusCode::UNAUTHORIZED, "Send a key as a bearer token").into_response();
+    };
+    let shared = connection.token.as_deref();
+    if !shared.is_some_and(|token| same(token.as_bytes(), supplied.as_bytes())) {
+        match app.store.refuses_plugin_development(supplied) {
+            Ok(None) => {}
+            Ok(Some(reason)) => return (StatusCode::UNAUTHORIZED, reason).into_response(),
+            Err(error) => {
+                eprintln!("Could not check a key for plugin development: {error:#}");
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
     }
     if req
         .headers()

@@ -20,7 +20,9 @@ for authoring guidance and the edit, run, and browser-debugging workflow.
 
 1. Open **Settings → Server → Plugin development (MCP)**.
 2. Check **Enable MCP server** and click **Save**.
-3. Copy the displayed client configuration into your MCP client. The transport is
+3. [Create a key](#your-key) with the permission **Plugin development (MCP)**. A server without sign-in has no keys and shows
+   a token instead.
+4. Copy the displayed client configuration into your MCP client, and replace `YOUR_KEY`. The transport is
    [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports),
    with a bearer token in the `Authorization` header. For example:
 
@@ -29,7 +31,7 @@ for authoring guidance and the edit, run, and browser-debugging workflow.
      "mcpServers": {
        "billcraft-plugins": {
          "url": "http://localhost:8080/mcp",
-         "headers": { "Authorization": "Bearer <token from settings>" }
+         "headers": { "Authorization": "Bearer <your key>" }
        }
      }
    }
@@ -47,9 +49,13 @@ the `Authorization` and `MCP-Protocol-Version` headers and the POST response.
 Settings builds the connection URL from the web address you are using, including
 any installation prefix. For remote clients, use HTTPS or a private tunnel.
 
-MCP requires its dedicated bearer token even when the web interface is password
-protected or has password protection disabled. Web sign-in cookies and ordinary
-scoped API credentials cannot authorize MCP calls. Browser-origin requests are rejected.
+### Your key
+
+Each person uses an own key with the permission **Plugin development (MCP)**: click your name at the bottom of the
+sidebar, and choose **New key**. Only administrators can give this permission, only to a key for all organizations,
+because these share the plugins, and it needs the switch **Settings → Server → Programs may read and change settings**.
+Removing the key, or the rights of its owner, ends the access at once. Web sign-in cookies and keys without this
+permission cannot use MCP. Browser-origin requests are rejected.
 
 Uncheck **Enable MCP server** and save to deactivate the endpoint and cancel outstanding
 MCP requests. Existing collection runs continue normally. Enablement is saved, so an
@@ -58,10 +64,14 @@ and shown as **Stopped** in settings. Existing installations retain their enable
 setting and token; the old separate MCP port is ignored. Update previously configured
 MCP clients to use the main web server's `/mcp` URL.
 
-The token is generated on first enable and saved in `mcp-token` in the data folder
-(permissions `0600` on Unix). It stays stable across restarts and toggles. It is not
-stored in settings or included in application backups. To rotate it, disable MCP,
-delete that file, enable MCP again, and update your client configuration.
+### The shared token
+
+Before version 2.17.0, all MCP clients used one token from **Settings → Server**. It belongs to nobody, and no permission limits
+it. It keeps working after an update, until an administrator removes it there. Do this once your clients use keys.
+
+A server on which nobody signs in has no keys, so it still makes such a token when you enable MCP, and **Client
+configuration** contains it. It keeps working when people get a sign-in later, so remove it then. It is saved in `mcp-token` in the data folder (permissions `0600` on Unix), and not in
+settings or backups. To replace it, disable MCP, delete that file and enable MCP again.
 
 ## Development workflow
 
@@ -90,6 +100,6 @@ delete that file, enable MCP again, and update your client configuration.
 8. Use `run_stop`, wait for the run to stop, edit with `plugin_save`, and rerun. A run
    uses the plugin definition loaded when it started; editing is blocked during runs.
 
-The token grants development access across the instance, including signed-in pages,
-JavaScript execution, plugin edits, run logs, and collection. Treat it as a password.
-Ordinary scoped automation API credentials do not authorize MCP access.
+This permission grants development access across the instance, including signed-in pages,
+JavaScript execution, plugin edits, run logs, and collection. A plugin also decides what happens with the saved
+passwords of its integrations. So only give it to programs that you trust with these accounts.

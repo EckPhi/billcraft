@@ -137,7 +137,7 @@ test('no sentence in the web interface is left without a translation function', 
   const known = new Set(texts(source).flatMap(({ key, one }) => [key, one]));
   // The server sends these, and the code compares them.
   const server = ['Unknown organization', 'Needs sign-in'];
-  const code = ['Bearer ${s.mcp.token}'];
+  const code = ['Bearer ${mcpKey}'];
   const left = [...source.matchAll(/"([A-Z][a-z’']+ [^"\n]*)"/g)].map(([, text]) => text).filter((text) => !known.has(text) && !server.includes(text));
   left.push(...[...source.matchAll(/(?<!\b(?:tr|trParts))`([A-Z][a-z]+ [^`\n]*)/g)].map(([, text]) => text).filter((text) => !code.includes(text)));
   assert.deepEqual(left, []);

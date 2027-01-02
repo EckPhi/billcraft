@@ -116,6 +116,7 @@ MESSAGES.de = {
   "BillCraft cannot write to the backup folder": "BillCraft kann nicht in den Backup-Ordner schreiben",
   "The backup folder has too many files with this name": "Im Backup-Ordner gibt es zu viele Dateien mit diesem Namen",
   "The backups are paused. Save the settings to turn them on again": "Die Backups sind angehalten. Speichern Sie die Einstellungen, um sie wieder einzuschalten",
+  "All organizations share the plugins. Choose all organizations for a key for plugin development": "Alle Organisationen teilen sich die Plugins. Wählen Sie für einen Schlüssel zur Plugin-Entwicklung alle Organisationen",
   "Save a backup folder first": "Speichern Sie zuerst einen Backup-Ordner",
   "A backup is already running": "Ein Backup läuft schon",
   "Choose a day of the week": "Wählen Sie einen Wochentag",

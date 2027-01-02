@@ -6715,6 +6715,7 @@ const KEY_PERMISSIONS = [
   { label: tr("ERP mappings and sync"), hint: tr("Change: also send existing invoices and decide about ERP vendors"), settings: true, levels: [[tr("Read"), ["mappings:read"], "mappings:read"], [tr("Change"), ["mappings:change"], "mappings:change"]] },
   { label: tr("Integrations"), hint: tr("Without their passwords"), settings: true, levels: [[tr("Read"), ["integrations:read"], "integrations:read"], [tr("Change"), ["integrations:change"], "integrations:change"]] },
   { label: tr("Organizations"), hint: tr("Change: also add one"), settings: true, levels: [[tr("Read"), ["organizations:read"], "organizations:read"], [tr("Change"), ["organizations:change"], "organizations:change"]] },
+  { label: tr("Plugin development (MCP)"), hint: tr("For all organizations. Reaches signed-in pages and plugins that use saved passwords"), settings: true, levels: [[tr("Allowed"), ["plugins:develop"], "admin"]] },
   { label: tr("Server settings"), hint: tr("Without passwords"), settings: true, levels: [[tr("Read"), ["server:read"], "admin"]] },
   { label: tr("Backups"), hint: tr("In the backup folder of the server"), settings: true, levels: [[tr("Create"), ["backups:create"], "admin"]] },
 ];
@@ -7134,6 +7135,7 @@ function mailServerForm(smtp) {
 function serverSettings() {
   const s = S.settings;
   const mcpOn = h("input", { type: "checkbox", role: "switch", checked: !!s.mcp_enabled, "aria-label": tr("Enable MCP server") });
+  const mcpKey = S.state.person ? "YOUR_KEY" : s.mcp?.token;
   const mcpUrl = s.mcp?.running ? new URL(instancePath("/mcp"), location.href).href : "";
   const schedOn = h("input", { type: "checkbox", role: "switch", checked: s.schedule.enabled, "aria-label": tr("Collect automatically") });
   const every = h("input", { type: "number", min: 1, max: 168, value: s.schedule.every_hours });
@@ -7163,11 +7165,14 @@ function serverSettings() {
       rowItem(tr("Enable MCP server"), tr("Allow MCP clients to edit vendor plugins, run integrations, and control live signed-in browsers through /mcp on this web server. Off by default. Save to enable or disable access."), mcpOn),
       rowItem(tr("Status"), null, h("span", { class: "badge " + (s.mcp?.running ? "green" : "") }, s.mcp?.running ? tr("Running") : tr("Stopped"))),
       s.mcp?.running ? rowItem(tr("MCP URL"), tr("Use Streamable HTTP in your MCP client. Remote connections should use HTTPS or a private tunnel."), inp(mcpUrl, { readonly: true })) : null,
-      s.mcp?.running ? rowItem(tr("Bearer token"), tr("Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages."), h("input", { type: "password", value: s.mcp.token, readonly: true, onclick: (event) => event.target.select() })) : null,
+      s.mcp?.running && S.state.person ? rowItem(tr("Key"), trParts`Use your own key with the permission “Plugin development (MCP)”. Create one under ${h("a", { href: "#/account" }, tr("Your account"))}.`) : null,
+      s.mcp?.token ? rowItem(S.state.person ? tr("Shared token") : tr("Bearer token"), S.state.person ? tr("From an earlier version, or from before people signed in here. It belongs to nobody, and no permission limits it. Remove it once your programs use keys.") : tr("Treat this token like a password. It grants access to plugins, runs, and signed-in browser pages."),
+        h("div", { class: "row" }, h("input", { type: "password", value: s.mcp.token, readonly: true, "aria-label": tr("Bearer token"), onclick: (event) => event.target.select() }),
+          S.state.person ? h("button", { class: "btn sm danger", onclick: () => confirmBox(tr("Remove shared token"), tr("Programs that use it lose access at once."), tr("Remove"), async () => { await api("DELETE", "/api/settings/mcp-token"); await reload("settings"); render(); }) }, tr("Remove")) : null)) : null,
       s.mcp?.running ? h("div", { class: "rowi rowi-stacked" },
         h("div", { class: "t" }, h("label", { for: "mcp-client-config" }, tr("Client configuration")),
           h("div", { class: "d", id: "mcp-client-config-hint" }, tr("Copy into a client that supports mcpServers with HTTP headers."))),
-        h("textarea", { id: "mcp-client-config", class: "mono", "aria-describedby": "mcp-client-config-hint", readonly: true, rows: 8, value: JSON.stringify({ mcpServers: { "billcraft-plugins": { url: mcpUrl, headers: { Authorization: `Bearer ${s.mcp.token}` } } } }, null, 2), onclick: (event) => event.target.select() })) : null),
+        h("textarea", { id: "mcp-client-config", class: "mono", "aria-describedby": "mcp-client-config-hint", readonly: true, rows: 8, value: JSON.stringify({ mcpServers: { "billcraft-plugins": { url: mcpUrl, headers: { Authorization: `Bearer ${mcpKey}` } } } }, null, 2), onclick: (event) => event.target.select() })) : null),
     h("div", { class: "section-title" }, icon("server"), tr("About this server")),
     h("div", { class: "rows" },
       rowItem(tr("Browser for website integrations"), S.state.browserFound ? tr("Found") : tr("Not found: install Chromium or set CHROME_PATH (the Docker image includes it)"), h("span", { class: "badge " + (S.state.browserFound ? "green" : "red") }, S.state.browserFound ? tr("Ready") : tr("Missing"))),
