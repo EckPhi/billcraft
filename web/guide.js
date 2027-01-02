@@ -24,7 +24,7 @@ const welcomeStops = () => [
     text: tr("Here are the bank details and rules of each vendor. BillCraft warns you when an invoice shows another IBAN.") },
   { when: opens("export"), path: "#/settings/export", mark: () => firstShown(".page .content .rows", ".page-head"), title: tr("Send invoices on"),
     text: tr("Invoices can go to a folder, an accounting service or your ERP, also automatically.") },
-  { when: can("admin"), path: "#/settings/plugins", mark: () => firstShown(".plugin-toolbar", ".page-head"), title: tr("Add more with plugins"),
+  { when: may("plugins:change"), path: "#/settings/plugins", mark: () => firstShown(".plugin-toolbar", ".page-head"), title: tr("Add more with plugins"),
     text: tr("Plugins connect more websites, accounting services and ERPs. Their updates appear here too.") },
   { path: "#/invoices", mark: () => firstShown(".guide-button"), title: tr("That’s it"),
     text: tr("You can open this guide again here at any time.") },
@@ -45,6 +45,8 @@ const newStops = () => [
     text: tr("You can now stay signed in after you close BillCraft. Here you see all your devices, and sign out one that you no longer use.") },
   { version: "2.18.0", when: can("editor"), path: "#/vendors", mark: () => firstShown(".page-body table tr:nth-child(2)", ".page-head"), title: tr("How a vendor is usually paid"),
     text: tr("Edit a vendor to choose it, for example direct debit. New invoices then start with it if they say nothing clear.") },
+  { version: "2.18.0", when: can("admin") && S.state.passwordProtected, path: "#/settings/people", mark: () => firstShown(".page .rows"), title: tr("Editors can manage plugins"),
+    text: tr("You can let an editor install and update plugins. Letting plugins send data is a level of its own.") },
   { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".inbox-list .vendor-block", ".inbox-body .card"), title: tr("Missing fields are marked"),
     text: tr("An open invoice shows which required fields are empty. You can accept it once they are set, including how it is paid.") },
 ];

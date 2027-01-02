@@ -472,6 +472,28 @@ fn stop_copies(tx: &rusqlite::Connection, org: &str, record: &mut Record) -> Res
     Ok(())
 }
 
+/// Whether the plugin has a connection, also one that is off.
+pub fn connects(store: &Store, org: &str, plugin: &str) -> Result<bool, Error> {
+    with_org(store, org, |state, db| {
+        let entry = state.plugins.get(org, plugin);
+        let package = entry.and_then(|entry| entry.definition["id"].as_str());
+        Ok(match package {
+            Some(package) => of_package(db, org, package)?.is_some(),
+            None => false,
+        })
+    })
+}
+
+/// Whether this only approves the plugin of a connection that is on, without changing its role.
+/// The revision stands for all of that, so it still holds when `set_enabled` checks it again.
+pub fn only_approves(store: &Store, org: &str, input: &EnabledInput) -> Result<bool, Error> {
+    with_org(store, org, |_, db| {
+        let record = seen_any(db, org, &input.revision)?;
+        let same = input.copies == record.copies && input.turns_off.is_none();
+        Ok(input.enabled && record.approval.is_some() && same)
+    })
+}
+
 pub fn set_enabled(store: &Store, org: &str, input: EnabledInput) -> Result<Overview, Error> {
     let overview = with_org(store, org, |state, db| {
         let mut record = seen_any(db, org, &input.revision)?;

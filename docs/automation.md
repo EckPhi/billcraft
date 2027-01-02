@@ -184,6 +184,33 @@ billcraft integrations remove Mail --yes
 - Loading choices from a website, testing a sign-in and the live browser stay in the web interface. To run an
   integration, use `billcraft collect --only ID`, which needs the scope `collect`.
 
+### Managing plugins
+
+The key needs the scope `plugins:read` to look and `plugins:change` to change something, and the same switch of the server
+as for [tags](#managing-tags-and-tagging-rules). The commands work with the plugins of one organization.
+
+```sh
+billcraft plugins list                            # with the updates that the server knows
+billcraft plugins check                           # looks for updates
+billcraft plugins available                       # what the plugin sources offer
+billcraft plugins install "My Supplier"           # add --source if several sources have it
+billcraft plugins update "My Supplier"
+billcraft plugins remove "My Supplier" --yes
+```
+
+- **Approvals stay with people.** An updated ERP plugin or data provider, and an exporter that needs new access, pauses until
+  a person approves it in the web interface. Keys of plugins and accepting the terms of a service stay there too, so a
+  plugin with such terms cannot be installed by command.
+- A plugin that somebody wrote, edited or added by its address has `"managed": false`. Only an administrator can change it,
+  in the web interface. This also applies to a plugin with an ERP connection when you remove it.
+- An update of a collector is refused if its steps name a website that the installed version does not. A person who may
+  approve plugins installs it in the web interface.
+- Sources other than BillCraft Plugins tell only the ID and the file of a plugin, so install those by one of them.
+- `check` needs `plugins:change` for plugins from other sources than BillCraft Plugins. `problems` names every plugin that
+  could not be checked, and a version that needs a newer BillCraft.
+- Plugin sources stay in the web interface.
+- `remove` fails while an integration or a destination uses the plugin.
+
 ### Managing organizations
 
 The key needs the scope `organizations:read` to look and `organizations:change` to change something, and the same switch
@@ -293,6 +320,8 @@ organization, or in all that you see, including new ones. You can change its per
 | ERP mappings and sync: Change | `mappings:change` | Map vendors and tags, send existing invoices, and decide about differences with ERP vendors, except for bank details |
 | Integrations: Read | `integrations:read` | Read the settings of integrations without passwords, with the result of the last run, and the installed plugins with their settings |
 | Integrations: Change | `integrations:change` | Add, change and remove [integrations](#managing-integrations), but not their passwords |
+| Plugins: Read | `plugins:read` | Read the installed plugins, their updates, and what the plugin sources offer |
+| Plugins: Change | `plugins:change` | Install, update and remove [plugins](#managing-plugins) from these sources, but not approve what they send |
 | Organizations: Read | `organizations:read` | Read the settings of organizations, such as the time zone |
 | Organizations: Change | `organizations:change` | Change these settings, and add organizations if the key works in all of them |
 | Backups: Create | `backups:create` | Start a [backup](#creating-a-backup) on the server and see whether it worked. It cannot be read or restored |
@@ -318,7 +347,7 @@ Lists for the `read` scope mark invoices of the [Test invoices](setup.md#test-in
 `"test": true`. The `finance` API leaves them out unless the integration allows exports.
 
 Scopes are independent: finance, upload, collect and notify do not imply read, and read does not imply finance. Only `edit` and `erp`
-cannot be given without `read`. Credentials cannot manage other credentials or integration secrets, or (except with `plugins:develop`) plugins and live browsers, or download and restore backups, and only `edit` changes documents.
+cannot be given without `read`. Credentials cannot manage other credentials or integration secrets, approve plugins, use live browsers (except with `plugins:develop`), or download and restore backups, and only `edit` changes documents.
 Collection submission returns a run ID immediately; it does not wait for completion. `ready` is
 the CLI default, and bearer-driven runs never wait for interactive browser sign-in. Collection is
 still serialized server-wide; another organization's active run can make submission report busy.
@@ -369,6 +398,9 @@ the server and organization the request actually went to, plus:
 | `integrations list`, `show` | `integrations`; `integration`, and `settings` of its plugin: `[{setting, type, title, required, options, …}]` |
 | `integrations add`, `set`, `enable`, `disable`, `remove` | `integration` as saved; `removed`: the ID |
 | `integrations plugins` | `plugins: [{id, name, homepage, settings}]` |
+| `plugins list`, `check` | `plugins: [{id, package, name, kind, version, update, included, edited, managed, source}]`, `problems` |
+| `plugins available` | `plugins: [{id, name, kind, version, incompatibility, source, …}]`, `problems`: sources that could not be read or refreshed |
+| `plugins install`, `update`, `remove` | `plugin` as saved, for `update` with `updated`; `removed`: the ID |
 | `organizations list`, `add`, `set` | `organizations`; `organization` as saved |
 | `backups create` | `finished` (`false` if it still runs after 90 seconds) and `backup`: `null` or `{name, at, size}` |
 | `backups show` | `backups`: `running`, `last`, `next`, `failed` (`null` or `{at, attempts}`) and `settings` |

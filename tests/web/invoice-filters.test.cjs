@@ -173,6 +173,8 @@ function refreshApp(fullDocumentList) {
   c.currentOrg = 'org';
   c.S.state = { orgId: 'org' };
   c.S.tagCounts = { groups: [{ id: 'g1', missing: 1 }] };
+  c.S.pluginSources = [];
+  c.may = () => false;
   c.usesFullDocumentList = () => fullDocumentList;
   c.requests = [];
   c.api = async (method, path) => {

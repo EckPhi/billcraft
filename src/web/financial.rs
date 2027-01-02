@@ -107,12 +107,32 @@ pub(super) async fn set_credential(
     reply(service::set_credential(&web.app.store, &org.id, input))
 }
 
+/// Whether the plugin has a connection to an ERP.
+pub(super) fn connects(
+    web: &Web,
+    org: &str,
+    plugin: &str,
+) -> Result<bool, (StatusCode, Json<Value>)> {
+    service::connects(&web.app.store, org, plugin).map_err(refused)
+}
+
+/// The connection belongs to administrators. Whoever may approve plugins can only approve the one
+/// that an update paused.
 pub(super) async fn set_enabled(
     State(web): S,
     headers: HeaderMap,
+    caller: Option<Extension<Caller>>,
     Json(input): Json<EnabledInput>,
 ) -> ApiResult {
     let org = org_for_write(&web, &headers)?;
+    if !is_admin(&caller)
+        && !service::only_approves(&web.app.store, &org.id, &input).map_err(refused)?
+    {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Only an administrator can change the ERP connection",
+        ));
+    }
     reply(service::set_enabled(&web.app.store, &org.id, input))
 }
 

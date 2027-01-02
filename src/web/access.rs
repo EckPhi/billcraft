@@ -377,6 +377,60 @@ const RIGHTS: &[(&str, Routes)] = &[
             ),
         ],
     ),
+    (
+        "plugins:read",
+        &[(
+            "GET",
+            &[
+                "/api/plugin-sources",
+                "/api/plugins/catalog",
+                "/api/plugins/pending",
+                // Whether the plugins are on, without their keys.
+                "/api/erp-connection",
+                "/api/payment-ocr",
+            ],
+        )],
+    ),
+    (
+        // Only plugins from the sources that an administrator chose, see `check_managed`.
+        "plugins:change",
+        &[
+            ("GET", &["/api/plugins/{}/preview"]),
+            (
+                "POST",
+                &[
+                    "/api/plugins/install",
+                    "/api/plugins/{}/check",
+                    "/api/plugins/{}/update",
+                ],
+            ),
+            ("DELETE", &["/api/plugins/{}"]),
+        ],
+    ),
+    (
+        "plugins:approve",
+        &[
+            (
+                "PUT",
+                &[
+                    "/api/supplier-providers/{}",
+                    "/api/supplier-providers/{}/credential",
+                    "/api/payment-ocr",
+                    // Only to approve an updated plugin again, see `financial::set_enabled`.
+                    "/api/erp-connection/enabled",
+                ],
+            ),
+            (
+                "POST",
+                &[
+                    "/api/supplier-providers/{}/reconcile",
+                    "/api/payment-ocr/test",
+                    "/api/payment-ocr/template-schema",
+                ],
+            ),
+            ("DELETE", &["/api/payment-ocr/key/{}"]),
+        ],
+    ),
 ];
 
 fn matches(pattern: &str, path: &str) -> bool {

@@ -16,7 +16,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     replaceChildren(...nodes) { this.children = nodes.flat(Infinity); },
     addEventListener(type, handler) { this[type] = handler; },
   });
-  const context = vm.createContext({ ...require('./language.cjs'),
+  const context = vm.createContext({ ...require('./language.cjs'), ...require('./roles.cjs'),
     currentOrg: 'org', parts: () => ['settings', 'plugins'], icon: () => null, newPluginIntegration() {}, editDestination() {},
     S: { orgs: [{ id: 'org', name: 'My Company' }], ui: { pluginTab: tab }, integrations: [], destinations: [], state: { organization: 'My Company' }, pluginSources: sources, plugins: [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', file_path: '/official/shared.json' }] },
     h, inp: (value, attrs) => h('input', { value, ...attrs }), sel: () => h('select'),
@@ -544,7 +544,7 @@ test('the list shows whether providers and ERP plugins are set up', async () => 
 });
 
 test('links to the former plugin pages open the matching filter', () => {
-  const context = vm.createContext({ ...require('./language.cjs') });
+  const context = vm.createContext({ ...require('./language.cjs'), ...require('./roles.cjs') });
   const source = fs.readFileSync('web/app.js', 'utf8');
   vm.runInContext(source.slice(source.indexOf('function settingsRoute('), source.indexOf('const SETTINGS_TITLES =')), context);
   const route = (...args) => JSON.parse(JSON.stringify(context.settingsRoute(...args)));
@@ -623,7 +623,7 @@ test('updating a plugin keeps the scroll position and the shown catalog', async 
   const update = { installed: '1', version: '2', sha256: 'a' };
   const reply = { plugins: [], updates: { shop: update } };
   let page = { scrollTop: 640 }, action, shown, listed;
-  const context = vm.createContext({ ...require('./language.cjs'), currentOrg: 'org',
+  const context = vm.createContext({ ...require('./language.cjs'), ...require('./roles.cjs'), currentOrg: 'org',
     document: { querySelectorAll: (selector) => selector.startsWith('.main') ? [page] : [] }, h: () => ({}), toast() {}, fail(error) { throw error; }, reload: async () => {},
     modal: (title, body, actions) => { [action] = actions; },
     api: async (method, path) => path.includes('/preview') ? { diff: '', version: '2', token: 't' } : path.endsWith('/pending') ? { updates: [], steps: [], blocked: [] } : {},
@@ -771,7 +771,7 @@ test('dialogs change the plugin of the organization in which they were opened', 
   const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
   const calls = [];
   let action, confirmTerms, refuse = true;
-  const context = vm.createContext({ ...require('./language.cjs'), currentOrg: 'org', h: () => ({ value: '{}' }), parts: () => [], refreshPlugins: async () => {}, fail(error) { throw error; },
+  const context = vm.createContext({ ...require('./language.cjs'), ...require('./roles.cjs'), currentOrg: 'org', h: () => ({ value: '{}' }), parts: () => [], refreshPlugins: async () => {}, fail(error) { throw error; },
     pluginPath: (p) => `/api/plugins/${p.id}`,
     confirmBox: (title, message, label, run) => { action = run; },
     modal: (title, body, [button]) => { action = button.onclick; },
@@ -795,7 +795,7 @@ test('dialogs change the plugin of the organization in which they were opened', 
   await elsewhere(() => context.installPlugin('/api/plugins/install', {}, async () => {}), () => confirmTerms(() => {}));
   refuse = true;
   vm.runInContext('let pluginUpdateCheck = null, pluginUpdating = null;', context);
-  Object.assign(context, { S: { orgs: [], plugins: [] }, pluginCheckable: () => false, managePluginSources() {}, pluginType() {}, isInvoiceCollector() {}, can: () => true, inp: () => ({ value: 'https://plugin.test' }), field() {}, pluginButton: (label, open) => { if (label === 'Add from URL') context.addFromUrl = open; } });
+  Object.assign(context, { S: { orgs: [], plugins: [] }, pluginCheckable: () => false, managePluginSources() {}, pluginType() {}, isInvoiceCollector() {}, inp: () => ({ value: 'https://plugin.test' }), field() {}, pluginButton: (label, open) => { if (label === 'Add from URL') context.addFromUrl = open; } });
   vm.runInContext(cut('function pluginActions(', 'function pluginsSettings('), context);
   context.pluginActions();
   await elsewhere(() => context.addFromUrl(), () => action());
@@ -920,4 +920,38 @@ test('the choice of organizations appears only for what the page shows', async (
   await app.settle();
   assert.match(text(app.context.pluginsPage()), /All organizations/);
   assert.doesNotMatch(text(app.context.pluginsPage('erp')), /All organizations|No updates in this organization/);
+});
+
+test('the page offers only what the rights of a person allow', async () => {
+  const second = { id: 'second', name: 'Second Company' };
+  const step = (kind) => ({ id: kind, package: kind, name: `The ${kind}`, version: '2', kind, organization: { id: 'org', name: 'My Company' }, destination: kind === 'exporter' ? { id: 'd', name: 'Folder' } : null });
+  const open = async (rights) => {
+    const app = harness('all', { ...catalogs, pending: { updates: [update('installed', { kind: 'erp' })], steps: [step('erp'), step('exporter')] } });
+    Object.assign(app.context, { can: () => false, may: (right) => rights.includes(right) });
+    app.context.S.orgs.push(second);
+    app.context.S.plugins = [{ id: 'installed', name: 'Installed plugin', version: '1', source_category: 'official', source_file: 'shared.json', managed: true },
+      { id: 'written', name: 'Written plugin', version: '1', managed: false }];
+    app.context.pluginsPage();
+    await app.settle();
+    const page = app.context.pluginsPage();
+    await app.settle();
+    const labels = nodes(page).filter((node) => node.tag === 'button').map((node) => node.attrs['aria-label'] || text(node));
+    return { app, page, labels };
+  };
+  const read = ['plugins:read'], change = [...read, 'plugins:change'], approve = [...change, 'plugins:approve'];
+  const reads = await open(read);
+  for (const label of ['Install', 'Update', 'Changes', 'Check for updates', 'Manage sources', 'Add integration', 'Approve and turn on', 'Confirm access', 'More actions for Installed plugin']) assert.ok(!reads.labels.includes(label), label);
+  assert.match(text(reads.page), /An administrator, or somebody who may approve plugins, has to do this\./);
+
+  const changes = await open(change);
+  for (const label of ['Install', 'Update', 'Changes', 'Check for updates', 'More actions for Installed plugin']) assert.ok(changes.labels.includes(label), label);
+  for (const label of ['Manage sources', 'Add from URL', 'New collector', 'Approve and turn on', 'More actions for Written plugin']) assert.ok(!changes.labels.includes(label), label);
+  assert.match(text(changes.page), /until somebody with that right approves it again/);
+  const items = nodes(await menu(changes.app, changes.page, 'Installed plugin')).filter((node) => node.tag === 'button').map(text);
+  assert.deepEqual(items, ['Check for update', 'Delete']);
+
+  const approves = await open(approve);
+  assert.ok(approves.labels.includes('Approve and turn on'));
+  for (const label of ['Turn off', 'Confirm access']) assert.ok(!approves.labels.includes(label), label);
+  assert.match(text(approves.page), /An administrator has to do this\./);
 });
