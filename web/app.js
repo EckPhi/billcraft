@@ -1230,10 +1230,11 @@ function pdfTextLabel(t) {
 
 function fieldSource(d, selected, label, org, title = tr("Invoice source")) {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice"), vendor: tr("Vendor default"), remembered: tr("Earlier invoice") }[selected.kind];
+  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice"), vendor: tr("Vendor default"), remembered: tr("Learned") }[selected.kind];
   const evidence = placeOfSource(selected);
   return h("span", { class: "invoice-source field-source", "aria-label": tr`Source for ${label}` },
-    name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
+    name ? h("span", { class: "badge", "data-field-source": selected.kind,
+      ...(selected.kind === "remembered" ? { title: tr("In the same place as on an earlier invoice of this vendor") } : {}) }, name) : null,
     evidence ? h("button", { type: "button", class: "btn sm",
       "aria-label": tr`Source for ${label}, page ${evidence.page}`,
       "data-reads": true, onclick: () => paymentSource(d, evidence, org, selected.payload ?? null, title) }, tr`Page ${evidence.page}`) : null);

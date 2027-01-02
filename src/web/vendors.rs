@@ -16,7 +16,8 @@ fn view(vendor: &Vendor) -> Value {
     if vendor.register_source.is_some() {
         value["register_source"]["changed"] = json!(vendor.changed_register_fields());
     }
-    for layout in value["layouts"].as_array_mut().into_iter().flatten() {
+    let layouts = value.get_mut("layouts").and_then(Value::as_array_mut);
+    for layout in layouts.into_iter().flatten() {
         // Only needed to recognize the next invoice.
         layout.as_object_mut().map(|layout| layout.remove("fixed"));
     }

@@ -291,7 +291,7 @@ offers to continue or discard them.
 
 Some invoices have labels that BillCraft does not know. Fill in or correct the value once and accept the invoice. BillCraft
 then remembers where it is printed, for example "one line below Belegkennung", and fills it in on the next invoice of the
-same vendor. The field shows **Earlier invoice** and the page.
+same vendor. The field shows **Learned** and the page.
 
 - **What it learns.** The invoice number, date, total, currency, due date, subtotal and service period. It never remembers
   an IBAN or other bank details. Credit notes and e-invoice data teach nothing.

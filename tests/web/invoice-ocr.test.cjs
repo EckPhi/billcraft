@@ -1063,7 +1063,7 @@ test('a value from the place on earlier invoices says so, and a contradiction le
       'fields.service_start': [printed('2026-11-01'), remembered('2026-12-01')], 'fields.service_end': [printed('2026-11-30'), remembered('2026-12-31')] } });
   const value = (name) => ctx.picker.targets.get(name).value();
   assert.deepEqual(['invoice_id', 'amount', 'service_start'].map(value), ['RE-5', '', '']);
-  assert.match(text(pane), /Earlier invoice/);
+  assert.match(text(pane), /Learned/);
   assert.match(text(pane), /Page 1 shows 99\. Use it.*shows, where earlier invoices of this vendor have it, 88\.2\. Use it/);
   const use = (label) => nodes.findLast((node) => node.attrs?.['aria-label'] === label).attrs.onclick();
   use('Use remembered value 88.2 for Invoice total');
