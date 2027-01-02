@@ -1270,10 +1270,11 @@ async fn detailed_invoice_review_saves_and_reopens_in_browser() -> anyhow::Resul
         &browser,
         r#"(() => {
         const all = [...document.querySelectorAll('.invoice-window .review-scroll input[type="date"]')];
-        // BillCraft reads the service period itself, so the template does not hide it.
+        // BillCraft reads the service period and the cash discount itself, so the template does not hide them.
         const service = (input) => !!input.getAttribute("aria-label")?.startsWith("Service");
-        const dates = all.filter((input) => !service(input));
-        return all.some(service) && dates.length === 2 && dates[0].getAttribute("aria-label") === "Due date"
+        const discount = (input) => input.getAttribute("aria-label") === "Cash discount until";
+        const dates = all.filter((input) => !service(input) && !discount(input));
+        return all.some(service) && all.some(discount) && dates.length === 2 && dates[0].getAttribute("aria-label") === "Due date"
             && dates[0].closest(".grid2") === dates[1].closest(".grid2");
     })()"#,
     )

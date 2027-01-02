@@ -57,6 +57,7 @@ mod missing_totals;
 mod model;
 mod notifications;
 mod payment;
+mod payment_file;
 mod payment_reminder;
 mod pdf_text;
 mod people;

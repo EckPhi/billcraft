@@ -236,7 +236,7 @@ fn filled(doc: &Document, data: &Value) -> Result<Document, Hold> {
         let pointless = match field.as_str() {
             "total" => true,
             // Nobody pays a credit note, and only a credit note names another invoice.
-            "payment_method" => doc.doc_type == "refund",
+            "payment_method" | "discount" | "discount_date" => doc.doc_type == "refund",
             "credited_invoice" => doc.doc_type != "refund",
             _ => false,
         };

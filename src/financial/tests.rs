@@ -68,6 +68,7 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
         state.organizations.push(Organization {
             id: ORG.into(),
             name: "Financial test organization".into(),
+            payment_accounts: Vec::new(),
             created_at: Utc::now(),
             vat_number: String::new(),
             skip_before: String::new(),

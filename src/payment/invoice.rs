@@ -3,6 +3,7 @@ use super::{layout, Evidence};
 mod columns;
 mod credit;
 mod details;
+mod discount;
 #[cfg(test)]
 #[path = "invoice/tests.rs"]
 mod layouts;

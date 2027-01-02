@@ -63,6 +63,12 @@ pub struct EInvoice {
     /// The invoice that a credit note corrects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credited_invoice: Option<String>,
+    /// The cash discount and its last day, if there is exactly one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discount: Option<(String, String)>,
+    /// There is one with several steps, for a part of the total or without a clear last day.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unclear_discount: bool,
     /// First and last day that the invoice is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<(String, String)>,
@@ -295,6 +301,88 @@ fn period(start: Option<String>, end: Option<String>) -> Option<(String, String)
     date(start).zip(date(end)).filter(|(from, to)| from <= to)
 }
 
+/// The only cash discount for the whole total, and whether there is one that is not clear, such as a
+/// percentage for another amount.
+fn discount(
+    mut terms: Vec<(Option<String>, Option<String>)>,
+    notes: Vec<String>,
+    issued: Option<&str>,
+    total: Option<&str>,
+) -> (Option<(String, String)>, bool) {
+    // XRechnung writes "#SKONTO#TAGE=14#PROZENT=2.25#" into the text of the payment terms.
+    static LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"#SKONTO#TAGE=(\d{1,3})#PROZENT=(\d{1,2}\.\d{2})#(?:BASISBETRAG=(-?\d+\.\d{2})#)?",
+        )
+        .expect("cash discount of XRechnung")
+    });
+    let issued: Option<chrono::NaiveDate> = issued.and_then(|day| day.parse().ok());
+    let after = |days: &str| {
+        let days = days.parse().ok().filter(|days| *days > 0)?;
+        issued?.checked_add_days(chrono::Days::new(days))
+    };
+    for note in &notes {
+        for line in LINE.captures_iter(note) {
+            let basis = amount(line.get(3).map(|basis| basis.as_str().into()));
+            let whole = basis.is_none() || basis.as_deref() == total;
+            let until = after(&line[1]).filter(|_| whole);
+            terms.push((Some(line[2].to_owned()), until.map(|day| day.to_string())));
+        }
+    }
+    // "0.00" stands for the time without a discount.
+    let none = |percent: &str| !percent.bytes().any(|digit| matches!(digit, b'1'..=b'9'));
+    terms.retain(|(percent, _)| !percent.as_deref().is_some_and(none));
+    let found = match &terms[..] {
+        [(Some(percent), Some(until))] => {
+            crate::invoice_details::Discount::of(&format!("{percent}%"))
+                .map(|value| (value.text(), until.clone()))
+        }
+        _ => None,
+    };
+    let unclear = found.is_none() && !terms.is_empty();
+    (found, unclear)
+}
+
+/// The cash discounts in the payment terms of CII.
+fn cii_discounts(
+    settlement: Node,
+    issued: Option<&str>,
+    total: Option<&str>,
+) -> (Option<(String, String)>, bool) {
+    let all_terms = all(settlement, &["SpecifiedTradePaymentTerms"]);
+    let terms = all_terms.iter().flat_map(|terms| {
+        all(*terms, &["ApplicableTradePaymentDiscountTerms"])
+            .into_iter()
+            .map(|discount| {
+                let basis = text(discount, &["BasisAmount"]);
+                let whole = basis.is_none() || amount(basis).as_deref() == total;
+                let period = at(discount, &["BasisPeriodMeasure"]);
+                let start = match at(discount, &["BasisDateTime"]) {
+                    Some(start) => date(text(start, &["DateTimeString"])),
+                    None => issued.map(str::to_owned),
+                };
+                let until = match period {
+                    Some(period) => (period.attribute("unitCode") == Some("DAY"))
+                        .then(|| text_of(period)?.parse().ok())
+                        .flatten()
+                        .filter(|days| *days > 0)
+                        .zip(start.and_then(|day| day.parse::<chrono::NaiveDate>().ok()))
+                        .and_then(|(days, day)| day.checked_add_days(chrono::Days::new(days)))
+                        .map(|day| day.to_string()),
+                    // The due date in the same terms is the one for the full amount.
+                    None => None,
+                };
+                let percent = decimal(text(discount, &["CalculationPercent"]));
+                (percent, until.filter(|_| whole))
+            })
+            .collect::<Vec<_>>()
+    });
+    let terms = terms.collect();
+    let notes = all(settlement, &["SpecifiedTradePaymentTerms", "Description"]);
+    let notes = notes.into_iter().filter_map(text_of).collect();
+    discount(terms, notes, issued, total)
+}
+
 fn currency(raw: Option<String>) -> Option<String> {
     raw.filter(|code| code.len() == 3 && code.bytes().all(|c| c.is_ascii_uppercase()))
 }
@@ -400,11 +488,18 @@ fn cii(root: Node) -> EInvoice {
         "GuidelineSpecifiedDocumentContextParameter",
         "ID",
     ]);
+    let (discount, unclear_discount) = cii_discounts(
+        settlement,
+        date(text(document, &["IssueDateTime", "DateTimeString"])).as_deref(),
+        sum("GrandTotalAmount").as_deref(),
+    );
     EInvoice {
         kind: kind(text(document, &["TypeCode"]).as_deref()),
         format: format_name(profile.as_deref(), "ZUGFeRD / Factur-X"),
         number: text(document, &["ID"]).unwrap_or_default(),
         date: date(text(document, &["IssueDateTime", "DateTimeString"])),
+        discount,
+        unclear_discount,
         due_date: date(text(
             settlement,
             &[
@@ -507,6 +602,13 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
     let sum = |name: &str| amount(here(&["LegalMonetaryTotal", name]));
     let place = |name: &str| seller(&["PostalAddress", name]);
     let code = here(&["InvoiceTypeCode"]).or_else(|| here(&["CreditNoteTypeCode"]));
+    let notes = all(root, &["PaymentTerms", "Note"]);
+    let (discount, unclear_discount) = discount(
+        Vec::new(),
+        notes.into_iter().filter_map(text_of).collect(),
+        date(here(&["IssueDate"])).as_deref(),
+        sum("TaxInclusiveAmount").as_deref(),
+    );
     EInvoice {
         kind: if credit_note {
             Kind::CreditNote
@@ -516,6 +618,8 @@ fn ubl(root: Node, credit_note: bool) -> EInvoice {
         format: format_name(here(&["CustomizationID"]).as_deref(), "UBL"),
         number: here(&["ID"]).unwrap_or_default(),
         date: date(here(&["IssueDate"])),
+        discount,
+        unclear_discount,
         due_date: date(here(&["DueDate"]).or_else(|| here(&["PaymentMeans", "PaymentDueDate"]))),
         total: sum("TaxInclusiveAmount"),
         subtotal: sum("TaxExclusiveAmount"),
@@ -767,6 +871,14 @@ impl EInvoice {
     pub fn complete(&self, found: &mut crate::payment::invoice::DetailedSuggestions) {
         use crate::invoice_details::{AccountField, Field, Fields};
         let (start, end) = self.period.clone().unzip();
+        let (discount, until) = self.discount.clone().unzip();
+        if discount.is_some() || self.unclear_discount {
+            found.unclear_discount = self.unclear_discount;
+            // The page can leave out what makes it unclear.
+            for field in [Field::Discount, Field::DiscountDate] {
+                found.details.fields.remove(&field);
+            }
+        }
         for (field, value) in [
             (Field::ServiceStart, &start),
             (Field::ServiceEnd, &end),
@@ -774,6 +886,8 @@ impl EInvoice {
             (Field::Subtotal, &self.subtotal),
             (Field::OutstandingBalance, &self.payable),
             (Field::DueDate, &self.due_date),
+            (Field::Discount, &discount),
+            (Field::DiscountDate, &until),
             (Field::PoNumber, &self.order),
             (Field::RecipientName, &self.recipient),
             (Field::CreditedInvoice, &self.credited_invoice),

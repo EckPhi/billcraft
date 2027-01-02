@@ -26,6 +26,7 @@ function h(tag, attrs, ...kids) {
 const $ = (sel, root = document) => root.querySelector(sel);
 
 const ICONS = {
+  bank: '<path d="M3 21h18M4 10h16M12 3 3 8v2h18V8zM6 10v8M10 10v8M14 10v8M18 10v8"/>',
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -737,6 +738,7 @@ function render() {
     else if (a === "collect") view = mainShell(collectPage());
     else if (a === "deleted") view = mainShell(deletedPage());
     else if (a === "attention") view = mainShell(attentionPage());
+    else if (a === "payments") view = mainShell(can("editor") ? paymentsPage() : noAccessPage());
     else if (a === "integration") view = settingsShell("integration", b);
     else view = invoicesView();
   } catch (e) {
@@ -868,6 +870,7 @@ function mainSidebar() {
       sideNavLink("#/invoices", icon("stack"), tr("All Invoices"), (!a || a === "invoices") && !S.ui.integration && !S.ui.vendor),
       sideNavLink("#/inbox", icon("inbox"), tr("Inbox"), a === "inbox", c.inbox ? h("span", { class: "badge amber" }, c.inbox) : null),
       sideNavLink("#/attention", icon("alert"), tr("Open Issues"), a === "attention"),
+      only("editor", sideNavLink("#/payments", icon("bank"), tr("Pay Invoices"), a === "payments")),
       sideNavLink("#/vendors", icon("users"), tr("Vendors"), a === "vendors" || (a === "settings" && parts()[1] === "vendors")),
       sideNavLink("#/collect", icon("radar"), tr("Collect"), a === "collect", S.state?.running ? h("span", { class: "badge green" }, tr("Running")) : null),
       missingGroupLinks(a),
@@ -1921,6 +1924,7 @@ function invoicePane(d) {
     const period = [fields.service_start, fields.service_end].filter(Boolean).map(fmtDate);
     const rows = [[tr("Missing"), missing.length ? h("span", { class: "badge amber" }, missing.join(", ")) : null],
       [tr("Type"), TYPE_LABELS[d.type || d.doc_type]], [tr("Invoice date"), d.date && fmtDate(d.date)], [tr("Due date"), fields.due_date && fmtDate(fields.due_date)],
+      [tr("Cash discount"), fields.discount && !credit && (fields.discount_date ? tr`${fields.discount} until ${fmtDate(fields.discount_date)}` : fields.discount)],
       [tr("Service period"), [...new Set(period)].join(" – ")], [tr("Payment"), data && !credit ? invoicePayment(data) : null], [tr("Note"), d.note]];
     facts.replaceChildren(...rows.filter(([, value]) => value).flatMap(([label, value]) => [h("dt", {}, label), h("dd", {}, value)]));
   };
@@ -2467,10 +2471,14 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     subtotal: "totals.subtotal", outstanding_balance: "totals.total_due",
     service_start: "invoice_details.service_start", service_end: "invoice_details.service_end",
     credited_invoice: "invoice_details.credited_invoice", payment_method: "invoice_details.payment_method",
+    discount: "invoice_details.discount", discount_date: "invoice_details.discount_date",
   };
   // BillCraft reads these itself, so an invoice template neither has nor hides them.
-  const PERIOD = { service_start: true, service_end: true };
-  const ownPaths = [...Object.keys(PERIOD), "credited_invoice", "payment_method"].map((name) => scalarPaths[name]);
+  // Two values that belong together, so that nobody saves only one of them.
+  const PAIRS = [["service_start", "service_end"], ["discount", "discount_date"]];
+  const together = (name) => PAIRS.find((pair) => pair.includes(name)) || [name];
+  const paired = (name) => together(name).length > 1;
+  const ownPaths = [...PAIRS.flat(), "credited_invoice", "payment_method"].map((name) => scalarPaths[name]);
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
@@ -2507,7 +2515,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
       // The dates of a period belong together, so a later suggestion must not replace only one.
       // Before the saved details arrive, the other date is still empty.
-      for (const key of Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]) if (key === name || scalarInputs[key].value) changedFields.add(key);
+      for (const key of together(name)) if (key === name || scalarInputs[key].value) changedFields.add(key);
       selected[path] = { kind: "manual" };
       paint();
       rememberDraft();
@@ -2515,7 +2523,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     if (Object.hasOwn(draft?.fields || {}, name)) {
       changedFields.add(name);
       // The other date of an edited period keeps its saved source.
-      if (!Object.hasOwn(PERIOD, name) || Object.hasOwn(draftSources, path)) selected[path] = draftSources[path] ?? null;
+      if (!paired(name) || Object.hasOwn(draftSources, path)) selected[path] = draftSources[path] ?? null;
     }
     scalarInputs[name] = input;
     scalarSources[name] = { label, suggestions, paint };
@@ -2530,7 +2538,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
         rememberDraft();
       },
       snapshot() {
-        const names = Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name];
+        const names = together(name);
         return { value: input.value, names, changed: names.filter((key) => changedFields.has(key)), chosen: Object.hasOwn(selected, path), source: selected[path] };
       },
       restore(before) {
@@ -2580,7 +2588,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     usualPayment.hidden = !content.length;
   };
   // The number of an original invoice means nothing for an ordinary invoice, and nobody pays a credit note.
-  const pointless = (name) => name === (isCreditNote ? "payment_method" : "credited_invoice");
+  const OF_TYPE = ["credited_invoice", "payment_method", "discount", "discount_date"];
+  const pointless = (name) => OF_TYPE.includes(name) && isCreditNote === (name !== "credited_invoice");
   const differs = (name) => {
     const candidate = latest?.candidate(name);
     // The document does not show the usual way of the vendor.
@@ -2594,7 +2603,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     suggestions.replaceChildren(...offered.map((offer, index) => suggestionHint(d, name, offer, scalarInputs[name].value, label, sourceOrg, () => {
       const candidate = (key) => latest.differing(key)?.[index] ?? latest.candidate(key);
       // The dates of a period belong together.
-      const names = (Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]).filter(candidate);
+      const names = together(name).filter(candidate);
       for (const key of names) {
         scalarInputs[key].value = candidate(key).value;
         changedFields.add(key);
@@ -2842,6 +2851,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   scalar("service_end", tr("Service through"), "date");
   scalar("credited_invoice", tr("Credited invoice number"));
   scalar("payment_method", tr("How it is paid"), "method");
+  scalar("discount", tr("Cash discount (% or amount)"));
+  scalar("discount_date", tr("Cash discount until"), "date");
   scalar("po_number", tr("Purchase order number"));
   scalar("project", tr("Project"));
   scalar("recipient_name", tr("Recipient name"));
@@ -2852,7 +2863,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   // The review has one place for each kind of field. A template chooses the fields and their order there.
   const MAIN = ["invoice_details.invoice_number", "invoice_details.issue_date", "invoice_details.due_date", "invoice_details.credited_invoice",
     "invoice_details.service_start", "invoice_details.service_end", "totals.total", "totals.currency"];
-  const placeOf = (path) => MAIN.includes(path) ? "main" : path === scalarPaths.payment_method ? "payment" : { issuer: "vendor", recipient: "recipient", totals: "items" }[path.split(".")[0]] || "other";
+  const placeOf = (path) => MAIN.includes(path) ? "main" : ["payment_method", "discount", "discount_date"].some((name) => path === scalarPaths[name]) ? "payment" : { issuer: "vendor", recipient: "recipient", totals: "items" }[path.split(".")[0]] || "other";
   const reviewGrids = Object.fromEntries(["main", "payment", "items", "vendor", "recipient", "other"].map((place) => [place, h("div", { class: "grid2" })]));
   const parts = { ...reviewGrids, items: h("div", {}, items.section, tax.section, reviewGrids.items) };
   const refreshLayout = () => {
@@ -2872,7 +2883,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   // Fills in a suggestion until someone confirms or changes the field.
   const prefill = (name) => {
     const input = scalarInputs[name];
-    const period = Object.hasOwn(PERIOD, name) && Object.keys(PERIOD).some((key) => changedFields.has(key));
+    const period = paired(name) && together(name).some((key) => changedFields.has(key));
     if (d.status !== "pending" || changedFields.has(name) || period || input.value !== (prefilled[name] ?? "")) return;
     const candidate = pointless(name) ? null : latest.candidate(name);
     // A later analysis can change or withdraw a suggestion that nobody confirmed.
@@ -2882,7 +2893,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   };
   refreshLayout();
   const showByType = () => {
-    for (const name of ["credited_invoice", "payment_method"]) scalarControls[scalarPaths[name]].hidden = pointless(name) && !scalarInputs[name].value;
+    for (const name of OF_TYPE) scalarControls[scalarPaths[name]].hidden = pointless(name) && !scalarInputs[name].value;
   };
   return {
     accounts: accounts.section, parts,
@@ -2909,7 +2920,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     },
     creditNote(value) {
       isCreditNote = value;
-      for (const name of ["credited_invoice", "payment_method"]) {
+      for (const name of OF_TYPE) {
         if (!latest || Object.hasOwn(latest.saved, name)) continue;
         prefill(name);
         scalarSources[name].paint();
@@ -2943,11 +2954,14 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
           }
         }
         const source = selected[`fields.${name}`];
-        if (Object.hasOwn(PERIOD, name) && changedFields.has(name) && source && source.kind !== "manual") {
+        if (paired(name) && changedFields.has(name) && source && source.kind !== "manual") {
           // Its evidence can be out of date after a new analysis, but the person kept the date.
           selected[`fields.${name}`] = candidate?.value === input.value ? invoiceCandidateSource(candidate) : { kind: "manual" };
         }
         paint();
+      }
+      if (data.invoice_detail_suggestions?.unclear_discount && !isCreditNote && !scalarInputs.discount.value) {
+        scalarSources.discount.suggestions.replaceChildren(h("span", { class: "suggestion" }, tr("The invoice mentions a cash discount that is not clear. Enter it if you want to use it.")));
       }
       if (data.invoice_detail_suggestions?.several_periods) {
         scalarSources.service_start.suggestions.replaceChildren(h("span", { class: "suggestion" }, tr("The invoice prints several service periods. Check which one applies, or enter them in the line items.")));
@@ -4512,6 +4526,192 @@ function issueList(data, view, { redraw, decide, reload }) {
     shown.length ? null : h("div", { class: "card empty" }, h("h3", {}, issues.length ? tr("Nothing matches these filters") : tr("Nothing needs your attention"))),
     ...groups,
   ].filter(Boolean);
+}
+
+// ---------- payment files ----------
+// One file for the bank with a transfer for each chosen invoice. The server checks everything again
+// when it creates the file.
+const PAIN_VERSIONS = [["pain.001.001.09", tr("pain.001.001.09 (from 2019)")], ["pain.001.001.03", tr("pain.001.001.03 (from 2009)")]];
+const inCents = (amount) => Math.round(Number(amount) * 100);
+const euros = (cents) => `${(cents / 100).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} EUR`;
+/** The discount still counts on the execution date. Dates as text compare like dates. */
+const discountOn = (row, day) => Boolean(row.discount && day && day <= row.discount.until);
+/** When the payee has the money at the latest. Bank holidays are left out. */
+const nextWeekday = (day) => {
+  const date = new Date(`${day}T00:00:00Z`);
+  do date.setUTCDate(date.getUTCDate() + 1); while ([0, 6].includes(date.getUTCDay()));
+  return date.toISOString().slice(0, 10);
+};
+/** What a chosen invoice costs: with the cash discount, unless the person refused it or it is too late. */
+const paysReduced = (row, view) => discountOn(row, view.day) && !view.full.has(row.id);
+const amountOf = (row, view) => paysReduced(row, view) ? row.discount.amount : row.transfer.amount;
+/** Nothing about the invoice needs a look, so "Choose all" takes it. */
+const isPlain = (row) => !row.problems.length && !row.files.length && !row.notes.some((note) => note.check);
+
+function paymentsPage() {
+  const org = currentOrg;
+  if (S.ui.payments?.org !== org) S.ui.payments = { org, chosen: new Set(), full: new Set(), account: "", day: "", problem: "", data: null };
+  const view = S.ui.payments;
+  const body = h("div", { class: "page-body" }, h("p", { class: "muted" }, tr("Loading…")));
+  const active = () => org === currentOrg && body.isConnected;
+  const show = (data) => {
+    view.data = data;
+    const usable = new Set(data.rows.filter((row) => !row.problems.length).map((row) => row.id));
+    for (const id of view.chosen) if (!usable.has(id)) view.chosen.delete(id);
+    if (!data.accounts.some((account) => account.iban === view.account)) view.account = data.accounts[0]?.iban || "";
+    if (!view.day || view.day < data.earliest) view.day = data.earliest;
+    // A choice draws the list again. The keyboard stays where it was, and so does a table that scrolls on a phone.
+    const label = body.contains(document.activeElement) && document.activeElement.getAttribute("aria-label");
+    const left = $(".payment-table-scroll", body)?.scrollLeft;
+    body.replaceChildren(...paymentsView(data, view, { redraw: () => show(view.data), reload: load }));
+    if (left) $(".payment-table-scroll", body).scrollLeft = left;
+    if (label) [...body.querySelectorAll("[aria-label]")].find((element) => element.getAttribute("aria-label") === label)?.focus({ preventScroll: true });
+  };
+  const load = async () => {
+    try {
+      const data = await api("GET", "/api/payment-files");
+      if (active()) show(data);
+    } catch (error) { if (active()) body.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
+  };
+  if (view.data) show(view.data);
+  queueMicrotask(load);
+  return h("main", { class: "main" }, pageHead(tr("Pay Invoices"), tr("One file with several transfers for your bank. You approve it there. BillCraft never pays by itself.")), body);
+}
+
+function paymentsView(data, view, { redraw, reload }) {
+  const open = data.rows.filter((row) => !row.problems.length), left = data.rows.filter((row) => row.problems.length);
+  const chosen = open.filter((row) => view.chosen.has(row.id));
+  const name = (row) => [row.vendor || tr("Unknown Vendor"), row.number].filter(Boolean).join(" ");
+  const invoiceLink = (row) => h("button", { type: "button", class: "source-link", "aria-label": tr`Open ${name(row)}`, onclick: () => {
+    S.ui.selected = row.id; S.ui.scope = null;
+    goToInvoices({ search: row.number, period: "all", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "" });
+  } }, tr("Open invoice"));
+  const invoice = (row) => h("td", {}, h("b", {}, row.vendor || tr("Unknown Vendor")), h("div", { class: "small muted" }, [row.number, fmtDate(row.date)].filter(Boolean).join(" · ")), invoiceLink(row));
+  const deadline = (row) => {
+    const reduced = discountOn(row, data.earliest);
+    const late = row.due && row.due < data.today;
+    return h("td", {}, reduced ? h("div", {}, h("b", {}, fmtDate(row.discount.until)), h("div", { class: "small muted" }, tr("for the cash discount"))) : null,
+      row.due ? h("div", { class: reduced ? "small muted" : "" }, reduced ? tr`Due ${fmtDate(row.due)}` : fmtDate(row.due), late ? [" ", h("span", { class: "badge red" }, tr("Overdue"))] : null)
+        : reduced ? null : h("span", { class: "muted" }, tr("No due date")));
+  };
+  const amount = (row) => {
+    if (!row.discount) return h("td", { class: "pay-amount" }, euros(inCents(row.transfer.amount)));
+    if (!discountOn(row, view.day)) {
+      return h("td", { class: "pay-amount" }, euros(inCents(row.transfer.amount)), h("div", { class: "small muted" }, tr`The cash discount ended or ends before the execution date (${fmtDate(row.discount.until)}).`));
+    }
+    const less = euros(inCents(row.discount.amount)), whole = euros(inCents(row.transfer.amount));
+    return h("td", { class: "pay-amount" }, sel(paysReduced(row, view) ? "reduced" : "full", [["reduced", tr`${less} with cash discount`], ["full", tr`${whole} in full`]], {
+      "aria-label": tr`Amount for ${name(row)}`, onchange: (event) => { if (event.target.value === "full") view.full.add(row.id); else view.full.delete(row.id); redraw(); } }),
+      paysReduced(row, view) && nextWeekday(view.day) > row.discount.until ? h("div", { class: "small muted" }, tr("The payee can get the money after the last day of the discount.")) : null);
+  };
+  const entry = (row) => h("tr", { class: view.chosen.has(row.id) ? "chosen" : "" },
+    h("td", {}, h("input", { type: "checkbox", "aria-label": tr`Pay ${name(row)}`, checked: view.chosen.has(row.id),
+      onchange: (event) => { if (event.target.checked) view.chosen.add(row.id); else view.chosen.delete(row.id); redraw(); } })),
+    invoice(row), deadline(row),
+    h("td", {}, row.transfer.payee, h("div", { class: "small mono" }, printIban(row.transfer.iban)), h("div", { class: "small muted" }, row.transfer.reference || row.transfer.remittance || tr("No reference")),
+      row.files.map((file) => h("div", {}, h("span", { class: "badge amber" }, tr`In a file from ${fmtDate(file.created_on)}`))),
+      row.notes.map((note) => h("div", { class: note.check ? "notice small" : "small muted" }, serverText(note.text)))),
+    amount(row));
+  const plain = open.filter(isPlain);
+  const all = h("input", { type: "checkbox", "aria-label": tr("Choose all without an open question"), title: tr("Choose all without an open question"), disabled: !plain.length,
+    checked: plain.length > 0 && plain.every((row) => view.chosen.has(row.id)), indeterminate: chosen.length > 0 && !plain.every((row) => view.chosen.has(row.id)),
+    onchange: (event) => { view.chosen.clear(); if (event.target.checked) for (const row of plain) view.chosen.add(row.id); redraw(); } });
+  const total = chosen.reduce((sum, row) => sum + inCents(amountOf(row, view)), 0);
+  const saved = chosen.reduce((sum, row) => sum + inCents(row.transfer.amount) - inCents(amountOf(row, view)), 0);
+  const edit = () => paymentAccountsDialog(data, reload);
+  const create = async (order, close) => {
+    try {
+      const made = await api("POST", "/api/payment-files", order);
+      view.chosen.clear();
+      await reload();
+      await downloadPaymentFile(made);
+      toast(tr("File created. Upload it to your bank and approve it there."));
+    } catch (error) {
+      // The list has to show what changed, so the dialog with the old values closes.
+      close();
+      view.problem = error.message;
+      await reload();
+    }
+  };
+  // What a person should look at once more, in the order of the list.
+  const checks = chosen.flatMap((row) => [...row.files.map((file) => tr`${name(row)} is already in the file from ${fmtDate(file.created_on)}. Pay it again only if that file was not uploaded.`),
+    ...row.notes.filter((note) => note.check).map((note) => `${name(row)}: ${serverText(note.text)}`)]);
+  // Without an answer from the ERP, only the person can know whether an invoice is paid already.
+  const unknown = (rows) => rows.some((row) => row.status === "unknown") ? h("p", { class: "muted small" }, tr("BillCraft does not know whether all of these invoices are still unpaid. Check it before you pay.")) : null;
+  const confirmed = h("input", { type: "checkbox" });
+  const ask = () => {
+    view.problem = "";
+    // The list can change behind the dialog, but the file has what the dialog says.
+    const order = { account: view.account, execute_on: view.day, items: chosen.map((row) => ({ document: row.id, iban: row.transfer.iban, payee: row.transfer.payee,
+      amount: amountOf(row, view), discount: paysReduced(row, view), files: row.files.map((file) => file.id), checked: row.notes.filter((note) => note.check).map((note) => note.text) })) };
+    modal(tr("Create the payment file?"), [
+    h("p", {}, h("b", {}, trn(chosen.length, "{0} invoice, {1}", "{0} invoices, {1}", chosen.length, euros(total))), h("br"), tr`From ${printIban(view.account)} on ${fmtDate(view.day)}`),
+    checks.map((text) => h("p", { class: "notice small" }, text)), unknown(chosen),
+    checks.length ? h("label", { class: "check" }, confirmed, " ", tr("I checked these invoices")) : null,
+    h("p", { class: "muted small" }, tr("The file is only saved and downloaded. No invoice counts as paid until the ERP reports the payment."))],
+  [{ label: tr("Create file"), class: "primary", pending: tr("Creating…"), confirm: checks.length ? confirmed : null, onclick: (close) => create(order, close) }]);
+  };
+  const account = data.accounts.length ? h("div", { class: "pay-order" },
+    field(tr("Pay from"), h("div", { class: "row" }, sel(view.account, data.accounts.map((own) => [own.iban, `${own.holder} · ${printIban(own.iban)}`]), { "aria-label": tr("Pay from"), onchange: (event) => { view.account = event.target.value; } }),
+      h("button", { type: "button", class: "btn", onclick: edit }, tr("Edit accounts")))),
+    field(tr("Execution date"), h("input", { type: "date", value: view.day, min: data.earliest, max: data.latest, "aria-label": tr("Execution date"), onchange: (event) => { view.day = event.target.value; redraw(); } }),
+      tr("The payee gets the money up to one bank working day later.")))
+    : h("div", { class: "notice" }, h("p", {}, tr("Add the bank account that pays first.")), h("button", { type: "button", class: "btn sm", onclick: edit }, tr("Add bank account")));
+  return [view.problem ? h("p", { class: "notice", role: "alert" }, view.problem) : null, account,
+    open.length ? h("div", { class: "payment-table-scroll" }, h("table", { class: "payment-table pay-table" },
+      h("thead", {}, h("tr", {}, h("th", {}, all), h("th", {}, tr("Invoice")), h("th", {}, tr("Next deadline")), h("th", {}, tr("Payee")), h("th", {}, tr("Amount")))),
+      h("tbody", {}, open.map(entry))))
+      : h("div", { class: "card empty" }, h("h3", {}, tr("No invoice to transfer")), h("p", { class: "muted" }, tr("Accepted invoices that are paid by transfer appear here until the ERP reports them as paid."))),
+    open.length ? h("div", { class: "pay-bar", role: "status" }, h("div", {}, h("b", {}, trn(chosen.length, "{0} invoice, {1}", "{0} invoices, {1}", chosen.length, euros(total))),
+      saved ? h("div", { class: "small muted" }, tr`${euros(saved)} less with cash discounts`) : null),
+      h("button", { type: "button", class: "btn primary", disabled: !chosen.length || !view.account || !view.day, onclick: ask }, tr("Create file"))) : null,
+    unknown(open),
+    left.length ? h("section", { class: "pay-left" }, h("div", { class: "section-title" }, tr("Left out"), " ", h("span", { class: "badge amber" }, left.length)),
+      h("div", { class: "rows" }, left.map((row) => h("div", { class: "rowi" }, h("div", { style: "flex:1;min-width:0" }, h("b", {}, name(row)), h("div", { class: "small" }, row.problems.map(serverText).join(" "))), h("span", { class: "muted small" }, money({ amount: row.total, currency: row.currency })), invoiceLink(row))))) : null,
+    data.undecided ? h("p", { class: "muted small" }, trn(data.undecided, "{0} accepted invoice does not say how it is paid, so it is not listed here. Choose “Transfer” in the invoice to pay it.", "{0} accepted invoices do not say how they are paid, so they are not listed here. Choose “Transfer” in an invoice to pay it.", data.undecided)) : null,
+    data.files.length ? h("section", { class: "pay-files" }, h("div", { class: "section-title" }, tr("Created files")), h("div", { class: "rows" }, data.files.map((file) => paymentFileRow(file, reload)))) : null,
+  ].filter(Boolean);
+}
+
+function paymentFileRow(file, reload) {
+  const count = file.payments.length;
+  const back = () => confirmBox(tr("Take this file back?"), tr("Do this only if the file was not uploaded to the bank, or if it was deleted there. Its invoices can then be paid with another file."), tr("Take back"),
+    async () => { await api("POST", `/api/payment-files/${file.id}/take-back`); await reload(); });
+  return h("div", { class: "rowi" }, h("div", { style: "flex:1;min-width:0" },
+    h("b", {}, trn(count, "{0} invoice, {1}", "{0} invoices, {1}", count, euros(inCents(file.total)))), " ", file.taken_back_at ? h("span", { class: "badge" }, tr("Taken back")) : null,
+    h("div", { class: "small muted" }, [tr`Created ${fmtDate(file.created_on)}`, file.created_by, tr`From ${printIban(file.account.iban)} on ${fmtDate(file.execute_on)}`].filter(Boolean).join(" · ")),
+    h("details", {}, h("summary", { class: "small" }, tr("Show invoices")), h("ul", { class: "small" }, file.payments.map((payment) => h("li", {}, `${[payment.vendor, payment.number].filter(Boolean).join(" ")} · ${euros(inCents(payment.transfer.amount))} · ${printIban(payment.transfer.iban)}`, payment.discount ? ` · ${tr("with cash discount")}` : ""))))),
+  file.taken_back_at ? null : [h("button", { type: "button", class: "btn sm", onclick: () => downloadPaymentFile(file).catch(fail) }, icon("download"), tr("Download")),
+    h("button", { type: "button", class: "btn sm", onclick: back }, tr("Not uploaded"))]);
+}
+
+async function downloadPaymentFile(file) {
+  const response = await fetch(instancePath(`/api/payment-files/${file.id}/xml`), { headers: { "X-Org": currentOrg } });
+  if (!response.ok) throw new Error(serverText((await response.json()).error) || tr("Could not download the file"));
+  const url = URL.createObjectURL(await response.blob());
+  h("a", { href: url, download: `sepa-${file.created_on}-${file.id.slice(0, 8)}.xml` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function paymentAccountsDialog(data, saved) {
+  const rows = h("div", { style: "margin-bottom:10px" });
+  const entries = [];
+  const add = (account) => {
+    const entry = { iban: inp(printIban(account?.iban), { "aria-label": "IBAN", autocomplete: "off" }), holder: inp(account?.holder ?? data.holder, { "aria-label": tr("Account holder"), maxlength: 70 }),
+      version: sel(account?.version || PAIN_VERSIONS[0][0], PAIN_VERSIONS, { "aria-label": tr("File version") }) };
+    entry.element = h("fieldset", { class: "invoice-detail-row" }, field("IBAN", entry.iban), field(tr("Account holder"), entry.holder),
+      field(tr("File version"), entry.version, tr("Choose the older one only if your bank refuses the newer one.")),
+      h("button", { type: "button", class: "btn sm", onclick: () => { entry.element.remove(); entries.splice(entries.indexOf(entry), 1); } }, tr("Remove")));
+    entries.push(entry);
+    rows.append(entry.element);
+  };
+  data.accounts.forEach(add);
+  if (!data.accounts.length) add();
+  modal(tr("Accounts that pay"), [rows, h("button", { type: "button", class: "btn sm", onclick: () => add() }, icon("plus"), tr("Add bank account"))], [{ label: tr("Save"), class: "primary", onclick: async () => {
+    const accounts = entries.map(({ iban, holder, version }) => ({ iban: plainIban(iban.value), holder: holder.value.trim(), version: version.value }));
+    await api("PUT", "/api/payment-files/accounts", { accounts });
+    await saved();
+  } }]);
 }
 
 /** Shows the totals that the PDFs of accepted invoices print, and saves the ones that a person ticks. */
