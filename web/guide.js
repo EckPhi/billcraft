@@ -39,6 +39,8 @@ const newStops = () => [
     text: tr("With your own key, a program works in your name. You choose what it may do.") },
   { version: "2.17.0", when: can("admin") && S.state.passwordProtected, path: "#/settings/people", mark: () => firstShown(".page .rows"), title: tr("More rights for editors"),
     text: tr("An editor can get rights to single settings, such as tags or integrations, without becoming an administrator.") },
+  { version: "2.18.0", when: !!S.state.person, path: "#/account", mark: () => firstShown(".sign-in-places"), title: tr("Stay signed in"),
+    text: tr("You can now stay signed in after you close BillCraft. Here you see all your devices, and sign out one that you no longer use.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */

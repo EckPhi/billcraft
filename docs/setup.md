@@ -108,9 +108,20 @@ Leave the name empty, enter the server password and create another administrator
 someone who forgot it. Then remove the setting and recreate the container again.
 
 Backups contain no people. Set `BC_PASSWORD` before you start a server with a restored folder, because without people
-and without that password everyone can open it. Then add the people again. Everyone has to sign in again after a restart.
+and without that password everyone can open it. Then add the people again.
 The window of the desktop app needs no sign-in for its local data, unless its data folder contains people. To give programs access, use
 [keys](automation.md#keys-and-their-permissions). Each person creates their own, and a key never gets more than its owner.
+
+### Staying signed in
+
+With **Stay signed in** on the sign-in page, people stay signed in on that device, also after a restart of the browser or
+the server, until they have not used it for 90 days. After a year, they sign in again in any case. Without it, the browser
+forgets the sign-in when it closes, and the server ends it after a day without use. In the window of the desktop app it is
+already chosen.
+
+**Your account → Signed-in devices** lists where a person is signed in, and signs out one device or all others. A new
+password and every removed passkey or changed code setting also sign out the person's other devices, and removing a person
+signs them out everywhere. The server password is never remembered after a restart of the server.
 
 ### Passkeys and codes
 
@@ -170,8 +181,8 @@ servers and choose the default at startup. The selector switches between servers
 and **Local**. Selecting Local starts local services on demand. An unavailable
 saved default falls back to Local and shows an error; select that server again to retry.
 An explicit `--instance` (or `BC_INSTANCE_URL`) override never starts local services
-unless you select Local. Use **Reload** to retry an unavailable override. Sign in through the server's usual login page in the window.
-Server sessions stay in the embedded browser; downloads ask where to save files. On Windows, they go to the Downloads folder.
+unless you select Local. Use **Reload** to retry an unavailable override. Sign in through the server's usual login page in the window,
+where you [stay signed in](#staying-signed-in) unless you choose otherwise. The sign-in stays in the embedded browser; downloads ask where to save files. On Windows, they go to the Downloads folder.
 Servers behind a path prefix are supported when the reverse proxy strips that prefix
 before forwarding requests (for example `https://example.com/billcraft/`).
 

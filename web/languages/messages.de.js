@@ -77,6 +77,7 @@ MESSAGES.de = {
   "Passkeys need an address with HTTPS and a name, such as https://billcraft.example.com": "Passkeys brauchen eine Adresse mit HTTPS und einem Namen, zum Beispiel https://billcraft.example.com",
   "This passkey does not sign in here": "Mit diesem Passkey können Sie sich hier nicht anmelden",
   "Without a sign-in, there are no passkeys or codes": "Ohne Anmeldung gibt es keine Passkeys und keine Codes",
+  "Without a sign-in, there are no devices to sign out": "Ohne Anmeldung gibt es keine Geräte zum Abmelden",
   "The password is wrong": "Das Passwort ist falsch",
   "That took too long. Try again": "Das hat zu lange gedauert. Versuchen Sie es erneut",
   "BillCraft cannot use this passkey. Try another device": "BillCraft kann diesen Passkey nicht verwenden. Versuchen Sie es mit einem anderen Gerät",

@@ -185,37 +185,89 @@ pub(super) async fn create_administrator(
     };
     let (store, rescue) = (web.app.store.clone(), web.password_rescue);
     let person = blocking(move || store.create_administrator(&input, rescue)).await?;
-    let mut sessions = web.sessions.lock().unwrap();
-    if let Some(session) = session_cookie(&headers).and_then(|token| sessions.get_mut(&token)) {
-        session.person = Some((person.id, person.stamp));
+    if let Some(token) = session_cookie(&headers) {
+        let store = &web.app.store;
+        store
+            .sign_in_becomes(&token, &person.id, &person.stamp)
+            .map_err(refused)?;
     }
     ok()
 }
 
 /// The person just proved that they have a passkey or codes.
 pub(super) fn second_step_done(web: &Web, headers: &HeaderMap, person: &str) {
-    let mut sessions = web.sessions.lock().unwrap();
-    let session = session_cookie(headers).and_then(|token| sessions.get_mut(&token));
-    if let Some(session) = session {
-        session.second_step |= session.person.as_ref().is_some_and(|(id, _)| id == person);
+    let Some(token) = session_cookie(headers) else {
+        return;
+    };
+    // The change itself is saved. They only have to sign in again.
+    if let Err(error) = web.app.store.second_step_done(&token, person) {
+        eprintln!("Could not keep a sign-in: {error:#}");
     }
 }
 
 /// Whether this browser signed in with more than the password.
 pub(super) fn second_step_used(web: &Web, headers: &HeaderMap) -> bool {
-    let sessions = web.sessions.lock().unwrap();
-    let session = session_cookie(headers).and_then(|token| sessions.get(&token));
-    session.is_some_and(|session| session.second_step)
+    let signed_in = session_cookie(headers).map(|token| web.app.store.signed_in(&token));
+    matches!(signed_in, Some(Ok(Some(signed_in))) if signed_in.second_step)
 }
 
-/// After a new password, the person's other sessions end by themselves. The one that made the
+/// After a new password, the person's other sign-ins end by themselves. The one that made the
 /// change goes on.
 pub(super) fn stay_signed_in(web: &Web, headers: &HeaderMap, person: &str, stamp: &str) {
-    let mut sessions = web.sessions.lock().unwrap();
-    let session = session_cookie(headers).and_then(|token| sessions.get_mut(&token));
-    if let Some((id, old)) = session.and_then(|session| session.person.as_mut()) {
-        if id == person {
-            *old = stamp.into();
-        }
+    let Some(token) = session_cookie(headers) else {
+        return;
+    };
+    if let Err(error) = web.app.store.keep_sign_in(&token, person, stamp) {
+        eprintln!("Could not keep a sign-in: {error:#}");
     }
+}
+
+fn own_sign_ins(
+    caller: Caller,
+    headers: &HeaderMap,
+) -> Result<(Person, String), (StatusCode, Json<Value>)> {
+    match (caller, session_cookie(headers)) {
+        (Caller::Person(person), Some(token)) => Ok((person, token)),
+        _ => Err(bad("Without a sign-in, there are no devices to sign out")),
+    }
+}
+
+/// Where the person is signed in.
+pub(super) async fn sign_ins(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let (person, token) = own_sign_ins(caller, &headers)?;
+    let found = web.app.store.sign_ins(&person.id, &token);
+    Ok(Json(json!(found.map_err(refused)?)))
+}
+
+pub(super) async fn end_sign_in(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let (person, _) = own_sign_ins(caller, &headers)?;
+    // One that already ended is what the person wanted.
+    web.app
+        .store
+        .end_sign_in(&person.id, &id)
+        .map_err(refused)?;
+    ok()
+}
+
+/// Signs the person out everywhere but here.
+pub(super) async fn end_other_sign_ins(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let (person, token) = own_sign_ins(caller, &headers)?;
+    web.app
+        .store
+        .end_other_sign_ins(&person.id, &token)
+        .map_err(refused)?;
+    ok()
 }

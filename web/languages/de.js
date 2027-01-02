@@ -189,6 +189,18 @@ TRANSLATIONS.de = {
   "Set up": "Einrichten",
   "Passkeys": "Passkeys",
   "Second step after the password": "Zweiter Schritt nach dem Passwort",
+  "Stay signed in": "Angemeldet bleiben",
+  "Signed-in devices": "Angemeldete Geräte",
+  "This device": "Dieses Gerät",
+  "BillCraft app": "BillCraft-App",
+  "Unknown browser": "Unbekannter Browser",
+  "{0} on {1}": "{0} auf {1}",
+  "Signed in {0} · Last used {1}": "Angemeldet am {0} · Zuletzt verwendet am {1}",
+  "{0} · Until the browser closes": "{0} · Bis der Browser geschlossen wird",
+  "Sign out {0}": "{0} abmelden",
+  "Signed out": "Abgemeldet",
+  "Sign out all other devices": "Alle anderen Geräte abmelden",
+  "You stay signed in here. Everywhere else, you have to sign in again.": "Hier bleiben Sie angemeldet. Überall sonst müssen Sie sich neu anmelden.",
 
   // People
   "Administrator": "Administrator",
@@ -2762,6 +2774,7 @@ TRANSLATIONS.de = {
   "Show me": "Zeigen",
   "No thanks": "Nein danke",
   "Guide": "Einführung",
+  "You can now stay signed in after you close BillCraft. Here you see all your devices, and sign out one that you no longer use.": "Sie können jetzt angemeldet bleiben, auch wenn Sie BillCraft schließen. Hier sehen Sie alle Ihre Geräte und melden ab, was Sie nicht mehr verwenden.",
   "Welcome guide": "Einführung in BillCraft",
   "End the guide": "Einführung beenden",
 };

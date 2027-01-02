@@ -385,15 +385,8 @@ async fn the_browser_window_closes_when_an_administrator_loses_access() {
     let id = server.add("Admin", "admin", &[]);
     let cookie = server.sign_in("Admin").await;
     server.use_codes(&cookie).await;
-    let stamp = server.app.store.person(&id).unwrap().unwrap().stamp;
-    let session = access::Session {
-        person: Some((id.clone(), stamp)),
-        second_step: true,
-        since: Instant::now(),
-    };
     let web = Web {
         app: server.app.clone(),
-        sessions: Mutex::new(HashMap::from([("token".into(), session)])),
         password_checks: tokio::sync::Semaphore::new(1),
         slowdown: Default::default(),
         sign_in_ceremonies: Default::default(),
@@ -404,7 +397,7 @@ async fn the_browser_window_closes_when_an_administrator_loses_access() {
         notified: Default::default(),
     };
     let mut headers = HeaderMap::new();
-    headers.insert(header::COOKIE, "ir_session=token".parse().unwrap());
+    headers.insert(header::COOKIE, cookie.parse().unwrap());
     let left = || {
         let wait = std::time::Duration::from_millis(50);
         tokio::time::timeout(wait, administrator_left(&web, &headers))
@@ -774,4 +767,98 @@ async fn an_editor_with_the_right_manages_integrations_of_their_organizations() 
     let path = "/api/integrations/mail-second";
     let other = server.send(&changes, "DELETE", path, Some("second"), Value::Null);
     assert_eq!(other.await.status, missing);
+}
+
+#[tokio::test]
+async fn people_stay_signed_in_after_a_restart() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["first"]);
+    let cookie = server.sign_in("Reader").await;
+    let setup = server.sign_in("").await;
+    let restarted = server.with_rescue();
+    let status = async |cookie| restarted.get(cookie, "/api/auth").await.body["signedIn"].clone();
+    assert_eq!(status(&cookie).await, true);
+    // The server password can be another one now.
+    assert_eq!(status(&setup).await, false);
+}
+
+#[tokio::test]
+async fn a_sign_in_ends_when_nobody_uses_it() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["first"]);
+    let works = async |stay: bool, unused: i64, days: i64| {
+        let body = json!({"name": "Reader", "password": "long enough", "stay": stay});
+        let answer = server.send("", "POST", "/api/login", None, body).await;
+        server.app.store.age_sign_ins(unused, days);
+        let state = server.get(&answer.cookie.unwrap(), "/api/state").await;
+        state.status == StatusCode::OK
+    };
+    assert!(works(true, 89, 364).await);
+    assert!(!works(true, 91, 91).await);
+    assert!(!works(true, 0, 366).await);
+    assert!(works(false, 0, 29).await);
+    assert!(!works(false, 2, 2).await);
+    assert!(!works(false, 0, 31).await);
+}
+
+#[tokio::test]
+async fn only_staying_signed_in_outlives_the_browser() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["first"]);
+    for stay in [true, false] {
+        let body = json!({"name": "Reader", "password": "long enough", "stay": stay});
+        let request = Request::post("/api/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()));
+        let response = server.router.clone().oneshot(request.unwrap()).await;
+        let cookie = response.unwrap().headers()[header::SET_COOKIE].clone();
+        assert_eq!(cookie.to_str().unwrap().contains("Max-Age"), stay);
+    }
+}
+
+#[tokio::test]
+async fn people_see_and_end_their_own_sign_ins() {
+    let server = Server::new(Some("server"));
+    server.add("Reader", "reader", &["first"]);
+    let other = server.add("Other", "reader", &["first"]);
+    let path = "/api/account/sign-ins";
+    let [own, second, third] = [
+        server.sign_in("Reader").await,
+        server.sign_in("Reader").await,
+        server.sign_in("Reader").await,
+    ];
+    let stranger = server.sign_in("Other").await;
+    let list = server.get(&own, path).await.body;
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(
+        (&list[0]["current"], &list[1]["current"]),
+        (&json!(true), &json!(false))
+    );
+    assert!(list[0].get("digest").is_none());
+    let end = async |cookie, id: &Value| {
+        let path = format!("{path}/{}", id.as_str().unwrap());
+        let ended = server.send(cookie, "DELETE", &path, None, json!({})).await;
+        assert_eq!(ended.status, StatusCode::OK);
+    };
+    let status = async |cookie| server.get(cookie, "/api/state").await.status;
+    // Nobody ends the sign-in of someone else.
+    end(&stranger, &list[0]["id"]).await;
+    assert_eq!(status(&own).await, StatusCode::OK);
+    let mine = server.get(&second, path).await.body[0]["id"].clone();
+    end(&own, &mine).await;
+    assert_eq!(status(&second).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(&third).await, StatusCode::OK);
+    let ended = server.send(&own, "DELETE", path, None, json!({})).await;
+    assert_eq!(ended.status, StatusCode::OK);
+    assert_eq!(status(&third).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(status(&own).await, StatusCode::OK);
+    assert_eq!(status(&stranger).await, StatusCode::OK);
+    // Signing in again in the same browser replaces the sign-in, and removing a person ends theirs.
+    let body = json!({"name": "Reader", "password": "long enough"});
+    let again = server.send(&own, "POST", "/api/login", None, body).await;
+    let list = server.get(&again.cookie.unwrap(), path).await.body;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(server.app.store.remove_person(&other, true).unwrap());
+    assert_eq!(status(&stranger).await, StatusCode::UNAUTHORIZED);
 }
