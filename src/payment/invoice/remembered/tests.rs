@@ -1,0 +1,216 @@
+use super::*;
+use crate::pdf_text::TextStatus;
+
+fn read(text: &str) -> Extraction {
+    Extraction {
+        status: TextStatus::Extracted,
+        text: text.into(),
+        pages: 1,
+        ocr_pages: 0,
+        ocr_text_pages: Vec::new(),
+        e_invoice: None,
+        unread_pages: 0,
+        missing_tool: false,
+        error: None,
+    }
+}
+
+/// An invoice whose labels BillCraft does not know.
+fn page(number: &str, day: &str, items: usize, total: &str) -> String {
+    let items: String = (0..items)
+        .map(|index| format!("Leistung {index}                              10,0{index}\n"))
+        .collect();
+    format!(
+        "Muster Betrieb                        Kundendienst\n\
+         Musterweg 1                           Telefon 01 234\n\n\
+         Empfänger                             Belegkennung   Erstellt\n\
+         Beispiel Verein                       {number}        {day}\n\n\
+         Tätigkeit                             Preis\n{items}\n\
+         Endbetrag brutto                      {total} EUR\n\n\
+         Vielen Dank für Ihren Auftrag\n"
+    )
+}
+
+fn typed(facts: &[(Name, &str)]) -> BTreeMap<Name, Fact> {
+    let fact = |value: &str| Fact {
+        value: value.into(),
+        typed: true,
+        ..Default::default()
+    };
+    let facts = facts.iter().map(|(name, value)| (*name, fact(value)));
+    facts.collect()
+}
+
+fn taught(text: &str, facts: &[(Name, &str)]) -> Vec<Layout> {
+    let mut layouts = Vec::new();
+    assert!(learn(&mut layouts, &read(text), "a.pdf", &typed(facts)));
+    layouts
+}
+
+fn found(layouts: &[Layout], text: &str) -> BTreeMap<Name, String> {
+    let found = suggest(layouts, &read(text)).into_iter();
+    found.map(|(name, found)| (name, found.value)).collect()
+}
+
+const FIRST: [(Name, &str); 3] = [
+    (Name::InvoiceId, "AB-1001"),
+    (Name::Date, "2026-11-03"),
+    (Name::Amount, "119.00"),
+];
+
+fn first() -> Vec<Layout> {
+    taught(&page("AB-1001", "03.11.2026", 2, "119,00"), &FIRST)
+}
+
+#[test]
+fn the_next_invoice_has_every_value_also_with_more_rows() {
+    let layouts = first();
+    assert_eq!(layouts[0].rules.len(), 3, "{:?}", layouts[0].rules);
+    for items in [1, 2, 9, 30] {
+        let next = page("AB-2044", "04.12.2026", items, "1.240,50");
+        let values = found(&layouts, &next);
+        assert_eq!(values[&Name::InvoiceId], "AB-2044");
+        assert_eq!(values[&Name::Date], "2026-12-04");
+        assert_eq!(values[&Name::Amount], "1240.5");
+    }
+}
+
+#[test]
+fn nothing_of_an_invoice_is_kept() {
+    let saved = serde_json::to_string(&first()).unwrap();
+    for value in ["1001", "03.11", "2026-11-03", "119"] {
+        assert!(!saved.contains(value), "{value}: {saved}");
+    }
+}
+
+#[test]
+fn a_second_page_and_a_shifted_text_do_not_matter() {
+    let layouts = first();
+    let next = page("AB-2044", "04.12.2026", 3, "50,00");
+    let (top, rest) = next.split_once("Tätigkeit").unwrap();
+    let pages = format!("{top}Seite 1 von 2\n\u{c}Muster Betrieb\nTätigkeit{rest}");
+    assert_eq!(found(&layouts, &pages)[&Name::Amount], "50");
+    assert_eq!(found(&layouts, &pages)[&Name::InvoiceId], "AB-2044");
+    let shifted: String = next.lines().map(|line| format!("     {line}\n")).collect();
+    assert_eq!(found(&layouts, &shifted), found(&layouts, &next));
+}
+
+#[test]
+fn another_layout_gets_no_value() {
+    let layouts = first();
+    let other =
+        "Jahresabrechnung\nMuster Betrieb\nKundennummer 4711\nBelegkennung\nsiehe Rückseite\n\
+                 Zeitraum 2026\nEndbetrag brutto   siehe Seite 2\nZählerstand   991,00\n";
+    assert_eq!(found(&layouts, other), BTreeMap::new());
+    // A label in place of the number, a word in place of the day, and a text in place of the total.
+    let wrong = page("Kennung", "morgen", 2, "offen");
+    assert_eq!(found(&layouts, &wrong), BTreeMap::new());
+    // Below its label, a number has to look like the first one.
+    let other = page("0664/12345", "04.12.2026", 2, "50,00");
+    assert!(!found(&layouts, &other).contains_key(&Name::InvoiceId));
+}
+
+#[test]
+fn a_vendor_can_have_several_layouts() {
+    let mut layouts = first();
+    let year = |number: &str| {
+        format!(
+            "Jahresabrechnung\nAbrechnung {number}\nZählpunkt Keller\nVerbrauch gesamt\n\
+             Ergebnis zu Ihren Lasten   77,00 EUR\n"
+        )
+    };
+    let facts = typed(&[(Name::InvoiceId, "J-1"), (Name::Amount, "77.00")]);
+    assert!(learn(&mut layouts, &read(&year("J-1")), "b.pdf", &facts));
+    assert_eq!(layouts.len(), 2);
+    assert_eq!(found(&layouts, &year("J-22"))[&Name::InvoiceId], "J-22");
+    let next = page("AB-2044", "04.12.2026", 1, "50,00");
+    assert_eq!(found(&layouts, &next)[&Name::InvoiceId], "AB-2044");
+}
+
+#[test]
+fn an_amount_that_is_printed_twice_needs_a_click() {
+    let text = page("AB-1001", "03.11.2026", 1, "10,00");
+    let mut layouts = Vec::new();
+    let mut facts = typed(&[(Name::Amount, "10.00")]);
+    assert!(!learn(&mut layouts, &read(&text), "a.pdf", &facts));
+    let click = |nth, of| Some(Pick { page: 1, nth, of });
+    // The page has changed, or other values are boxes.
+    facts.get_mut(&Name::Amount).unwrap().pick = click(1, 3);
+    assert!(!learn(&mut layouts, &read(&text), "a.pdf", &facts));
+    facts.get_mut(&Name::Amount).unwrap().pick = click(1, 2);
+    assert!(learn(&mut layouts, &read(&text), "a.pdf", &facts));
+    assert_eq!(layouts[0].rules[0].anchor, "endbetrag brutto");
+}
+
+#[test]
+fn what_billcraft_reads_by_itself_is_not_learned() {
+    let mut layouts = Vec::new();
+    let mut facts = typed(&FIRST);
+    for fact in facts.values_mut() {
+        fact.read = Some(fact.value.clone());
+    }
+    let text = read(&page("AB-1001", "03.11.2026", 2, "119,00"));
+    assert!(!learn(&mut layouts, &text, "a.pdf", &facts));
+}
+
+#[test]
+fn two_corrections_in_a_row_remove_a_place() {
+    let mut layouts = first();
+    let next = read(&page("AB-2044", "04.12.2026", 2, "50,00"));
+    let wrong = typed(&[(Name::InvoiceId, "not printed")]);
+    let right = typed(&[(Name::InvoiceId, "AB-2044")]);
+    let knows = |layouts: &[Layout]| {
+        let mut rules = layouts[0].rules.iter();
+        rules.any(|rule| rule.field == Name::InvoiceId)
+    };
+    for facts in [&wrong, &right, &wrong] {
+        learn(&mut layouts, &next, "b.pdf", facts);
+        assert!(knows(&layouts));
+    }
+    learn(&mut layouts, &next, "b.pdf", &wrong);
+    assert!(!knows(&layouts));
+    assert_eq!(layouts[0].rules.len(), 2, "The others stay");
+}
+
+#[test]
+fn values_with_words_around_them() {
+    let text = |number: &str, from: &str, to: &str, due: &str| {
+        format!(
+            "Muster Betrieb\nVorgang Nr. {number} für Sie\nAusgeführt von {from} bis {to}\n\
+             Wir buchen am {due}\nNetto: € 100,00\nVielen Dank\n"
+        )
+    };
+    let layouts = taught(
+        &text("RE 2026 17", "01.11.2026", "30.11.2026", "9. Dezember 2026"),
+        &[
+            (Name::InvoiceId, "RE 2026 17"),
+            (Name::ServiceStart, "2026-11-01"),
+            (Name::ServiceEnd, "2026-11-30"),
+            (Name::DueDate, "2026-12-09"),
+            (Name::Subtotal, "100"),
+            (Name::Currency, "EUR"),
+        ],
+    );
+    let next = text("RE 2027 3", "01.12.2026", "31.12.2026", "11. Jänner 2027");
+    let found = found(&layouts, &next.replace("€ 100,00", "€ 88,20"));
+    let values: Vec<_> = found.values().map(String::as_str).collect();
+    let expected = [
+        "RE 2027 3",
+        "EUR",
+        "2027-01-11",
+        "88.2",
+        "2026-12-01",
+        "2026-12-31",
+    ];
+    assert_eq!(values, expected);
+}
+
+#[test]
+fn merged_vendors_keep_both_layouts() {
+    let mut layouts = first();
+    let others = taught("Abrechnung J-1\nGruß\nDanke\n", &[(Name::InvoiceId, "J-1")]);
+    combine(&mut layouts, first());
+    assert_eq!(layouts.len(), 1, "The same one is kept once");
+    combine(&mut layouts, others);
+    assert_eq!(layouts.len(), 2);
+}

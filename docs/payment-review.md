@@ -87,6 +87,7 @@ starts the count again. Tags and notes are no correction. Invoices that a progra
   accepted, or than every accepted one if a person accepted none
 - its currency is another one than before, or its VAT ID is not the one saved for the vendor
 - its date is more than a week after the email or more than a year before it
+- a value in the [place from earlier invoices](#places-that-billcraft-remembers) is not the one that the page clearly names
 - it can be a credit note, a payment reminder or the same invoice as another document
 - its vendor was recognized only by the domain of the email, and no invoice from this sender address was accepted before
 - a mail server reported in the email that the sender address may be forged. That is a failed DMARC check, or failed DKIM
@@ -285,6 +286,29 @@ Inbox shows the original file. Only the first 20 pages can be used.
 **Edit** opens the same form as in the Inbox in a window beside the document. **Save** closes the window.
 If you close it without saving, BillCraft keeps your changes until you reload the page, and the invoice
 offers to continue or discard them.
+
+## Places that BillCraft remembers
+
+Some invoices have labels that BillCraft does not know. Fill in or correct the value once and accept the invoice. BillCraft
+then remembers where it is printed, for example "one line below Belegkennung", and fills it in on the next invoice of the
+same vendor. The field shows **Earlier invoice** and the page.
+
+- **What it learns.** The invoice number, date, total, currency, due date, subtotal and service period. It never remembers
+  an IBAN or other bank details. Credit notes and e-invoice data teach nothing.
+- **How it learns.** Only from a person who corrects a value in the web interface, never from a program or Auto Accept. If the value is printed
+  once, typing it is enough. An amount that is printed several times has to be clicked on the page, so that BillCraft knows which one you mean.
+- **What it keeps.** Labels, other fixed texts and the place, but no values of the invoice. This stays in BillCraft. It works
+  after the text was read, so it is the same for every text recognition and for scans, and nothing of it is sent to a service.
+- **Several layouts.** A vendor can have up to ten, for example for monthly bills and the yearly statement. If an invoice looks different from
+  all of them, nothing is filled in from them.
+- **Contradictions.** If the page clearly names another value, the field stays empty and shows both. Choose one of them.
+  E-invoice data always comes first.
+- **Wrong places.** After two corrections in a row, BillCraft forgets a place. You can also remove it under **Vendors →
+  Edit → Remembered places**.
+- **Auto Accept** uses these values too. But if an email attachment has neither an invoice number nor a total with a label that
+  BillCraft knows, it stays **Not sure** and waits for you.
+
+To try it, add [Test invoices](setup.md#test-invoices) with a monthly series. Some suppliers have such a layout.
 
 ## Invoice fields and payment details
 

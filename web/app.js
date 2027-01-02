@@ -1230,7 +1230,7 @@ function pdfTextLabel(t) {
 
 function fieldSource(d, selected, label, org, title = tr("Invoice source")) {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice"), vendor: tr("Vendor default") }[selected.kind];
+  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice"), vendor: tr("Vendor default"), remembered: tr("Earlier invoice") }[selected.kind];
   const evidence = placeOfSource(selected);
   return h("span", { class: "invoice-source field-source", "aria-label": tr`Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
@@ -1244,10 +1244,10 @@ const placeOfSource = (source) => !source || source.kind === "e_invoice" ? null 
 
 function invoiceCandidateSource(candidate) {
   if (candidate.vendor) return { kind: "vendor" };
-  return { kind: candidate.e_invoice ? "e_invoice" : candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
+  return { kind: candidate.remembered ? "remembered" : candidate.e_invoice ? "e_invoice" : candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
 }
 
-const candidateOrigin = (candidate) => candidate.e_invoice ? tr("e-invoice") : candidate.ocr ? "OCR" : tr("printed");
+const candidateOrigin = (candidate) => candidate.remembered ? tr("remembered") : candidate.e_invoice ? tr("e-invoice") : candidate.ocr ? "OCR" : tr("printed");
 
 /** The place on the page. Invoice data has none. */
 const candidatePlace = (candidate) => candidate.e_invoice ? {} : { evidence: candidate.evidence };
@@ -1355,11 +1355,15 @@ function sameInvoiceNote(d, beforeAnswer) {
 
 function invoiceSourcePatch(source) {
   if (["manual", "vendor"].includes(source?.kind)) return { kind: source.kind };
-  if (["ocr", "pdf_text", "e_invoice"].includes(source?.kind)) {
+  if (["ocr", "pdf_text", "e_invoice", "remembered"].includes(source?.kind)) {
     return { kind: source.kind, page: source.evidence?.page ?? source.page };
   }
   return null;
 }
+
+/** Which of several equal values a person clicked, so that BillCraft can find the same place on the next invoice. */
+const invoicePicks = (sources) => Object.fromEntries(Object.entries(sources)
+  .filter(([, source]) => source?.kind === "manual" && source.evidence?.pick).map(([name, source]) => [name, source.evidence.pick]));
 
 // ---------- Inbox review ----------
 /** The same number can be written with other zeros. */
@@ -1388,7 +1392,7 @@ function suggestionHint(d, name, candidate, current, label, org, use) {
   return h("div", { class: "suggestion" },
     evidence ? h("button", { type: "button", class: "source-link", "aria-label": tr`Source for ${label}, page ${evidence.page}`,
       "data-reads": true, onclick: () => paymentSource(d, evidence, org, null, tr("Invoice source")) }, tr`Page ${evidence.page}`) : tr("The e-invoice"),
-    candidate.ocr ? tr(" shows (OCR) ") : tr(" shows "), h("b", {}, value), ". ",
+    candidate.remembered ? tr(" shows, where earlier invoices of this vendor have it, ") : candidate.ocr ? tr(" shows (OCR) ") : tr(" shows "), h("b", {}, value), ". ",
     h("button", { type: "button", class: "source-link", "aria-label": tr`Use ${candidateOrigin(candidate)} value ${value} for ${label}`, onclick: use }, tr("Use it")));
 }
 
@@ -1432,6 +1436,16 @@ function boxOfField(target, page, boxes) {
   return (evidence?.region && equal.find(inside)) || equal.find((box) => evidence?.quote?.includes(box.text)) || equal[0] || null;
 }
 
+/** Which of the equal values on a page this box is, in the order of reading. */
+function pickOfBox(target, box, page, boxes) {
+  const value = decimalKey(pickValue(target, box));
+  const equal = boxes.filter((other) => pickFits(target, other) && decimalKey(pickValue(target, other)) === value);
+  const middle = ({ region }) => (region[1] + region[3]) / 2;
+  const sameLine = (a, b) => Math.abs(middle(a) - middle(b)) < (a.region[3] - a.region[1]) / 2;
+  equal.sort((a, b) => sameLine(a, b) ? a.region[0] - b.region[0] : middle(a) - middle(b));
+  return { page, nth: equal.indexOf(box), of: equal.length };
+}
+
 /** The fields that a value of the document can go to, and the last pick to undo. */
 function valuePicker() {
   const targets = new Map();
@@ -1458,7 +1472,7 @@ function valuePicker() {
       picker.active = name;
       picker.view?.draw(name ? null : undefined);
     },
-    use(name, box, page) {
+    use(name, box, page, boxes = [box]) {
       const target = targets.get(name);
       if (!target?.input.isConnected) return;
       if (target.input.disabled) return picker.view.draw(tr("BillCraft is still saving. Try again in a moment."));
@@ -1469,7 +1483,7 @@ function valuePicker() {
       target.input.value = value;
       // The same as typing it, so that a later suggestion never replaces it.
       target.input.dispatchEvent(new Event("input", { bubbles: true }));
-      target.mark({ page, quote: box.text, region: box.region });
+      target.mark({ page, quote: box.text, region: box.region, pick: pickOfBox(target, box, page, boxes) });
       picker.active = null;
       undoes = name;
       picker.undo = () => { 
@@ -1570,7 +1584,7 @@ function reviewViewer(d, picker) {
       }
     }
   };
-  const menu = (button, box, page) => {
+  const menu = (button, box, page, boxes) => {
     // The most likely fields first: codes are numbers, other text is a name or an address.
     const code = /\d{3}/.test(box.text) && !/\s/.test(box.text);
     const codes = ["invoice_id", "pay_reference", "po_number", "vendor_vat_id", "vendor_tax_id", "credited_invoice"];
@@ -1580,13 +1594,13 @@ function reviewViewer(d, picker) {
     options.sort((a, b) => rank(a) - rank(b));
     if (!options.length) return draw(tr("No field on this invoice takes this value."));
     const close = popup(button, [h("div", { class: "mh" }, tr("Use this value as")), options.map(([name, target]) =>
-      h("button", { type: "button", class: "mi", onclick: () => { close(); button.focus(); picker.use(name, box, page); } },
+      h("button", { type: "button", class: "mi", onclick: () => { close(); button.focus(); picker.use(name, box, page, boxes); } },
         h("span", {}, target.label), h("span", { class: "pick-now" }, target.value().trim() || tr("Empty"))))]);
   };
 
   /** Follows the mouse until the value is dropped on a field. A finger scrolls the page instead and can tap a value. */
   let dragged = false;
-  const drag = (start, box, page) => {
+  const drag = (start, box, page, boxes) => {
     dragged = false;
     if (start.button !== 0 || start.pointerType === "touch") return;
     const form = element.parentElement?.querySelector(".review-form");
@@ -1651,7 +1665,7 @@ function reviewViewer(d, picker) {
       // The click after the drop comes first.
       setTimeout(() => { dragged = false; }, 0);
       if (!dropped) return;
-      if (over) picker.use(over, box, page);
+      if (over) picker.use(over, box, page, boxes);
       else draw();
     };
     // The mouse button can still be down, and the next press starts anew.
@@ -1669,12 +1683,12 @@ function reviewViewer(d, picker) {
         style: `left:${left * 100}%;top:${top * 100}%;width:${(right - left) * 100}%;height:${(bottom - top) * 100}%`,
         // The field keeps the focus while a person chooses its value.
         onmousedown: (event) => event.preventDefault(),
-        onpointerdown: (event) => drag(event, box, page.number),
+        onpointerdown: (event) => drag(event, box, page.number, found.boxes),
         onclick: (event) => {
           // The Enter key also clicks, without a mouse.
           if (dragged && event.detail) return;
-          if (picker.active) picker.use(picker.active, box, page.number);
-          else menu(button, box, page.number);
+          if (picker.active) picker.use(picker.active, box, page.number, found.boxes);
+          else menu(button, box, page.number, found.boxes);
         } });
       return [box, button];
     }));
@@ -2043,6 +2057,8 @@ function docPane(d, extra, review, sourceLabel) {
   const sources = {};
   const selectedSlots = {};
   const suggested = {};
+  // Fields with one value in the place from earlier invoices, and another one that the page clearly names.
+  let differing = {};
   const paintSource = (name) => {
     let source = Object.hasOwn(selectedSources, name) ? selectedSources[name] : savedSources[name];
     source = knownSource(name, source, suggested[name], f[name].value);
@@ -2050,8 +2066,8 @@ function docPane(d, extra, review, sourceLabel) {
   };
   const paintHint = (name) => {
     if (!labels[name]) return;
-    const suggestion = suggested[name];
-    sources[name].replaceChildren(suggestionHint(d, name, suggestion, f[name].value, labels[name], sourceOrg, () => {
+    const offered = differing[name] || [suggested[name]];
+    sources[name].replaceChildren(...offered.map((suggestion) => suggestionHint(d, name, suggestion, f[name].value, labels[name], sourceOrg, () => {
       f[name].value = suggestion.value;
       edited.add(name);
       selectedSources[name] = invoiceCandidateSource(suggestion);
@@ -2061,7 +2077,7 @@ function docPane(d, extra, review, sourceLabel) {
       if (name === "amount") askForType();
       if (Object.hasOwn(vendorLabels, name)) showVendorUpdate();
       summarize();
-    }));
+    })));
   };
   for (const name of Object.keys(f)) {
     const input = f[name];
@@ -2193,6 +2209,7 @@ function docPane(d, extra, review, sourceLabel) {
     }
     detailEditor.receive(data, org);
     creditHeading = data.invoice_detail_suggestions?.credit_note ?? null;
+    differing = data.differing_places || {};
     for (const [name, label] of Object.entries(labels)) {
       let suggestion = data.invoice_suggestions?.[name];
       if (name === "vendor") {
@@ -2246,6 +2263,7 @@ function docPane(d, extra, review, sourceLabel) {
     }
     return {
       invoice_ocr_reviewed: Array.from(edited),
+      invoice_picks: invoicePicks({ ...detailEditor.sourcePatch(false), ...selectedSources }),
       invoice_field_sources: {
         ...detailEditor.sourcePatch(),
         ...Object.fromEntries(Object.entries(selectedSources).map(([name, source]) => [name, invoiceSourcePatch(source)])),
@@ -2389,7 +2407,7 @@ function docPane(d, extra, review, sourceLabel) {
   summarize = () => {
     const total = Number(f.amount.value);
     amount.textContent = String(f.amount.value ?? "").trim() && Number.isFinite(total) ? money({ ...d, amount: total, currency: f.currency.value.toUpperCase() || d.currency }) : "";
-    const open = (names, part) => names.filter((name) => suggested[name] && !sameValue(name, suggested[name].value, f[name].value)).length + detailEditor.differing(part);
+    const open = (names, part) => names.filter((name) => (differing[name] ? !f[name].value : suggested[name] && !sameValue(name, suggested[name].value, f[name].value))).length + detailEditor.differing(part);
     const check = (count) => count ? tr`${count} to check` : null;
     const texts = detailEditor.summaries();
     folds.items.summary(texts.items, check(open([], "items")));
@@ -2566,17 +2584,19 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   const paintHint = (name) => {
     if (!latest) return;
     const { label, suggestions } = scalarSources[name];
-    suggestions.replaceChildren(suggestionHint(d, name, differs(name), scalarInputs[name].value, label, sourceOrg, () => {
+    const offered = latest.differing(name) || [differs(name)];
+    suggestions.replaceChildren(...offered.map((offer, index) => suggestionHint(d, name, offer, scalarInputs[name].value, label, sourceOrg, () => {
+      const candidate = (key) => latest.differing(key)?.[index] ?? latest.candidate(key);
       // The dates of a period belong together.
-      const names = (Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]).filter((key) => latest.candidate(key));
+      const names = (Object.hasOwn(PERIOD, name) ? Object.keys(PERIOD) : [name]).filter(candidate);
       for (const key of names) {
-        scalarInputs[key].value = latest.candidate(key).value;
+        scalarInputs[key].value = candidate(key).value;
         changedFields.add(key);
-        selected[`fields.${key}`] = invoiceCandidateSource(latest.candidate(key));
+        selected[`fields.${key}`] = invoiceCandidateSource(candidate(key));
       }
       names.forEach((key) => scalarSources[key].paint());
       rememberDraft();
-    }));
+    })));
   };
   const group = (name, title, rowLabel, columns) => {
     const groupPath = name === "accounts" ? "payment_details" : name;
@@ -2869,7 +2889,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       if (layout && added.some((key) => !layout.includes(key))) refreshLayout();
     },
     /** How many values of a part of the review differ from what the document says. */
-    differing: (part) => Object.keys(scalarInputs).filter((name) => placeOf(scalarPaths[name]) === part && differs(name)).length
+    differing: (part) => Object.keys(scalarInputs).filter((name) => placeOf(scalarPaths[name]) === part && (differs(name) || latest?.differing(name) && !scalarInputs[name].value)).length
       + (part === "items" ? items.offered() + tax.offered() : 0),
     summaries() {
       const value = (name) => scalarInputs[name].value.trim();
@@ -2903,7 +2923,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       const saved = data.invoice_details || {};
       const candidates = data.invoice_detail_suggestions?.details || {};
       latest = { saved: saved.fields || {}, usual: data.usual_payment, reading: Boolean(data.invoice_text_pending || data.text_pending),
-        candidate: (name) => layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name] };
+        candidate: (name) => layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name],
+        differing: (name) => layout && !layout.includes(scalarPaths[name]) ? null : data.differing_places?.[`fields.${name}`] };
       for (const [name, input] of Object.entries(scalarInputs)) {
         const { paint } = scalarSources[name];
         const candidate = latest.candidate(name);
@@ -9229,6 +9250,42 @@ function mailDecisions(vendor) {
   return box;
 }
 
+const PLACED_FIELDS = { invoice_id: tr("Invoice ID"), date: tr("Date"), amount: tr("Invoice total"), currency: tr("Currency"), due_date: tr("Due date"),
+  subtotal: tr("Subtotal"), service_start: tr("Service from"), service_end: tr("Service through") };
+function placeText({ anchor, place }) {
+  const [side, count] = typeof place === "string" ? [place] : Object.entries(place)[0];
+  switch (side) {
+    case "behind": return tr`Behind “${anchor}”`;
+    case "right": return tr`To the right of “${anchor}”`;
+    case "below": return trn(count, "1 line below “{1}”", "{0} lines below “{1}”", count, anchor);
+    default: return trn(count, "1 line above “{1}”", "{0} lines above “{1}”", count, anchor);
+  }
+}
+
+/** Where BillCraft looks for values on the invoices of this vendor, learned from corrections. */
+function vendorLayouts(vendor) {
+  const box = h("div");
+  const draw = () => {
+    const layouts = (vendor.layouts || []).filter(({ rules }) => rules.length);
+    box.replaceChildren(...(layouts.length ? [
+      h("h4", {}, tr("Remembered places")),
+      h("p", { class: "small muted" }, tr("You filled in these values yourself. BillCraft looks for them in the same place on the next invoices of this vendor. Bank details are never remembered.")),
+      ...layouts.flatMap((layout) => [
+        h("div", { class: "small muted" }, tr`Learned from ${layout.document} · ${fmtDate(layout.created_at)}`),
+        ...layout.rules.map((rule) => h("div", { class: "row mail-decision" },
+          h("div", {}, h("div", {}, PLACED_FIELDS[rule.field]), h("div", { class: "small muted" }, placeText(rule))),
+          can("editor") ? h("button", { type: "button", class: "btn sm", "aria-label": tr`Remove the place of ${PLACED_FIELDS[rule.field]}`, onclick: async () => {
+            try { await api("DELETE", `/api/vendors/${vendor.id}/layouts/${layout.id}/${rule.field}`); } catch (error) { return fail(error); }
+            layout.rules = layout.rules.filter((known) => known !== rule);
+            draw();
+          } }, tr("Remove")) : null)),
+      ]),
+    ] : []));
+  };
+  draw();
+  return box;
+}
+
 const RHYTHMS = [["automatic", tr("Automatic, from the invoice dates")], ["monthly", tr("Every month")], ["two_months", tr("Every two months")], ["quarterly", tr("Every three months")],
   ["half_yearly", tr("Every six months")], ["yearly", tr("Every year")], ["off", tr("No warning")]];
 
@@ -9291,6 +9348,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     price ? field(tr("Much higher invoices"), price, tr("BillCraft compares each invoice with the earlier ones of the vendor.")) : null,
     usual ? field(tr("Usually paid by"), usual, tr("New invoices start with it if they say nothing clear. Saved invoices stay as they are.")) : null,
     vendor ? mailDecisions(vendor) : null,
+    vendor ? vendorLayouts(vendor) : null,
   ];
   modal(vendor ? tr("Edit vendor") : tr("Add vendor"), body, [{
     label: assign ? tr("Create and assign") : tr("Save vendor"), class: "primary", onclick: async () => {

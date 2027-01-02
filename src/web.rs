@@ -29,6 +29,7 @@ mod code;
 mod devices;
 mod financial;
 mod keys;
+mod layouts;
 #[cfg(test)]
 mod mcp_tests;
 mod missing_totals;
@@ -563,6 +564,10 @@ fn router_with_rescue(
         .route(
             "/api/vendors/{id}/mail-decisions/{decision}",
             axum::routing::delete(vendors::forget_decision),
+        )
+        .route(
+            "/api/vendors/{id}/layouts/{layout}/{field}",
+            axum::routing::delete(layouts::forget),
         )
         .route(
             "/api/integrations",
@@ -2138,6 +2143,15 @@ async fn docs_status(
         });
         check_automatic_accept(&web, &docs)?;
     }
+    let pending: Vec<String> = web.app.store.read(|s| {
+        let docs = s.documents.iter().filter(|d| {
+            credential.is_none()
+                && b.status == DocStatus::Accepted
+                && d.status == DocStatus::Pending
+                && b.ids.contains(&d.id)
+        });
+        docs.map(|d| d.id.clone()).collect()
+    });
     web.app
         .store
         .update_documents(|s| {
@@ -2165,6 +2179,9 @@ async fn docs_status(
         });
         docs.map(|d| d.id.clone()).collect()
     });
+    if !pending.is_empty() {
+        layouts::remember(&web, pending).await;
+    }
     if b.status == DocStatus::Accepted {
         for id in b.ids.into_iter().filter(|id| !asked.contains(id)) {
             web.app.auto_export(id);
@@ -2647,6 +2664,7 @@ async fn doc_patch(
         .transpose()
         .map_err(bad)?
         .unwrap_or_default();
+    let given_sources = field_sources.clone();
     let invoice_details = v
         .get("invoice_details")
         .map(Details::parse_patch)
@@ -2830,6 +2848,7 @@ async fn doc_patch(
                 let key = crate::auto_accept::ROWS_REMOVED.to_owned();
                 draft.metadata.insert(key, true.into());
             }
+            layouts::keep_picks(&mut draft, &v["invoice_picks"], &given_sources);
             s.documents[index] = draft;
             crate::mail_check::keep_for_person(&mut s.documents[index]);
             if vendor_changed && !chooses_payment {
@@ -2849,7 +2868,11 @@ async fn doc_patch(
         })
         .map_err(storage_failure)??;
     if let Some(waited) = answered {
-        continue_export(&web.app, id, waited);
+        continue_export(&web.app, id.clone(), waited);
+    }
+    // A correction after the invoice was accepted teaches the same.
+    if credential.is_none() && layouts::teaches(&given_sources) {
+        layouts::remember(&web, vec![id]).await;
     }
     web.app.store.rules_wanted.notify_one();
     if vendor.is_some() {

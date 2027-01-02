@@ -1390,6 +1390,7 @@ async fn ambiguous_invoice_total_is_omitted_from_live_and_cached_suggestions() -
             invoice: [(
                 "amount".into(),
                 Suggestion {
+                    remembered: false,
                     ocr: false,
                     e_invoice: false,
                     value: "1234".into(),
@@ -1958,6 +1959,7 @@ async fn field_sources_survive_review_and_acceptance() -> anyhow::Result<()> {
         .insert("amount".into(), Candidate::decoded("amount", "15.00", 2));
     instruction.bind_identity();
     let suggestion = |value: &str| Suggestion {
+        remembered: false,
         value: value.into(),
         evidence: Evidence {
             page: 1,

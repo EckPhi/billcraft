@@ -368,6 +368,7 @@ fn combined(pair: &Pair, choices: &BTreeMap<Field, Side>) -> Result<Vendor, Refu
         }
     }
     vendor.auto_accept_declined |= duplicate.auto_accept_declined;
+    crate::payment::invoice::remembered::combine(&mut vendor.layouts, duplicate.layouts.clone());
     crate::mail_check::remembered::combine(
         &mut vendor.mail_decisions,
         duplicate.mail_decisions.clone(),

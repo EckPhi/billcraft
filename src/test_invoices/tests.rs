@@ -1,3 +1,4 @@
+use super::content::Layout;
 use super::*;
 use crate::pdf_text::{extract, Limits, Tools};
 use chrono::NaiveDate;
@@ -25,7 +26,7 @@ fn samples() -> Vec<Invoice> {
             }
         }
     }
-    assert_eq!(found.len(), 16);
+    assert_eq!(found.len(), 20);
     found
 }
 
@@ -152,11 +153,16 @@ async fn reading_every_layout_gives_no_wrong_value() -> Result<()> {
     let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for invoice in samples() {
         let supplier = &invoice.supplier;
+        // A person has to show BillCraft its values, see below.
+        let unusual = supplier.layout == Layout::Unusual;
         let name = format!(
             "{:?}-{:?}-{}",
             supplier.layout, supplier.language, invoice.credit
         );
         for value in suggested(&invoice, &tools).await? {
+            if unusual && value.read.is_none() {
+                continue;
+            }
             all += 1;
             correct += usize::from(value.correct);
             if !value.correct {
@@ -168,9 +174,10 @@ async fn reading_every_layout_gives_no_wrong_value() -> Result<()> {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    // Two credit notes print their currency only beside "Your credit".
+    // Two credit notes print their currency only beside "Your credit", and plain invoices print
+    // their period without a label.
     assert!(
-        all - correct <= 2,
+        all - correct <= 6,
         "{correct} of {all}, without {missing:#?}"
     );
     Ok(())
@@ -262,6 +269,9 @@ fn a_mix_has_every_kind_that_can_be_made() {
     }
 }
 
+/// Reading several scans at once takes longer than BillCraft waits for one.
+static SCANS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Tesseract can misread a value, so a few may be missing.
 #[tokio::test(flavor = "multi_thread")]
 async fn reading_scans_gives_no_wrong_value() -> Result<()> {
@@ -270,12 +280,13 @@ async fn reading_scans_gives_no_wrong_value() -> Result<()> {
     if programs.iter().any(|name| tools.find(name).is_none()) {
         return Ok(());
     }
+    let _alone = SCANS.lock().await;
     let (mut wrong, mut missing, mut all) = (Vec::new(), Vec::new(), 0);
     // One invoice of each layout.
     let mut layouts = HashSet::new();
     for invoice in samples() {
         let layout = format!("{:?}", invoice.supplier.layout);
-        if !layouts.insert(layout.clone()) {
+        if invoice.supplier.layout == Layout::Unusual || !layouts.insert(layout.clone()) {
             continue;
         }
         let drawn = invoice.clone();
@@ -299,5 +310,91 @@ async fn reading_scans_gives_no_wrong_value() -> Result<()> {
         missing.len() * 5 <= all,
         "{all} values, without {missing:#?}"
     );
+    Ok(())
+}
+
+/// Learns an unusual layout from the first invoice of a series and reads the others with it.
+async fn learned(language: Language, format: Format, tools: &Tools) -> Result<Vec<String>> {
+    use crate::payment::invoice::remembered::{learn, suggest, Fact, Name};
+    let mut random = Random::new(7);
+    let supplier = loop {
+        let supplier = content::Supplier::random(&mut random, language, true);
+        if supplier.layout == Layout::Unusual {
+            break supplier;
+        }
+    };
+    let series = content::series(&mut random, supplier, day(), 3, Default::default());
+    let known = |invoice: &Invoice, name: Name| {
+        let field = match name {
+            Name::Amount => "amount",
+            _ => name.key(),
+        };
+        let value = invoice.expected()[field].as_str().map(str::to_owned);
+        value.filter(|value| !value.is_empty())
+    };
+    let (mut layouts, mut wrong) = (Vec::new(), Vec::new());
+    for (index, invoice) in series.iter().enumerate() {
+        let drawn = invoice.clone();
+        let draw = move || file::render(&drawn, "1", format);
+        let pdf = tokio::task::spawn_blocking(draw).await??;
+        let read = extract(&pdf, tools, &Limits::from_env()).await;
+        if index == 0 {
+            let fact = |name: Name| {
+                let fact = Fact {
+                    value: known(invoice, name)?,
+                    typed: true,
+                    ..Default::default()
+                };
+                Some((name, fact))
+            };
+            let facts = Name::ALL.into_iter().filter_map(fact).collect();
+            assert!(
+                learn(&mut layouts, &read, "first.pdf", &facts),
+                "{:?} {}",
+                read.error,
+                read.text
+            );
+            continue;
+        }
+        let found = suggest(&layouts, &read);
+        for name in Name::ALL {
+            let (value, known) = (found.get(&name), known(invoice, name));
+            match (value, &known) {
+                (Some(value), Some(known)) if name.same(&value.value, known) => {}
+                (None, None) => {}
+                _ => wrong.push(format!(
+                    "{name:?}: {known:?}, read {value:?}\n{}",
+                    read.text
+                )),
+            }
+        }
+    }
+    Ok(wrong)
+}
+
+#[tokio::test]
+async fn an_unusual_layout_is_read_after_one_correction() -> Result<()> {
+    let tools = Tools::from_env();
+    if tools.find("pdftotext").is_none() {
+        return Ok(());
+    }
+    for language in [Language::German, Language::English] {
+        let wrong = learned(language, Format::Text, &tools).await?;
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+    Ok(())
+}
+
+/// Each scan is turned and moved a little differently.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unusual_layout_is_learned_from_a_scan() -> Result<()> {
+    let tools = Tools::from_env();
+    let programs = ["pdftotext", "pdftoppm", "tesseract"];
+    if programs.iter().any(|name| tools.find(name).is_none()) {
+        return Ok(());
+    }
+    let _alone = SCANS.lock().await;
+    let wrong = learned(Language::German, Format::Scan, &tools).await?;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }

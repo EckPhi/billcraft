@@ -747,6 +747,7 @@ impl EInvoice {
 
     fn suggestion(&self, value: &str) -> crate::payment::invoice::Suggestion {
         crate::payment::invoice::Suggestion {
+            remembered: false,
             ocr: false,
             e_invoice: true,
             value: value.to_owned(),

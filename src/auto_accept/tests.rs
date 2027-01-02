@@ -13,7 +13,7 @@ fn invoice(number: &str, more: &str) -> String {
 const TOTAL: &str = "Gesamtbetrag 5,00 EUR";
 
 /// Receives one invoice with this text. Returns it with the reasons why it waits.
-fn arrives(mail: &Mail, name: &str, body: &str) -> (Document, Vec<String>) {
+pub(crate) fn arrives(mail: &Mail, name: &str, body: &str) -> (Document, Vec<String>) {
     mail.receive(&[name]);
     mail.save(name, text(body));
     (mail.doc(name), mail.check(name).hold)
@@ -310,7 +310,7 @@ fn merge(into: &mut Value, change: Value) {
 }
 
 /// Accepts the document like a person who presses Accept: the form saves what it shows.
-async fn accept(mail: &Mail, name: &str, change: Value) {
+pub(crate) async fn accept(mail: &Mail, name: &str, change: Value) {
     let doc = mail.doc(name);
     let found = read(&mail.app.store, &doc).unwrap().unwrap();
     let shown = filled(&doc, &found.data).unwrap();
