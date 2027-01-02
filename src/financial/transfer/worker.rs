@@ -447,8 +447,8 @@ fn checkpoint(store: &Arc<Store>, job: &Job, revision: &str) -> WriteCheckpoint 
                     return Err(Error::Changed(UNDECIDED));
                 }
             }
-            let plugin =
-                service::adapter(state, &record.package).ok_or(service::SETTINGS_CHANGED)?;
+            let plugin = service::adapter(state, &scope.organization, &record.package)
+                .ok_or(service::SETTINGS_CHANGED)?;
             let secret =
                 crate::financial::storage::credential(db, &state.secrets.vault, &record.id)?
                     .ok_or(service::SETTINGS_CHANGED)?;

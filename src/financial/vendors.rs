@@ -390,7 +390,7 @@ pub fn overview(store: &Store, org: &str) -> Result<Overview, Error> {
         let scope = scope(org, &record);
         let vendors = linked(state, db, org, &record)?;
         let all = state.vendors.iter().filter(|vendor| vendor.org_id == org);
-        let adapter = service::adapter(state, &record.package);
+        let adapter = service::adapter(state, org, &record.package);
         Ok(Overview {
             supported: adapter.is_some_and(|entry| supported(&entry.definition)),
             enabled: live::vendors_on(db, &scope)?,

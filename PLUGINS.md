@@ -330,6 +330,10 @@ field the runner happens to tolerate.
 
 ## Plugin stores
 
+Plugins belong to an organization. Installing, updating, editing and deleting one changes nothing in
+another organization, even if both have the same plugin. A new organization has only the plugins that
+are included with BillCraft.
+
 Open **Settings → Plugins** for every kind of plugin: collectors, data providers, ERP plugins and
 exporters. Choose a kind at the top. Each installed plugin shows its status for the selected
 organization, and its menu has the edit and delete actions. Data providers and ERP plugins
@@ -337,7 +341,7 @@ have a setup page, which you open with **Set up** or **Settings**.
 
 Available updates are at the top of the page, and the menu shows how many there are. **Update all**
 leaves out the plugins that you edited, because an update replaces your changes. An updated ERP
-plugin or data provider stays paused in each organization until you approve it again, and so does a
+plugin or data provider stays paused until you approve it again, and so does a
 destination whose exporter needs new access. **Finish these updates** lists what is left to do, for
 all organizations.
 
@@ -398,12 +402,12 @@ example as `synthetic-supplier.json` directly in a server-local source to try th
 }
 ```
 
-Source settings, filenames, locations, and installed definitions are shared across the BillCraft
-instance. Switching organizations does not change catalog visibility. Use a server-local source for
+Source settings are shared across the BillCraft instance. Installed plugins belong to the selected
+organization. Switching organizations does not change catalog visibility. Use a server-local source for
 packages that can be shared across the instance. Keep credentials and organization configuration in
 their respective runtime settings and out of distributable JSON.
 
-Installing a provider makes its package available on the instance. The catalog displays a
+Installing a provider makes its package available to the selected organization. The catalog displays a
 compatibility reason for unsupported kinds and schema versions.
 
 #### Translations
@@ -765,7 +769,7 @@ The Wasm fixtures run locally in BillCraft without external requests. For the fi
 The company package simulates charges and their reconciliation. BillCraft reserves the maximum
 before submission, records operation metadata for quota and spend enforcement, and blocks further
 paid lookups while a charge is unresolved. Use **Reconcile pending charge** before starting
-another lookup. Package updates and removal wait for pending charges in all organizations. An
+another lookup. Package updates and removal wait for pending charges of the same organization. An
 organization that disabled lookups can still explicitly reconcile from the activation panel. The
 accounting record excludes query values and provider evidence.
 

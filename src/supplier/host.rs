@@ -225,8 +225,7 @@ impl Call {
                 );
                 let entry = state
                     .plugins
-                    .iter()
-                    .find(|entry| entry.id == self.installed)
+                    .get(&self.org, &self.installed)
                     .context("Supplier package unavailable")?;
                 ensure!(
                     super::service::revision(entry).as_deref() == Some(self.package_revision.as_str()),
@@ -574,6 +573,7 @@ mod tests {
         let org = store.org("").id;
         let entry = crate::plugin_store::save(
             &store,
+            &store.org("").id,
             None,
             serde_json::json!({
                 "id": "synthetic-company", "kind": "supplier-data-provider", "name": "Company",

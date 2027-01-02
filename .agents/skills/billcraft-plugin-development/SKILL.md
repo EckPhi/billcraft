@@ -29,7 +29,8 @@ any authorized source-file work and report live testing as unavailable. The upst
 
 Call `plugin_reference`, `plugin_list`, and `integration_list` as needed. Match the
 integration's organization and installed `plugin_id`; these IDs need not equal the
-JSON definition's `id`. Read the installed definition with `plugin_get`. If no matching
+JSON definition's `id`. Each organization has its own plugins, and two can have the same
+`plugin_id`, so pass the integration's `org_id` to `plugin_get` and `plugin_save`. Read the installed definition with `plugin_get`. If no matching
 integration exists, it must be created in BillCraft's UI; MCP cannot create one.
 
 ## Edit and test

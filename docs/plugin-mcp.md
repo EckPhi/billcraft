@@ -53,7 +53,7 @@ any installation prefix. For remote clients, use HTTPS or a private tunnel.
 
 Each person uses an own key with the permission **Plugin development (MCP)**: click your name at the bottom of the
 sidebar, and choose **New key**. Only administrators can give this permission, only to a key for all organizations,
-because these share the plugins, and it needs the switch **Settings → Server → Programs may read and change settings**.
+because plugin development covers all of them, and it needs the switch **Settings → Server → Programs may read and change settings**.
 Removing the key, or the rights of its owner, ends the access at once. Web sign-in cookies and keys without this
 permission cannot use MCP. Browser-origin requests are rejected.
 
@@ -78,9 +78,12 @@ settings or backups. To replace it, disable MCP, delete that file and enable MCP
 1. Read `plugin_reference` for the plugin format, supported actions, and an example.
 2. Use `plugin_list` and `plugin_get` to inspect an installed plugin, or start a new
    definition from the example. `plugin_validate` checks it without saving, and warns if
-   its ID is reserved for an exporter included with BillCraft.
+   its ID is reserved for an exporter included with BillCraft. Plugins belong to an organization:
+   `plugin_list` names it for each plugin, and two organizations can have a plugin with the
+   same ID. With several organizations, pass `org_id` to `plugin_get` and `plugin_save`.
+   BillCraft never guesses it, and its error message lists the choices.
 3. Use `plugin_save` to create a local plugin or edit an installed plugin by its
-   `plugin_id`. Edits use the same validation and modified-source tracking as the UI.
+   `plugin_id`. It changes the plugin only in that organization. Edits use the same validation and modified-source tracking as the UI.
    They update BillCraft's installed copy; they do not write to the source repository.
    Keep the final definition in your plugin repository with your normal editor.
 4. Create an integration for the plugin in BillCraft's UI if needed, then select it

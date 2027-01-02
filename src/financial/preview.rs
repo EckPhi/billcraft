@@ -503,7 +503,7 @@ fn snapshot(
 ) -> Result<Snapshot, Error> {
     let record = seen_used(db, org, revision)?;
     let choices = Choices::load(db, org, &record)?;
-    let credit_notes = transfer::credit_notes(state, &record);
+    let credit_notes = transfer::credit_notes(state, org, &record);
     let invoices: BTreeMap<_, _> = documents(state, org, ids)
         .map(|doc| {
             // The database is already locked. Text that cannot be loaded decides no rule.
@@ -1382,7 +1382,7 @@ impl<'a> Locals<'a> {
             db,
             choices: Choices::load(db, org, record)?,
             scope: scope(org, record),
-            credit_notes: transfer::credit_notes(state, record),
+            credit_notes: transfer::credit_notes(state, org, record),
             docs: state
                 .documents
                 .iter()

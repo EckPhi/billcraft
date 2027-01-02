@@ -28,6 +28,13 @@ pub(crate) struct Entry {
     transfers: Vec<Saved>,
 }
 
+impl Entry {
+    /// The organization and the package of its plugin.
+    pub(crate) fn used(&self) -> (&str, &str) {
+        (&self.org, &self.package)
+    }
+}
+
 /// The connection can return to a company that it left, and then uses its records again.
 #[derive(Deserialize, Serialize)]
 struct Company {

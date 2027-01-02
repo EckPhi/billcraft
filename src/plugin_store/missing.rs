@@ -2,7 +2,8 @@
 //! restoring a backup without them. The settings stay, and work continues after the installation.
 use super::package;
 use crate::export::package as exporter;
-use crate::model::State;
+use crate::model::{Destination, State};
+use crate::plugin_store::installed::Plugins;
 use rusqlite::Connection;
 use serde::Serialize;
 
@@ -46,9 +47,9 @@ pub struct Missing {
 }
 
 /// Why an automatic export waits.
-pub fn exporter_missing(state: &State, kind: &str) -> Option<String> {
-    let id = exporter::legacy_id(kind);
-    let missing = exporter::find(state, id).is_err();
+pub fn exporter_missing(state: &State, dest: &Destination) -> Option<String> {
+    let id = exporter::legacy_id(&dest.kind);
+    let missing = exporter::find(state, &dest.org_id, id).is_err();
     missing.then(|| {
         format!(
             "The exporter {} is not installed",
@@ -57,9 +58,9 @@ pub fn exporter_missing(state: &State, kind: &str) -> Option<String> {
     })
 }
 
-pub fn collector_installed(plugins: &[crate::model::PluginEntry], id: &str) -> bool {
-    let mut plugins = plugins.iter();
-    plugins.any(|plugin| plugin.id == id && package::is_collector(&plugin.definition))
+pub fn collector_installed(plugins: &Plugins, org: &str, id: &str) -> bool {
+    let plugin = plugins.get(org, id);
+    plugin.is_some_and(|plugin| package::is_collector(&plugin.definition))
 }
 
 pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Vec<Missing>> {
@@ -81,7 +82,7 @@ pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Ve
         found[index].needed |= needed;
     };
     for entry in state.integrations.iter().filter(|i| i.org_id == org) {
-        if entry.kind == "plugin" && !collector_installed(&state.plugins, &entry.plugin_id) {
+        if entry.kind == "plugin" && !collector_installed(&state.plugins, org, &entry.plugin_id) {
             let used_by = Use {
                 id: entry.id.clone(),
                 name: entry.name.clone(),
@@ -91,7 +92,7 @@ pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Ve
     }
     for dest in state.destinations.iter().filter(|d| d.org_id == org) {
         let id = exporter::legacy_id(&dest.kind);
-        if exporter::find(state, id).is_err() {
+        if exporter::find(state, org, id).is_err() {
             let used_by = Use {
                 id: dest.id.clone(),
                 name: dest.name.clone(),
@@ -100,7 +101,7 @@ pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Ve
         }
     }
     let of_kind = |kind| {
-        let plugins = state.plugins.iter();
+        let plugins = state.plugins.of(org);
         plugins.filter(move |plugin| plugin.definition["kind"] == kind)
     };
     let used = crate::financial::storage::used(db, org)?;
@@ -111,14 +112,14 @@ pub fn missing(state: &State, db: &Connection, org: &str) -> rusqlite::Result<Ve
         }
     }
     for id in crate::supplier::storage::activated(db, org)? {
-        if !state.plugins.iter().any(|plugin| plugin.id == id) {
+        if state.plugins.get(org, &id).is_none() {
             add(Kind::Provider, &id, None, true);
         }
     }
     let mut orgs = state.organizations.iter();
     if let Some(entry) = orgs.find(|entry| entry.id == org && entry.payment_ocr.enabled) {
         let id = &entry.payment_ocr.plugin;
-        if crate::payment::plugin::installed(&state.plugins, id).is_none() {
+        if crate::payment::plugin::installed(state.plugins.of(org), id).is_none() {
             add(Kind::Ocr, id, None, true);
         }
     }

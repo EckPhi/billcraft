@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 const MANIFEST: &str = "billcraft-backup.json";
-const VERSION: u32 = 1;
+/// Since version 2, each plugin belongs to an organization. Opening the data of an older backup
+/// gives its plugins to the organizations.
+const VERSION: u32 = 2;
 const MAX_MANIFEST: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -127,7 +129,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
     if !contents.settings {
         state.settings = Settings::default();
         state.integrations.clear();
-        state.plugins.clear();
+        state.plugins = Default::default();
         state.destinations.clear();
         state.tagging_rules.clear();
         state.notifications.clear();
@@ -195,7 +197,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.settings.desktop_instances.clear();
         state.settings.remote_instance_url.clear();
         state.settings.desktop_default_instance = None;
-        state.plugins.clear();
+        state.plugins = Default::default();
         for integration in &mut state.integrations {
             integration.credentials = Credentials::default();
             integration.config.clear();
@@ -421,7 +423,7 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
         serde_json::from_slice(&data)?
     };
     ensure!(
-        manifest.version == VERSION,
+        (1..=VERSION).contains(&manifest.version),
         "Unsupported backup version {}",
         manifest.version
     );
@@ -436,6 +438,8 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
         settings.paused = true;
     }
     manifest.state.settings.backup.pause();
+    let erp: Vec<_> = manifest.erp.iter().map(|entry| entry.used()).collect();
+    crate::plugin_store::assign::assign_erp(&mut manifest.state, &erp);
     let stage = tempfile::tempdir_in(parent(dir))?;
     let documents = stage.path().join("documents");
     fs::create_dir(&documents)?;
@@ -900,6 +904,82 @@ mod tests {
             let on = (true, true);
             assert_eq!(ready, [on, on, on, (false, false)]);
         });
+        Ok(())
+    }
+
+    #[test]
+    fn a_backup_from_before_plugins_belonged_to_organizations_can_be_restored() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(&dir.path().join("source"))?;
+        let first = store.org("").id;
+        store.update(|state| {
+            let mut other = state.organizations[0].clone();
+            other.id = "other".into();
+            state.organizations.push(other);
+            for id in ["used", "unused"] {
+                let plugin = json!({
+                    "id": id, "name": id, "definition": {"id": id, "configSchema": {
+                        "pin": {"type": "string"}, "code": {"type": "password"},
+                    }},
+                    "updated_at": "2026-12-01T00:00:00Z",
+                });
+                let plugin = serde_json::from_value(plugin).unwrap();
+                state.plugins.every_mut().push(plugin);
+            }
+            let erp = json!({
+                "id": "erp", "name": "erp", "updated_at": "2026-12-01T00:00:00Z",
+                "definition": {"id": "erp", "kind": "financial-integration"},
+            });
+            let erp = serde_json::from_value(erp).unwrap();
+            state.plugins.every_mut().push(erp);
+            state.integrations.push(
+                serde_json::from_value(json!({
+                    "id": "portal", "org_id": "other", "name": "Portal", "kind": "plugin",
+                    "plugin_id": "used", "config": {"pin": "1", "code": "2"},
+                    "created_at": "2026-12-01T00:00:00Z",
+                }))
+                .unwrap(),
+            );
+        });
+        let contents = Contents {
+            documents: true,
+            settings: true,
+            credentials: true,
+        };
+        let file = dir.path().join("backup.zip");
+        let mut manifest = snapshot(&store, contents)?;
+        assert_eq!(manifest.version, VERSION);
+        manifest.version = 1;
+        manifest.erp.push(serde_json::from_value(json!({
+            "org": "other", "id": "connection", "package": "erp", "origin": "https://erp.test",
+            "company": "1", "companies": [], "transfers": [],
+        }))?);
+        assert!(write_zip(&store, &mut File::create(&file)?, &manifest)?);
+        let target = dir.path().join("restored");
+        restore(&file, &target)?;
+        Store::open(&target)?.read(|state| {
+            let plugins = state.plugins.every().iter();
+            let mut owners: Vec<_> = plugins
+                .map(|p| (p.id.as_str(), p.org_id.as_str()))
+                .collect();
+            let expected = [
+                ("erp", "other"),
+                ("unused", &first),
+                ("unused", "other"),
+                ("used", "other"),
+            ];
+            owners.sort_unstable();
+            let mut expected = expected.to_vec();
+            expected.sort_unstable();
+            assert_eq!(owners, expected);
+            let passwords: Vec<_> = state.integrations[0].secret_config.iter().collect();
+            assert_eq!(passwords, ["code"]);
+        });
+        manifest.version = VERSION + 1;
+        let newer = dir.path().join("newer.zip");
+        assert!(write_zip(&store, &mut File::create(&newer)?, &manifest)?);
+        let refused = restore(&newer, &dir.path().join("refused")).unwrap_err();
+        assert!(refused.to_string().contains("Unsupported backup version"));
         Ok(())
     }
 

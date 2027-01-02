@@ -159,7 +159,7 @@ pub fn of(
         }
         for record in storage::used(db, org)? {
             let scope = scope(org, &record);
-            let erp = plugin_name(state, &record.package);
+            let erp = plugin_name(state, org, &record.package);
             let links: HashMap<_, _> = link::storage::all(db, &scope, false)?
                 .into_iter()
                 .map(|link| (link.document.clone(), link))

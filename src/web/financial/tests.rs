@@ -599,6 +599,10 @@ async fn a_package_update_needs_a_new_approval() {
     let fixture = Fixture::new().await;
     let before = fixture.connect(&erp.origin).await;
     fixture.test().await;
+    let store = &fixture.store;
+    store.update(|state| state.copy_plugins(&fixture.org, "other-org"));
+    let other = || store.read(|state| state.plugins.get("other-org", "mock-erp").cloned());
+    let other_before = json!(other());
     fixture.publish(&adapter("1.1.0", HEALTH, "health"));
     fixture
         .call("POST", "/api/plugins/mock-erp/check", Value::Null)
@@ -607,9 +611,8 @@ async fn a_package_update_needs_a_new_approval() {
     let (_, waiting) = fixture.call("GET", pending, Value::Null).await;
     assert_eq!(waiting["updates"][0]["id"], "mock-erp", "{waiting}");
     assert_eq!(waiting["updates"][0]["version"], "1.1.0");
-    let affects = &waiting["updates"][0]["affects"];
-    assert_eq!(affects.as_array().unwrap().len(), 1);
-    assert_eq!(affects[0]["organization"]["id"], fixture.org);
+    assert_eq!(waiting["updates"][0]["kind"], "erp", "It is used");
+    assert_eq!(waiting["updates"][0]["organization"]["id"], fixture.org);
     assert_eq!(waiting["steps"], json!([]));
     let (_, preview) = fixture
         .call(
@@ -626,6 +629,7 @@ async fn a_package_update_needs_a_new_approval() {
 
     let after = fixture.overview().await;
     assert_eq!(after["connection"]["status"], "approval_required");
+    assert_eq!(json!(other()), other_before, "It has its own copy");
     // The other organization does not use the ERP. Any organization shows the step.
     let (_, waiting) = fixture
         .call_as("other-org", "GET", pending, Value::Null)

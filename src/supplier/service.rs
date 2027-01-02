@@ -272,13 +272,30 @@ pub fn revision(entry: &PluginEntry) -> Option<String> {
     runtime(entry).map(|runtime| fingerprint(entry, &runtime))
 }
 
+/// Whether a charge of the organization still waits for its settlement through this plugin.
+pub fn has_pending_charge(
+    db: &Connection,
+    org: &str,
+    entry: &PluginEntry,
+) -> rusqlite::Result<bool> {
+    runtime(entry).map_or(Ok(false), |runtime| {
+        storage::has_pending_charge(db, org, runtime.scope(entry))
+    })
+}
+
 pub fn ensure_replaceable(store: &Store, entry: &PluginEntry) -> anyhow::Result<()> {
     if let Some(runtime) = runtime(entry) {
         anyhow::ensure!(
-            !storage::has_pending_charge(&store.db.lock().unwrap(), runtime.scope(entry))?,
-            "Reconcile pending supplier charges in each organization before changing the package"
+            !storage::has_pending_charge(
+                &store.db.lock().unwrap(),
+                &entry.org_id,
+                runtime.scope(entry)
+            )?,
+            "Reconcile pending supplier charges before changing the package"
         );
-        store.supplier_results.forget_plugin(&entry.id);
+        store
+            .supplier_results
+            .forget_activation(&entry.org_id, &entry.id);
     }
     Ok(())
 }
@@ -308,7 +325,7 @@ pub fn providers(store: &Store, org: &str) -> Result<Vec<Provider>, AccessError>
         let db = store.db.lock().unwrap();
         state
             .plugins
-            .iter()
+            .of(org)
             .filter_map(|entry| runtime(entry).map(|runtime| (entry, runtime)))
             .map(|(entry, runtime)| {
                 let active = storage::activation(&db, org, &entry.id)?;
@@ -468,8 +485,7 @@ fn installed<'a>(
     }
     state
         .plugins
-        .iter()
-        .find(|entry| entry.id == plugin)
+        .get(org, plugin)
         .and_then(|entry| runtime(entry).map(|runtime| (entry, runtime)))
         .ok_or(AccessError::Ineligible("provider_unavailable"))
 }

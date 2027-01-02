@@ -342,13 +342,43 @@ fn browser(app: &App, args: &Value) -> Result<Arc<Browser>> {
     Ok(browser)
 }
 
+/// The organization whose plugin is meant. Plugins in two organizations can have the same ID, so this
+/// never guesses.
+fn organization(app: &App, args: &Value) -> Result<String> {
+    let chosen = args
+        .get("org_id")
+        .map(|_| string(args, "org_id"))
+        .transpose()?;
+    app.store.read(|s| {
+        let choices = || {
+            let orgs = s.organizations.iter();
+            let orgs = orgs.map(|org| format!("{} ({})", org.id, org.name));
+            orgs.collect::<Vec<_>>().join(", ")
+        };
+        match (chosen, s.organizations.as_slice()) {
+            (Some(id), orgs) if orgs.iter().any(|org| org.id == id) => Ok(id.to_owned()),
+            (Some(_), _) => bail!(
+                "Unknown organization. Use one of these as org_id: {}",
+                choices()
+            ),
+            (None, [only]) => Ok(only.id.clone()),
+            (None, _) => bail!(
+                "Each organization has its own plugins. Add org_id, one of: {}",
+                choices()
+            ),
+        }
+    })
+}
+
 async fn call(app: &Arc<App>, name: &str, args: &Value) -> Result<Value> {
     match name {
         "plugin_reference" => text(json!({"guide":include_str!("../PLUGINS.md"),"actions":crate::plugin::STEP_ACTIONS,"example":crate::plugin::example_plugin()})),
-        "plugin_list" => text(app.store.read(|s| json!(s.included_plugins.iter().chain(&s.plugins).map(|p| json!({"id":p.id,"name":p.name,"description":p.description,"source":p.file_path,"is_modified":p.is_modified,"kind":crate::plugin_store::package::catalog_kind(&p.definition, false)})).collect::<Vec<_>>()))),
+        "plugin_list" => text(app.store.read(|s| json!(s.included_plugins.iter().chain(s.plugins.every()).map(|p| json!({"id":p.id,"org_id":p.org_id,"organization":s.organizations.iter().find(|org| org.id == p.org_id).map(|org| &org.name),"name":p.name,"description":p.description,"source":p.file_path,"is_modified":p.is_modified,"kind":crate::plugin_store::package::catalog_kind(&p.definition, false)})).collect::<Vec<_>>()))),
         "plugin_get" => {
             let id = string(args, "plugin_id")?;
-            text(app.store.read(|s| s.included_plugins.iter().chain(&s.plugins).find(|p| p.id == id).map(|p| { let mut p = p.clone(); p.wasm_module = Default::default(); json!(p) })).context("Plugin not found")?)
+            let included = app.store.read(|s| s.included_plugins.iter().any(|p| p.id == id));
+            let org = if included { String::new() } else { organization(app, args)? };
+            text(app.store.read(|s| s.included_plugins.iter().find(|p| p.id == id).or_else(|| s.plugins.get(&org, id)).map(|p| { let mut p = p.clone(); p.wasm_module = Default::default(); json!(p) })).context("Plugin not found")?)
         }
         "plugin_validate" => {
             let definition = args.get("definition").context("Expected definition")?;
@@ -367,7 +397,8 @@ async fn call(app: &Arc<App>, name: &str, args: &Value) -> Result<Value> {
             ensure!(current.is_none(), "Stop the current run before editing its plugin");
             let id = args.get("plugin_id").map(|_| string(args, "plugin_id")).transpose()?;
             let definition = args.get("definition").context("Expected definition")?.clone();
-            text(json!(crate::plugin_store::save(&app.store, id, definition)?))
+            let org = organization(app, args)?;
+            text(json!(crate::plugin_store::save(&app.store, &org, id, definition)?))
         }
         "integration_list" => text(app.store.read(|s| json!(s.integrations.iter().filter(|i| i.kind == "plugin").map(|i| json!({"id":i.id,"org_id":i.org_id,"name":i.name,"plugin_id":i.plugin_id,"last_run":i.last_run})).collect::<Vec<_>>()))),
         "integration_run" => {
@@ -452,14 +483,14 @@ fn tool_definitions() -> Vec<Value> {
     );
     add(
         "plugin_list",
-        "List installed vendor plugins and their source locations.",
+        "List the installed vendor plugins of every organization and their source locations. Plugins of different organizations can have the same id, so use it together with org_id.",
         json!({}),
         &[],
     );
     add(
         "plugin_get",
-        "Read a plugin definition and source metadata.",
-        json!({"plugin_id":string}),
+        "Read a plugin definition and source metadata. With several organizations, org_id is needed.",
+        json!({"plugin_id":string,"org_id":string}),
         &["plugin_id"],
     );
     add(
@@ -468,7 +499,7 @@ fn tool_definitions() -> Vec<Value> {
         json!({"definition":{"type":"object"}}),
         &["definition"],
     );
-    add("plugin_save", "Create a local plugin, or edit an installed plugin by plugin_id. Does not write to the source repository. Stop active runs first; changes apply to the next run.", json!({"plugin_id":string,"definition":{"type":"object"}}), &["definition"]);
+    add("plugin_save", "Create a local plugin, or edit an installed plugin by plugin_id, in one organization. With several organizations, org_id is needed. Does not write to the source repository. Stop active runs first; changes apply to the next run.", json!({"plugin_id":string,"org_id":string,"definition":{"type":"object"}}), &["definition"]);
     add(
         "integration_list",
         "List website integrations without stored credentials or config values.",
