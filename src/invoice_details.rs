@@ -33,8 +33,9 @@ field_keys!(Field {
 });
 
 /// How an invoice gets paid. Nobody transfers money for the last two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PaymentMethod {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaymentMethod {
     Transfer,
     DirectDebit,
     Paid,
@@ -51,7 +52,7 @@ impl PaymentMethod {
         }
     }
 
-    fn of(key: &str) -> Option<Self> {
+    pub fn of(key: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|method| method.key() == key)
     }
 }

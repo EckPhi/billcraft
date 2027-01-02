@@ -350,6 +350,19 @@ async fn an_invoice_is_reviewed_without_the_web_page() {
     cli.json(&["vendors", "set", "acme", "--website", "acme.example"], 0);
     let vendors = cli.json(&["vendors", "list"], 0);
     assert_eq!(vendors["vendors"][0]["website"], "acme.example");
+    for (given, saved) in [
+        ("direct_debit", json!("direct_debit")),
+        ("none", json!(null)),
+    ] {
+        cli.json(&["vendors", "set", "acme", "--usual-payment", given], 0);
+        let vendors = cli.json(&["vendors", "list"], 0);
+        assert_eq!(vendors["vendors"][0]["usual_payment"], saved);
+    }
+    cli.fails(
+        &["vendors", "set", "acme", "--usual-payment", "cash"],
+        2,
+        "usage",
+    );
     assert_eq!(cli.json(&["tags", "list"], 0)["tags"][0]["label"], "House");
     cli.json(&["questions", "list"], 0);
     cli.fails(

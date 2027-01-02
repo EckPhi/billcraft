@@ -13,6 +13,7 @@ function open(vendor, fail) {
   };
   let actions;
   const ctx = vm.createContext({ ...require('./language.cjs'),
+    PAYMENT_METHODS: { transfer: 'Transfer', direct_debit: 'Direct debit', paid: 'Already paid' },
     h, icon: () => null, currentOrg: 'org', inp: (value, attrs) => h('input', { value, ...attrs }), sel: (value, options, attrs) => h('select', { value, ...attrs }), field: () => null, toast() {}, render() {}, renderInPlace: () => reloads.push('shown'), mailDecisions: () => null, companySearch: () => null,
     registerDetails: () => ({ beside: {}, unresolved: () => null, source: () => null }), modal: (_title, _body, list) => { actions = list; },
     reload: async (...what) => { reloads.push(what); }, api: async (method, path, body) => { requests.push(JSON.parse(JSON.stringify({ method, path, body }))); if (fail) throw new Error('changed'); },
@@ -99,4 +100,14 @@ test('a new vendor is sent completely', async () => {
   assert.equal(form.requests[0].method, 'POST');
   assert.equal(form.requests[0].body.name, 'Bolt');
   assert.equal('expected' in form.requests[0].body, false);
+});
+
+test('how a vendor is usually paid can be chosen and taken back', async () => {
+  for (const [before, after] of [[undefined, 'direct_debit'], ['paid', '']]) {
+    const form = open({ ...vendor, usual_payment: before });
+    assert.equal(form.made['Usually paid by'].value, before || '');
+    form.made['Usually paid by'].value = after;
+    await form.save();
+    assert.deepEqual(form.requests[0].body, { usual_payment: after, remove_register_source: false, expected: { usual_payment: before || '' } });
+  }
 });

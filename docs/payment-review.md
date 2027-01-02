@@ -199,6 +199,14 @@ Inbox shows the original file. Only the first 20 pages can be used.
   direct debit", and sentences that contradict each other leave it at **Not clear yet**, and the sentence is shown at the
   top. The same goes for deposits, an amount or a due date that is still open next to "paid", payment by card and e-invoice data that says something else
   than the page. Your choice counts once you save or accept the invoice.
+- A vendor can have a usual way to pay: **Usually paid by** under **Vendors → Edit**. A new invoice starts with it if the
+  document says nothing clear, and the field then shows **Vendor default**. A printed account alone is not clear,
+  because vendors print it on direct debits too. If the document says something else, asks for a transfer, still expects
+  money, or could not be read completely, the invoice stays at **Not clear yet** and says why. For a vendor that is usually paid
+  by transfer, any mention of a direct debit, a card or an earlier payment is enough for that.
+- If you choose something else than usual, BillCraft offers to remember it for new invoices of the vendor. It never does so
+  by itself. Invoices that you saved or accepted stay as they are. An invoice that is accepted without your review has no
+  saved choice, as before. If you assign another vendor, its default replaces the one of the previous vendor.
 - For **Direct debit** and **Already paid**, the bank details are folded away, because the printed account can be your own.
   There is no QR code to pay, and the ERP gets only bank details that you confirmed. The choice itself is not sent to the
   ERP and never counts as a payment. It only changes what **Open Issues** says about an unpaid invoice.

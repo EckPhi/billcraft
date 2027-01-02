@@ -41,6 +41,8 @@ const newStops = () => [
     text: tr("An editor can get rights to single settings, such as tags or integrations, without becoming an administrator.") },
   { version: "2.18.0", when: !!S.state.person, path: "#/account", mark: () => firstShown(".sign-in-places"), title: tr("Stay signed in"),
     text: tr("You can now stay signed in after you close BillCraft. Here you see all your devices, and sign out one that you no longer use.") },
+  { version: "2.18.0", when: can("editor"), path: "#/vendors", mark: () => firstShown(".page-body table tr:nth-child(2)", ".page-head"), title: tr("How a vendor is usually paid"),
+    text: tr("Edit a vendor to choose it, for example direct debit. New invoices then start with it if they say nothing clear.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */
