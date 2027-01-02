@@ -71,8 +71,10 @@ billcraft erp retry ID
 - `invoices set` fails if the vendor or a tag does not exist. `--new-vendor` creates the vendor.
   A correction that fails halfway can leave the earlier part saved; run `invoices show`.
 - `invoices accept` accepts nothing if one of the invoices has no vendor, number, date, total or
-  currency. `invoices show` lists what BillCraft found in the PDF as `suggestions`. `--incomplete`
-  accepts them anyway.
+  currency, or if nobody saved how an invoice is paid (`invoices set --payment`). `missing` in `invoices show` names them,
+  and `suggestions` has what BillCraft found in the PDF. For the way to pay, that is
+  `detail_suggestions.details.fields.payment_method`. `--incomplete` accepts them anyway.
+  `POST /api/documents/status` refuses them too, with status 422, unless the request has `"incomplete": true`.
 - `invoices show` has `usual_payment` if the vendor has a usual way to pay and nobody saved one for the invoice. With
   the state `differs`, the document says something else, so read it before you set `--payment`.
 - Read the warnings of `invoices show` before you accept: `price_notice` for a total much higher than usual,
@@ -201,6 +203,11 @@ billcraft plugins remove "My Supplier" --yes
   plugin with such terms cannot be installed by command.
 - A plugin that somebody wrote, edited or added by its address has `"managed": false`. Only an administrator can change it,
   in the web interface. This also applies to a plugin with an ERP connection when you remove it.
+- An update of a collector is refused if its steps name a website that the installed version does not. A person who may
+  approve plugins installs it in the web interface.
+- Sources other than BillCraft Plugins tell only the ID and the file of a plugin, so install those by one of them.
+- `check` needs `plugins:change` for plugins from other sources than BillCraft Plugins. `problems` names every plugin that
+  could not be checked, and a version that needs a newer BillCraft.
 - Plugin sources stay in the web interface.
 - `remove` fails while an integration or a destination uses the plugin.
 
@@ -392,7 +399,7 @@ the server and organization the request actually went to, plus:
 | `integrations add`, `set`, `enable`, `disable`, `remove` | `integration` as saved; `removed`: the ID |
 | `integrations plugins` | `plugins: [{id, name, homepage, settings}]` |
 | `plugins list`, `check` | `plugins: [{id, package, name, kind, version, update, included, edited, managed, source}]`, `problems` |
-| `plugins available` | `plugins: [{id, name, kind, version, incompatibility, source, …}]`, `problems`: sources that could not be read |
+| `plugins available` | `plugins: [{id, name, kind, version, incompatibility, source, …}]`, `problems`: sources that could not be read or refreshed |
 | `plugins install`, `update`, `remove` | `plugin` as saved, for `update` with `updated`; `removed`: the ID |
 | `organizations list`, `add`, `set` | `organizations`; `organization` as saved |
 | `backups create` | `finished` (`false` if it still runs after 90 seconds) and `backup`: `null` or `{name, at, size}` |

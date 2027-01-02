@@ -396,14 +396,25 @@ async fn git(args: &[&str]) -> Result<Vec<u8>> {
     .with_context(|| format!("Git {operation} timed out after 45 seconds"))??;
 
     if !status.success() {
-        bail!(
-            "Git {operation} failed ({}): {}",
-            status,
+        bail!(GitFailed(format!(
+            "Git {operation} failed ({status}): {}",
             String::from_utf8_lossy(&errors).trim()
-        );
+        )));
     }
     Ok(bytes)
 }
+
+/// What Git said, which can contain the address of the source.
+#[derive(Debug)]
+pub struct GitFailed(String);
+
+impl std::fmt::Display for GitFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GitFailed {}
 
 async fn clone_source(source: &PluginSource) -> Result<tempfile::TempDir> {
     // Validate again because older settings can populate the official URL.
@@ -1287,6 +1298,7 @@ pub fn copy(store: &Store, org: &str, id: &str, to: &str, token: Option<&str>) -
                 version: copy.version,
                 diff,
                 edited: existing.is_modified,
+                new_sites: Vec::new(),
             }));
         };
         verify_preview(existing, &copy.definition, Some(token))?;
@@ -1364,6 +1376,8 @@ pub struct Preview {
     pub diff: String,
     /// The change replaces edits of a person. The token covers them, so it fails after other edits.
     pub edited: bool,
+    /// The websites that the updated collector uses for the first time.
+    pub new_sites: Vec<String>,
 }
 
 fn preview_token(installed: &PluginEntry, target: &Value) -> String {
@@ -1457,6 +1471,7 @@ pub async fn preview_selected(
         version,
         diff,
         edited: installed.is_modified,
+        new_sites: new_sites(&installed.definition, &def),
     })
 }
 
@@ -1522,13 +1537,68 @@ pub async fn check(
     apply_version: Option<&str>,
     token: Option<&str>,
 ) -> Result<PluginEntry> {
-    check_with_catalog_status(store, org, id, apply_version, token)
+    check_with_catalog_status(store, org, id, apply_version, token, true)
         .await
         .map(|checked| checked.plugin)
 }
 
+/// Installs an update. Unless `approved`, a collector may not start to use other websites, because
+/// its integrations sign in there with their saved passwords.
+pub async fn update(
+    store: &Store,
+    org: &str,
+    id: &str,
+    version: &str,
+    token: Option<&str>,
+    approved: bool,
+) -> Result<PluginEntry> {
+    check_with_catalog_status(store, org, id, Some(version), token, approved)
+        .await
+        .map(|checked| checked.plugin)
+}
+
+/// The websites that a definition names anywhere, such as in its steps.
+fn sites(value: &Value, found: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            for (at, _) in text.match_indices("://") {
+                let rest = &text[at + 3..];
+                let end = rest.find(|c: char| "/?#\\\"'`<>),; ".contains(c) || c.is_whitespace());
+                let host = rest[..end.unwrap_or(rest.len())].to_lowercase();
+                if !host.is_empty() {
+                    found.insert(host);
+                }
+            }
+        }
+        Value::Array(values) => values.iter().for_each(|value| sites(value, found)),
+        Value::Object(fields) => fields.values().for_each(|value| sites(value, found)),
+        _ => {}
+    }
+}
+
+/// The websites of an updated collector that the installed one does not use.
+fn new_sites(installed: &Value, updated: &Value) -> Vec<String> {
+    if !package::is_collector(installed) && !package::is_collector(updated) {
+        return Vec::new();
+    }
+    let (mut before, mut after) = Default::default();
+    sites(installed, &mut before);
+    sites(updated, &mut after);
+    after.difference(&before).cloned().collect()
+}
+
+fn ensure_same_sites(installed: &PluginEntry, updated: &Value) -> Result<()> {
+    let sites = new_sites(&installed.definition, updated);
+    anyhow::ensure!(
+        sites.is_empty(),
+        "The new version uses other websites: {}. Somebody who may approve plugins has to install it",
+        sites.join(", ")
+    );
+    Ok(())
+}
+
 pub async fn check_for_updates(store: &Store, org: &str, id: &str) -> Result<Checked> {
-    check_with_catalog_status(store, org, id, None, None).await
+    check_with_catalog_status(store, org, id, None, None, true).await
 }
 
 async fn check_with_catalog_status(
@@ -1537,10 +1607,11 @@ async fn check_with_catalog_status(
     id: &str,
     apply_version: Option<&str>,
     token: Option<&str>,
+    approved: bool,
 ) -> Result<Checked> {
     let (installed, source) = update_context(store, org, id)?;
     if installed.source_category == crate::export::package::SOURCE {
-        return check_official(store, &installed, apply_version, token).await;
+        return check_official(store, &installed, apply_version, token, approved).await;
     }
     let upstream = match upstream(&installed, source.as_ref()).await {
         Ok(package) => Ok(package),
@@ -1593,6 +1664,9 @@ async fn check_with_catalog_status(
                 bail!("Preview and confirm the package update");
             }
             verify_preview(current, &def, token)?;
+            if !approved {
+                ensure_same_sites(current, &def)?;
+            }
             crate::supplier::service::ensure_replaceable(store, current)?;
             *current = replace(current, def)?;
             current.wasm_module = module.into();
@@ -1642,6 +1716,7 @@ async fn preview_official(
         Some(&package.definition),
         &mut diff,
     );
+    let new_sites = new_sites(&installed.definition, &package.definition);
     let token = uuid::Uuid::new_v4().simple().to_string();
     let installed_token = preview_token(installed, &package.definition);
     store
@@ -1652,6 +1727,7 @@ async fn preview_official(
         version: release.version.to_string(),
         diff,
         edited: installed.is_modified,
+        new_sites,
     })
 }
 
@@ -1660,6 +1736,7 @@ async fn check_official(
     installed: &PluginEntry,
     apply_version: Option<&str>,
     token: Option<&str>,
+    approved: bool,
 ) -> Result<Checked> {
     let snapshot = store.official_plugins.snapshot(&store.dir, false).await?;
     let indexed = official_plugin(&snapshot.index, installed)?;
@@ -1705,6 +1782,9 @@ async fn check_official(
                 &preview.package.definition,
                 Some(&preview.installed_token),
             )?;
+            if !approved {
+                ensure_same_sites(current, &preview.package.definition)?;
+            }
             crate::supplier::service::ensure_replaceable(store, current)?;
             let mut updated = replace(current, preview.package.definition)?;
             updated.wasm_module = preview.package.module.into();

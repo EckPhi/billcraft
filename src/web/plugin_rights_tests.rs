@@ -43,7 +43,11 @@ impl Fixture {
     }
 
     fn publish(&self, version: &str) {
-        let text = collector(version).to_string();
+        self.publish_as(collector(version));
+    }
+
+    fn publish_as(&self, definition: Value) {
+        let text = definition.to_string();
         std::fs::write(self.folder.path().join("shop.json"), text).unwrap();
     }
 
@@ -251,4 +255,66 @@ async fn a_key_installs_plugins_but_accepts_nothing_for_a_person() {
     let shop = format!("/api/plugins/{}", installed["id"].as_str().unwrap());
     let deleted = fixture.with_key(&key, "DELETE", &shop, Value::Null).await;
     assert_eq!(deleted.0, OK);
+}
+
+#[tokio::test]
+async fn an_update_to_other_websites_needs_somebody_who_may_approve() {
+    let fixture = Fixture::new();
+    let server = &fixture.server;
+    let allow = |s: &mut crate::model::State| s.settings.programs_manage_settings = true;
+    server.app.store.update(allow);
+    server.add_with_rights("Changes", "editor", &["first"], &["plugins:change"]);
+    server.add_with_rights("Approves", "editor", &["first"], &["plugins:approve"]);
+    let changes = server.sign_in("Changes").await;
+    let approves = server.sign_in("Approves").await;
+    let send = async |cookie: &str, method: &str, path: &str, body: Value| {
+        let answer = server.send(cookie, method, path, Some("first"), body).await;
+        (answer.status, answer.body)
+    };
+    let path = "/api/plugins/install";
+    let installed = send(&changes, "POST", path, fixture.install()).await.1;
+    let shop = format!("/api/plugins/{}", installed["id"].as_str().unwrap());
+    let mut next = collector("2");
+    next["getDocuments"] =
+        json!([{"action": "navigate", "url": "https://other.example.net/secret-step"}]);
+    fixture.publish_as(next);
+
+    let preview = format!("{shop}/preview?operation=update");
+    let (status, preview) = send(&changes, "GET", &preview, Value::Null).await;
+    assert_eq!(status, OK, "{preview}");
+    assert_eq!(preview["new_sites"], json!(["other.example.net"]));
+    assert!(!preview.to_string().contains("secret-step"), "{preview}");
+    let update = format!("{shop}/update");
+    let body = json!({"version": "2", "token": preview["token"]});
+    let (status, refused) = send(&changes, "POST", &update, body.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused.to_string().contains("other.example.net"),
+        "{refused}"
+    );
+    let (status, updated) = send(&approves, "POST", &update, body).await;
+    assert_eq!(status, OK, "{updated}");
+    assert_eq!(updated["version"], "2");
+}
+
+#[tokio::test]
+async fn a_source_that_fails_does_not_tell_editors_where_it_is() {
+    let fixture = Fixture::new();
+    let server = &fixture.server;
+    let location = "https://127.0.0.1:9/private/repo.git";
+    let input = json!({"name": "Private", "source_type": "git", "location": location});
+    let input = serde_json::from_value(input).unwrap();
+    let source = crate::plugin_store::add_source(&server.app.store, input).unwrap();
+    server.add_with_rights("Changes", "editor", &["first"], &["plugins:change"]);
+    let changes = server.sign_in("Changes").await;
+    let body = json!({"source": source.id, "file": "shop.json"});
+    let path = "/api/plugins/install";
+    let answer = server.send(&changes, "POST", path, Some("first"), body);
+    let answer = answer.await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert!(
+        !answer.body.to_string().contains("private"),
+        "{}",
+        answer.body
+    );
 }

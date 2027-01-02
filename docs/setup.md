@@ -98,8 +98,9 @@ account. They also choose the mail server that BillCraft connects to, and with s
 in to, which can be in the server's own network. So give this right only to people you trust with both.
 
 With **Change + approve** for plugins, an editor also decides which data plugins send to other services. They can set up data
-providers and text recognition with their keys, and approve an ERP plugin again after an update. Without this level, an
-updated plugin pauses until somebody approves it. Some things about plugins stay with administrators:
+providers and text recognition with their keys, and approve an ERP plugin again after an update. Without this level,
+an updated ERP plugin or data provider pauses until somebody approves it, and an update of a collector is refused if its
+steps name a website that the installed version does not. Some things about plugins stay with administrators:
 
 - plugin sources, adding a plugin by its address, and writing, editing, resetting and copying one. An editor cannot update
   or delete such a plugin either, because no source has it.

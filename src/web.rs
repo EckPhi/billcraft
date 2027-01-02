@@ -1853,6 +1853,7 @@ async fn documents(
                     }
                 }
                 catalog.annotate(&mut v);
+                v["missing"] = json!(crate::required::missing(d));
                 if let Some(price) = prices.get(&d.id) {
                     v["price_notice"] = json!(price);
                 }
@@ -1996,6 +1997,7 @@ async fn doc_get(
         crate::price_notice::notices(s, &org, |other| other.id == doc.id).remove(&doc.id)
     });
     value["source"] = json!(doc.provider);
+    value["missing"] = json!(crate::required::missing(&doc));
     if credential.is_none_or(|credential| credential.has("edit")) {
         value["price_notice"] = json!(price);
         value["other_iban"] =
@@ -2087,6 +2089,28 @@ async fn docs_purge(State(web): S, headers: HeaderMap, Json(b): Json<Ids>) -> Ap
 struct StatusBody {
     ids: Vec<String>,
     status: DocStatus,
+    /// Accepts invoices although values are missing.
+    #[serde(default)]
+    incomplete: bool,
+}
+
+/// Nothing is accepted before every required value is set. What is accepted already stays so.
+fn check_required(web: &Web, ids: &[String]) -> Result<(), (StatusCode, Json<Value>)> {
+    let found = web.app.store.read(|s| {
+        let mut docs = s.documents.iter().filter(|doc| ids.contains(&doc.id));
+        docs.find_map(|doc| {
+            let missing = crate::required::missing(doc);
+            let open = doc.status != DocStatus::Accepted && !missing.is_empty();
+            open.then(|| (doc.id.clone(), missing.join(", ")))
+        })
+    });
+    match found {
+        None => Ok(()),
+        Some((id, missing)) => Err(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("{id} cannot be accepted yet. Missing: {missing}"),
+        )),
+    }
 }
 
 /// Accept or ignore Inbox documents.
@@ -2097,6 +2121,9 @@ async fn docs_status(
     Json(b): Json<StatusBody>,
 ) -> ApiResult {
     org_of_documents(&web, &headers, &b.ids)?;
+    if b.status == DocStatus::Accepted && !b.incomplete {
+        check_required(&web, &b.ids)?;
+    }
     if credential.is_some() && b.status == DocStatus::Accepted {
         let docs: Vec<Document> = web.app.store.read(|s| {
             let docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
@@ -4379,14 +4406,22 @@ async fn plugins(
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
     let viewer = PluginViewer::new(&caller, &credential);
-    Ok(Json(json!(web.app.store.read(|s| {
+    let mut plugins = web.app.store.read(|s| {
         let included = s.included_plugins.iter();
         let included = included.map(|p| viewer.sees(p, true, false));
         let installed = s.plugins.of(&org.id);
         let installed =
             installed.map(|p| viewer.sees(p, false, crate::plugin_store::managed(&s.settings, p)));
         included.chain(installed).collect::<Vec<_>>()
-    }))))
+    });
+    for plugin in &mut plugins {
+        if viewer.plugins && plugin["kind"] == "financial-integration" {
+            // Only an administrator can delete an ERP plugin with a connection.
+            let id = plugin["id"].as_str().unwrap_or_default();
+            plugin["connected"] = json!(financial::connects(&web, &org.id, id)?);
+        }
+    }
+    Ok(Json(json!(plugins)))
 }
 
 /// People with the right to change plugins, and keys, work with the sources that an administrator
@@ -4520,6 +4555,17 @@ fn plugin_response(mut plugin: PluginEntry) -> Value {
     json!(plugin)
 }
 
+/// What people see if a source fails. Only administrators know where it is.
+fn source_error(
+    caller: &Option<Extension<Caller>>,
+    error: anyhow::Error,
+) -> (StatusCode, Json<Value>) {
+    if !is_admin(caller) && error.is::<crate::plugin_store::GitFailed>() {
+        return bad("BillCraft could not read this plugin source");
+    }
+    install_error(error)
+}
+
 /// Unconfirmed terms are a conflict (409) that carries what to review and confirm.
 fn install_error(error: anyhow::Error) -> (StatusCode, Json<Value>) {
     match error.downcast_ref::<crate::plugin_store::TermsReview>() {
@@ -4552,7 +4598,7 @@ async fn plugin_install(
         .await
         .map_err(|error| match credential {
             Some(_) if error.is::<crate::plugin_store::TermsReview>() => terms(),
-            _ => install_error(error),
+            _ => source_error(&caller, error),
         })?;
     requeue_unblocked(&web.app);
     let viewer = PluginViewer::new(&caller, &credential);
@@ -4634,8 +4680,17 @@ async fn plugin_preview(
         query.sha256.as_deref(),
     )
     .await
-    .map_err(bad)?;
-    Ok(Json(json!(preview)))
+    .map_err(|error| source_error(&caller, error))?;
+    let mut preview = json!(preview);
+    let collector = web.app.store.read(|s| {
+        let plugin = s.plugins.get(&org.id, &id);
+        plugin.is_none_or(|plugin| package::is_collector(&plugin.definition))
+    });
+    if collector && !is_admin(&caller) {
+        // The manifest of a collector is its code.
+        preview.as_object_mut().expect("an object").remove("diff");
+    }
+    Ok(Json(preview))
 }
 
 #[derive(Deserialize)]
@@ -4666,7 +4721,7 @@ async fn plugin_check(
     check_managed(&web, &caller, &org.id, &id)?;
     let checked = crate::plugin_store::check_for_updates(&web.app.store, &org.id, &id)
         .await
-        .map_err(bad)?;
+        .map_err(|error| source_error(&caller, error))?;
     let viewer = PluginViewer::new(&caller, &credential);
     let mut response = viewer.changed(&web, checked.plugin);
     if let Some(warning) = checked.catalog_warning {
@@ -4694,15 +4749,17 @@ async fn plugin_update(
 ) -> ApiResult {
     let org = org_for_plugins(&web, &headers)?;
     check_managed(&web, &caller, &org.id, &id)?;
-    let plugin = crate::plugin_store::check(
+    let approves = is_admin(&caller) || has_right(&caller, "plugins:approve");
+    let plugin = crate::plugin_store::update(
         &web.app.store,
         &org.id,
         &id,
-        Some(&body.version),
+        &body.version,
         body.token.as_deref(),
+        approves && credential.is_none(),
     )
     .await
-    .map_err(bad)?;
+    .map_err(|error| source_error(&caller, error))?;
     let viewer = PluginViewer::new(&caller, &credential);
     Ok(Json(viewer.changed(&web, plugin)))
 }
@@ -6535,6 +6592,73 @@ mod tag_tests {
             assert_eq!(answer, expected, "{status:?}");
             assert!(store.read(|state| state.documents[0].status == status));
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_invoice_is_only_accepted_once_nothing_is_missing() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Arc::new(crate::store::Store::open(directory.path())?);
+        let (app, _events) = App::new(store.clone(), true);
+        let router = router_with_credentials(app, None, None);
+        let org = store.org("").id;
+        for id in ["open", "ready"] {
+            let method = (id == "ready").then_some("direct_debit");
+            let doc = serde_json::from_value(json!({
+                "id": id, "org_id": org, "type": "invoice", "date": "2026-12-01", "vendor": "Acme",
+                "vendor_id": "acme", "invoice_id": id, "amount": 5.0, "currency": "EUR",
+                "invoice_details": {"fields": {"payment_method": method}}, "provider": "scan",
+                "pdf_file": "", "status": "pending", "created_at": "2026-12-01T00:00:00Z"
+            }))?;
+            assert!(store.add_document(doc, id.as_bytes()).is_some());
+        }
+        let (_, docs) = call(&router, "GET", "/api/documents", &org, Value::Null).await;
+        for doc in docs.as_array().unwrap() {
+            let missing = match doc["id"] == "open" {
+                true => json!(["payment"]),
+                false => json!([]),
+            };
+            assert_eq!(doc["missing"], missing);
+        }
+        let status = |id: &str| {
+            store.read(|state| {
+                let mut docs = state.documents.iter();
+                docs.find(|doc| doc.id == id).unwrap().status.clone()
+            })
+        };
+        let path = "/api/documents/status";
+        let both = json!({"ids": ["open", "ready"], "status": "accepted"});
+        let (code, answer) = call(&router, "POST", path, &org, both.clone()).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            answer["error"].as_str().unwrap().contains("payment"),
+            "{answer}"
+        );
+        assert_eq!(status("ready"), DocStatus::Pending, "All or nothing");
+
+        let ready = json!({"ids": ["ready"], "status": "accepted"});
+        assert_eq!(
+            call(&router, "POST", path, &org, ready).await.0,
+            StatusCode::OK
+        );
+        let ignore = json!({"ids": ["open"], "status": "ignored"});
+        assert_eq!(
+            call(&router, "POST", path, &org, ignore).await.0,
+            StatusCode::OK
+        );
+        let mut anyway = both;
+        anyway["incomplete"] = json!(true);
+        assert_eq!(
+            call(&router, "POST", path, &org, anyway).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(status("open"), DocStatus::Accepted);
+        // What is accepted already stays so, for example when a program repeats its request.
+        let again = json!({"ids": ["open"], "status": "accepted"});
+        assert_eq!(
+            call(&router, "POST", path, &org, again).await.0,
+            StatusCode::OK
+        );
         Ok(())
     }
 

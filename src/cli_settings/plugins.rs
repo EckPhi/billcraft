@@ -13,11 +13,14 @@ pub const HELP: &str = "  billcraft plugins list                   installed plu
   billcraft plugins available [--source SOURCE]
                             what the plugin sources of the server offer
   billcraft plugins check                  looks for updates, which can take a while
+                            needs plugins:change for plugins from other sources than BillCraft Plugins
   billcraft plugins install PLUGIN [--source SOURCE]
   billcraft plugins update PLUGIN
                             a person has to approve an updated ERP plugin or data provider before it works again
   billcraft plugins remove PLUGIN --yes
                             also removes its keys and approvals in this organization";
+
+const OFFICIAL: &str = "BillCraft Plugins";
 
 #[derive(Debug)]
 pub enum Command {
@@ -51,10 +54,13 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Command>> {
 
 pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
     match command {
-        Command::List => listed(&installed(client, false).await?, Vec::new()),
+        Command::List => {
+            let (plugins, problems) = installed(client, false).await?;
+            listed(&plugins, problems)
+        }
         Command::Check => {
-            let mut problems = Vec::new();
-            for plugin in &installed(client, true).await? {
+            let (plugins, mut problems) = installed(client, true).await?;
+            for plugin in &plugins {
                 // The official catalog already names the updates of its plugins.
                 if plugin["managed"] == true && !official(plugin) {
                     let path = address(&[str_of(&plugin["id"]), "check"], &[]);
@@ -66,7 +72,7 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
                     }
                 }
             }
-            listed(&installed(client, false).await?, problems)
+            listed(&installed(client, false).await?.0, problems)
         }
         Command::Available(source) => {
             let (plugins, problems) = available(client, source.as_deref()).await?;
@@ -93,14 +99,23 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
         }
         Command::Install(wanted, source) => {
             let (plugins, problems) = available(client, source.as_deref()).await?;
-            let plugin = match find(&plugins, &wanted, "plugin", names) {
+            let plugin = match find(&plugins, &wanted, "plugin", offered) {
                 Ok(id) => {
-                    let mut same = plugins.iter().filter(|plugin| plugin["id"] == *id);
-                    let first = same.next();
-                    if same.next().is_some() {
-                        return fail(Usage, "Several sources have this plugin. Add --source");
+                    let same = plugins.iter().filter(|plugin| plugin["id"] == *id);
+                    let same: Vec<_> = same.collect();
+                    let file = same.iter().find(|plugin| plugin["file"] == *wanted);
+                    match (&same[..], file) {
+                        (_, Some(plugin)) => (**plugin).clone(),
+                        ([plugin], _) => (*plugin).clone(),
+                        _ if source.is_none() => {
+                            return fail(Usage, "Several sources have this plugin. Add --source")
+                        }
+                        _ => {
+                            let files: Vec<_> = same.iter().map(|p| str_of(&p["file"])).collect();
+                            let files = files.join(", ");
+                            return fail(Usage, format!("The source has it in several files. Use one of these instead of the name: {files}"));
+                        }
                     }
-                    first.cloned().unwrap_or_default()
                 }
                 Err(error) if problems.is_empty() => return Err(error),
                 Err(error) => return Err(error.context(problems.join("; "))),
@@ -124,7 +139,7 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
         }
         Command::Update(wanted) => update(client, &wanted).await,
         Command::Remove(wanted) => {
-            let plugin = chosen(client, &wanted).await?;
+            let plugin = chosen(all(client).await?, &wanted)?;
             let id = str_of(&plugin["id"]);
             delete(client, &address(&[id], &[])).await?;
             super::removed("plugin", id)
@@ -133,8 +148,13 @@ pub async fn run(client: &ApiClient, command: Command) -> Result<Output> {
 }
 
 async fn update(client: &ApiClient, wanted: &str) -> Result<Output> {
-    let plugin = chosen(client, wanted).await?;
+    let (plugins, _) = installed(client, false).await?;
+    let plugin = chosen(plugins, wanted)?;
     let id = str_of(&plugin["id"]);
+    let mut problems = Vec::new();
+    if official(&plugin) {
+        problems = with_updates(client, &mut [plugin.clone()], false).await?;
+    }
     let (mut version, mut sha256) = (plugin["update"].clone(), plugin["sha256"].clone());
     if !official(&plugin) {
         let checked = post(client, &address(&[id, "check"], &[]), Value::Null).await?;
@@ -144,6 +164,9 @@ async fn update(client: &ApiClient, wanted: &str) -> Result<Output> {
         (version, sha256) = (checked["latest_version"].clone(), Value::Null);
     }
     let Some(version) = version.as_str() else {
+        if let Some(problem) = problems.first() {
+            return fail(Rejected, problem.clone());
+        }
         return Ok(Output {
             value: json!({"updated": false, "plugin": plugin}),
             text: format!("{} is up to date", str_of(&plugin["name"])),
@@ -200,6 +223,12 @@ fn blocked(plugin: &Value, checked: &Value) -> Option<String> {
     ))
 }
 
+/// Sources without a catalog of their own only tell the ID and the file.
+fn offered(plugin: &Value) -> Vec<String> {
+    let names = [&plugin["name"], &plugin["file"]];
+    names.map(|name| str_of(name).to_owned()).into()
+}
+
 fn names(plugin: &Value) -> Vec<String> {
     let names = [&plugin["name"], &plugin["package"]];
     names.map(|name| str_of(name).to_owned()).into()
@@ -214,20 +243,46 @@ fn shown(plugin: &Value) -> Value {
     })
 }
 
-/// The installed plugins with the updates that the server knows.
-async fn installed(client: &ApiClient, refresh: bool) -> Result<Vec<Value>> {
+async fn all(client: &ApiClient) -> Result<Vec<Value>> {
     let plugins = list(get(client, "/api/plugins").await?)?;
-    let mut plugins: Vec<_> = plugins.iter().map(shown).collect();
-    if !plugins.iter().any(official) {
-        return Ok(plugins);
-    }
+    Ok(plugins.iter().map(shown).collect())
+}
+
+/// The installed plugins with the updates that the server knows, and what it could not find out.
+async fn installed(client: &ApiClient, refresh: bool) -> Result<(Vec<Value>, Vec<String>)> {
+    let mut plugins = all(client).await?;
+    let problems = if plugins.iter().any(official) {
+        let found = with_updates(client, &mut plugins, refresh).await;
+        found.unwrap_or_else(|error| vec![format!("{OFFICIAL}: {error:#}")])
+    } else {
+        Vec::new()
+    };
+    Ok((plugins, problems))
+}
+
+/// Adds the updates from the official catalog.
+async fn with_updates(
+    client: &ApiClient,
+    plugins: &mut [Value],
+    refresh: bool,
+) -> Result<Vec<String>> {
     let catalog = catalog(client, crate::export::package::SOURCE, refresh).await?;
+    let mut problems: Vec<_> = warning(OFFICIAL, &catalog).into_iter().collect();
     for plugin in plugins.iter_mut().filter(|plugin| official(plugin)) {
-        let update = &catalog["updates"][str_of(&plugin["id"])];
+        let id = str_of(&plugin["id"]).to_owned();
+        let update = &catalog["updates"][&id];
+        let checked = json!({"blocked_update": catalog["blocked_updates"][&id]});
+        problems.extend(blocked(plugin, &checked));
         plugin["update"] = update["version"].clone();
         plugin["sha256"] = update["sha256"].clone();
     }
-    Ok(plugins)
+    Ok(problems)
+}
+
+/// Why a catalog can be out of date, if so.
+fn warning(source: &str, catalog: &Value) -> Option<String> {
+    let warning = catalog["warning"].as_str()?;
+    Some(format!("{source}: {warning}"))
 }
 
 async fn catalog(client: &ApiClient, source: &str, refresh: bool) -> Result<Value> {
@@ -239,8 +294,7 @@ async fn catalog(client: &ApiClient, source: &str, refresh: bool) -> Result<Valu
 }
 
 /// An installed plugin that is not included with BillCraft.
-async fn chosen(client: &ApiClient, wanted: &str) -> Result<Value> {
-    let mut plugins = installed(client, false).await?;
+fn chosen(mut plugins: Vec<Value>, wanted: &str) -> Result<Value> {
     plugins.retain(|plugin| plugin["included"] != true);
     let id = find(&plugins, wanted, "plugin", names)?;
     let mut plugins = plugins.into_iter();
@@ -266,6 +320,7 @@ async fn available(client: &ApiClient, wanted: Option<&str>) -> Result<(Vec<Valu
                 continue;
             }
         };
+        problems.extend(warning(name, &catalog));
         for plugin in catalog["plugins"].as_array().into_iter().flatten() {
             let file = str_of(&plugin["file"]);
             let stem = file.rsplit('/').next().unwrap_or(file);

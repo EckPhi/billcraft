@@ -35,6 +35,7 @@ MESSAGES.de = {
   "Somebody wrote, edited or added this plugin without a source, so only an administrator can change it": "Jemand hat dieses Plugin geschrieben, bearbeitet oder ohne Quelle hinzugefügt. Deshalb kann nur ein Administrator es ändern",
   "This plugin has an ERP connection, so only an administrator can delete it": "Dieses Plugin hat eine ERP-Verbindung. Deshalb kann nur ein Administrator es löschen",
   "Only an administrator can change the ERP connection": "Nur ein Administrator kann die ERP-Verbindung ändern",
+  "The new version uses other websites: {0}. Somebody who may approve plugins has to install it": "Die neue Version verwendet andere Websites: {0}. Jemand, der Plugins freigeben darf, muss sie installieren",
   "BillCraft could not read this plugin source": "BillCraft konnte diese Plugin-Quelle nicht lesen",
   "Only an administrator can open another address in the browser of the server": "Nur ein Administrator kann im Browser des Servers eine andere Adresse öffnen",
   "Only web addresses can be opened": "Nur Webadressen können geöffnet werden",
@@ -675,6 +676,7 @@ MESSAGES.de = {
   "The document is ignored.": "Das Dokument wird ignoriert.",
   "The vendor collects the amount by direct debit.": "Der Lieferant zieht den Betrag per Lastschrift ein.",
   "The invoice is already paid.": "Die Rechnung ist schon bezahlt.",
+  "{0} cannot be accepted yet. Missing: {1}": "{0} kann noch nicht angenommen werden. Es fehlt: {1}",
   "{0} shows another IBAN than those saved for its vendor. Only a person can do this, in the web interface": "{0} zeigt eine andere IBAN als die, die für den Lieferanten gespeichert sind. Das kann nur eine Person in der Weboberfläche tun",
   "The text of {0} is not read yet, so its IBAN is not checked. Try again later": "Der Text von {0} ist noch nicht gelesen. Deshalb ist die IBAN nicht geprüft. Versuchen Sie es später erneut",
 

@@ -45,6 +45,8 @@ const newStops = () => [
     text: tr("Edit a vendor to choose it, for example direct debit. New invoices then start with it if they say nothing clear.") },
   { version: "2.18.0", when: can("admin") && S.state.passwordProtected, path: "#/settings/people", mark: () => firstShown(".page .rows"), title: tr("Editors can manage plugins"),
     text: tr("You can let an editor install and update plugins. Letting plugins send data is a level of its own.") },
+  { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".inbox-list .vendor-block", ".inbox-body .card"), title: tr("Missing fields are marked"),
+    text: tr("An open invoice shows which required fields are empty. You can accept it once they are set, including how it is paid.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */

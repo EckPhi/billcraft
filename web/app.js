@@ -2128,6 +2128,30 @@ function docPane(d, extra, review, sourceLabel) {
     typeQuestion.replaceChildren(...(question ? [question] : []));
     detailEditor.creditNote(f.type.value === "refund");
   };
+  // What an invoice needs before it can be accepted. The server checks the same in src/required.rs.
+  const requiredNote = h("p", { class: "required-note small", role: "status", hidden: true });
+  const required = () => {
+    const filled = (name) => String(f[name].value ?? "").trim();
+    const { input, label } = detailEditor.payment;
+    return [[labels.vendor, picker.title, d.vendor_id, picker.element],
+      ...["invoice_id", "date", "amount", "currency"].map((name) => [labels[name], f[name], filled(name), controls[paths[name]], paths[name]]),
+      [label, input, input.value || f.type.value !== "invoice", detailEditor.payment.element]]
+      .map(([label, input, value, element, path]) => ({ label, input, element, path, missing: !value && f.type.value !== "other" }));
+  };
+  const showMissing = () => {
+    // Saved values arrive with the details of the payment.
+    if (!paymentEvidence) return;
+    const all = required(), missing = all.filter((one) => one.missing);
+    for (const { element, input, missing } of all) {
+      element.classList.toggle("is-missing", missing);
+      input.setAttribute("aria-invalid", String(missing));
+    }
+    detailEditor.show(missing.map(({ path }) => path).filter(Boolean));
+    const names = missing.map(({ label, input }, i) => [i ? ", " : "", h("button", { type: "button", class: "source-link", onclick: () => input.focus() }, label)]);
+    requiredNote.replaceChildren(...missing.length ? trParts`Missing: ${names}`.flat(Infinity) : []);
+    requiredNote.hidden = !missing.length;
+    extra?.accept?.classList.toggle("waits", missing.length > 0);
+  };
   const typeField = field(tr("Type"), h("div", {}, f.type, selectedSlots.type));
   const detailEditor = invoiceDetailEditor(d, controls, retained?.details, retained?.detailSources, () => { retainDraft(); summarize(); showVendorUpdate(); }, typeField, picks);
   let savedAmount = String(d.amount ?? "");
@@ -2174,7 +2198,9 @@ function docPane(d, extra, review, sourceLabel) {
         picker.suggest(suggestion, org, savedSources.vendor);
         continue;
       }
-      if (layout && !layout.includes(paths[name])) continue;
+      // A template can leave out a required field. If it is still empty, what BillCraft read is shown anyway.
+      const leftOut = layout && !layout.includes(paths[name]);
+      if (leftOut && (d.status !== "pending" || Object.hasOwn(vendorLabels, name) || f[name].value)) continue;
       if (name === "amount") {
         suggestion = detailed.total ?? (detailed.outstanding_balance ? null : suggestion);
       }
@@ -2188,6 +2214,7 @@ function docPane(d, extra, review, sourceLabel) {
         && (name !== "amount" || !Object.hasOwn(savedDetails, "total"))) {
         input.value = suggestion.value;
         selectedSources[name] = invoiceCandidateSource(suggestion);
+        if (leftOut) detailEditor.show([paths[name]]);
       }
     }
     Object.keys(f).forEach((name) => { paintSource(name); paintHint(name); });
@@ -2243,6 +2270,20 @@ function docPane(d, extra, review, sourceLabel) {
       accounts: invoiceBankAccounts(paymentEvidence), doc: d, org: currentOrg };
   });
   review.hasUnsavedChanges = () => saving || changedFields().length > 0 || detailEditor.hasChanges();
+  // Nothing is saved or accepted while a required field is empty.
+  review.complete = async () => {
+    await payment?.paymentReady;
+    const open = paymentEvidence ? required().find((one) => one.missing) : null;
+    if (!open) return true;
+    // The form takes over what is read only while nobody works in the payment details.
+    if (paymentEvidence.text_pending || paymentEvidence.invoice_text_pending || ["queued", "processing"].includes(paymentEvidence.status)) {
+      toast(tr("BillCraft is still reading this invoice. Wait a moment, or fill in what is missing."));
+      return false;
+    }
+    // The line above the buttons says what is missing. A message would cover it.
+    open.input.focus();
+    return false;
+  };
   // Accept also saves what the form shows.
   review.save = async () => {
     if (saving) return stillSaving();
@@ -2350,6 +2391,7 @@ function docPane(d, extra, review, sourceLabel) {
     folds.recipient.summary(texts.recipient, check(open([], "recipient")));
     folds.other.summary([texts.other, f.note.value.trim()].filter(Boolean).join(", "), check(open([], "other")));
     folds.recipient.element.hidden = recipient.hidden;
+    showMissing();
     payment?.drawSummary?.();
     picks.changed();
   };
@@ -2381,7 +2423,7 @@ function docPane(d, extra, review, sourceLabel) {
         picker.element, detailEditor.parts.main, payment,
         h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
         extra?.window ? null : [creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)])),
-      h("div", { class: "review-bar" }, saveError, h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
+      h("div", { class: "review-bar" }, saveError, only("editor", requiredNote), h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
         h("button", { class: extra?.window ? "btn primary" : "btn", onclick: () => save() }, tr("Save")), extra?.accept])))));
   summarize();
   return pane;
@@ -2405,6 +2447,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   const usualPayment = h("div", { class: "suggestion usual-payment", hidden: true });
   const scalarSources = {};
   const scalarControls = {};
+  // Required fields that the template leaves out. They stay once they were shown.
+  const shownAnyway = new Set();
   const changedFields = new Set();
   const savedFields = {};
   const prefilled = {};
@@ -2781,7 +2825,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   const parts = { ...reviewGrids, items: h("div", {}, items.section, tax.section, reviewGrids.items) };
   const refreshLayout = () => {
     const controls = { ...basicControls, ...scalarControls };
-    const keys = (layout ?? [...MAIN, ...Object.keys(controls).filter((key) => !MAIN.includes(key))]).filter((key) => controls[key]);
+    const keys = (layout ? [...layout, ...[...shownAnyway].filter((key) => !layout.includes(key))]
+      : [...MAIN, ...Object.keys(controls).filter((key) => !MAIN.includes(key))]).filter((key) => controls[key]);
     for (const [place, grid] of Object.entries(reviewGrids)) {
       const nodes = keys.filter((key) => placeOf(key) === place).map((key) => controls[key]);
       if (place === "main") nodes.splice(1, 0, typeField);
@@ -2811,6 +2856,12 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     accounts: accounts.section, parts,
     dueDate: () => scalarInputs.due_date.value,
     paymentMethod: () => scalarInputs.payment_method.value,
+    payment: { input: scalarInputs.payment_method, label: scalarSources.payment_method.label, element: scalarControls[scalarPaths.payment_method] },
+    show(keys) {
+      const added = keys.filter((key) => !shownAnyway.has(key));
+      for (const key of added) shownAnyway.add(key);
+      if (layout && added.some((key) => !layout.includes(key))) refreshLayout();
+    },
     /** How many values of a part of the review differ from what the document says. */
     differing: (part) => Object.keys(scalarInputs).filter((name) => placeOf(scalarPaths[name]) === part && differs(name)).length
       + (part === "items" ? items.offered() + tax.offered() : 0),
@@ -3905,16 +3956,22 @@ function restoreInboxReviewScroll(pane, top) {
   });
 }
 
-async function acceptInboxInvoice(d, review) {
+/** Without an open form (`review`), `open` shows an invoice that somebody has to look at first. */
+async function acceptInboxInvoice(d, review, open) {
   const key = `${currentOrg}:${d.id}`;
   if (review?.accepting) return;
   if (review) review.accepting = true;
   try {
+    if (review?.complete && !(await review.complete())) return;
     // The open form is saved first. A failed save says why and keeps the invoice in the Inbox.
     if (review?.save && !(await review.save())) return;
     if (!review && S.ui.inboxInvoiceDrafts.has(key)) {
       toast(tr("Open the invoice and save its details before accepting."), true);
       return;
+    }
+    if (!review && d.missing?.length) {
+      toast(tr("Check the values of this invoice, then accept it."));
+      return open();
     }
     const payment = paymentDrafts.get(key);
     if (payment?.busy || Object.keys(payment?.changes || {}).length) {
@@ -4185,7 +4242,7 @@ function inboxPage() {
         // An open invoice has these buttons in its form.
         reviewing || !can("editor") ? null : [inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, tr("It is an invoice")) : null,
           h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, tr("Ignore")),
-          inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null); } }, tr("Accept"))]));
+          inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null, open); } }, tr("Accept"))]));
     }
     left.append(block);
   }
@@ -7692,7 +7749,7 @@ const isCatalogFile = (p, type, id) => pluginType(p, catalogIsCollector) === typ
 function pluginSetup(id) {
   const plugin = installedPlugin(id);
   const type = plugin && pluginType(plugin, isInvoiceCollector);
-  if (!setsUpPlugin(plugin ? type : missingPlugin("ocr", id) ? "ocr" : "erp")) return h("div", { class: "content" }, h("p", { class: "notice" }, tr("Only administrators can set up this plugin.")));
+  if (!setsUpPlugin(plugin ? type : missingPlugin("ocr", id) ? "ocr" : "erp")) return h("div", { class: "content" }, h("p", { class: "notice" }, type === "erp" || !plugin && !missingPlugin("ocr", id) ? tr("Only administrators can set up this plugin.") : tr("An administrator, or somebody who may approve plugins, has to do this.")));
   if (type === "provider") return supplierSetup(plugin);
   if (type === "erp") return erpSetup(plugin.definition.id, plugin);
   if (type === "ocr") return ocrSetup(plugin.definition.id, plugin);
@@ -7820,7 +7877,7 @@ function pluginsSettings(type = "", focus = "") {
       p.is_modified && can("admin") ? [tr("Reset"), () => previewPlugin(p, "reset")] : null,
       // Other plugins have a source that every organization can install them from.
       can("admin") && S.orgs.length > 1 && isInvoiceCollector(p) && (p.is_modified || !(p.source_file || (p.source_url && p.source_url !== "demo"))) ? [tr("Copy to another organization"), () => copyPlugin(p)] : null,
-      managesPlugin(p) ? [tr("Delete"), () => deletePlugin(p), "danger"] : null,
+      managesPlugin(p) && (can("admin") || !p.connected) ? [tr("Delete"), () => deletePlugin(p), "danger"] : null,
     ].filter(Boolean);
     if (!items.length) return null;
     return h("button", { class: "icon-btn", title: tr("More actions"), "aria-label": tr`More actions for ${p.name}`, onclick: (event) => {
@@ -7999,7 +8056,8 @@ async function previewPlugin(plugin, operation, selected, group = []) {
       ? tr("Review the changes to the installed definition.")
       : tr("Applying this change replaces your local edits.")),
     updating && group.length && S.orgs.length > 1 ? h("p", {}, tr`Updates it in: ${organizationNames(group)}`) : null,
-    pluginDiff(preview.diff),
+    // The definition of a collector is its code, which only administrators see.
+    preview.diff === undefined ? h("p", {}, preview.new_sites.length ? tr`The new version uses other websites: ${preview.new_sites.join(", ")}` : tr("The new version uses the same websites as before.")) : pluginDiff(preview.diff),
   ].filter(Boolean), [{ label: updating ? tr("Update") : tr("Reset"), class: "primary", onclick: async () => {
     if (group.length > 1) return updatePlugins(group, preview.diff);
     if (updating) {
@@ -8405,7 +8463,7 @@ function inboxVendorPicker(doc, assign, detected) {
     draw();
   };
   suggest();
-  return { suggest, element: field(tr("Vendor"), h("div", {},
+  return { suggest, title, element: field(tr("Vendor"), h("div", {},
     doc.metadata?.vendor_match_ambiguous ? h("p", { class: "notice small" }, tr("Multiple vendors match this invoice. Choose the correct vendor below.")) : null,
     dropdown, selectedSource, suggestion)), evidence: supplierReview(doc) };
 }
@@ -9860,7 +9918,7 @@ function integrationPage(id) {
   const statusText = missing ? tr("Plugin not installed") : runningThis ? itemText(runItemNow) : optionsDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Choices loaded") : tr`Loading choices: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : testDone ? (runItemNow.status === "done" ? serverText(runItemNow.reason) || tr("Sign-in works") : tr`Sign-in test: ${serverText(runItemNow.reason) || STATES[runItemNow.status] || runItemNow.status}`) : lr.status === "success" ? tr`Last run ${ago(lr.at)} · ${lr.new_documents} new` : lr.status === "failed" ? tr`Last run failed: ${serverText(lr.message)}` : lr.status === "needs_sign_in" ? tr("Needs sign-in") : lr.status === "needs_choice" ? serverText(lr.message) || tr("Needs a choice in Configuration") : lr.status ? tr`Last run ${ago(lr.at)}` : tr("Ready to run");
   const live = (S.run?.live || []).includes(i.id);
   return Object.assign(h("div", { class: "content", style: "max-width:900px" },
-    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, can("admin") ? tr("The settings stay, but nothing is collected until you install it.") : tr("The settings stay, but nothing is collected until an administrator installs it."))) : null,
+    missing ? h("div", { class: "row", style: "margin-bottom:12px" }, pluginMissing("collector", i.plugin_id, may("plugins:change") ? tr("The settings stay, but nothing is collected until you install it.") : tr("The settings stay, but nothing is collected until an administrator installs it."))) : null,
     h("div", { class: "card", style: "padding:0;overflow:hidden" },
       h("div", { class: "row", style: "padding:18px 20px 6px" }, integrationAvatar(i, "avatar"),
         h("b", !changes ? { style: "font-size:17px" } : { style: "font-size:17px;cursor:pointer", title: tr("Rename"), onclick: () => { const n = inp(i.name); modal(tr("Rename"), [field(tr("Name"), n)], [{ label: tr("Save"), class: "primary", onclick: async () => { await api("PATCH", `/api/integrations/${i.id}`, { name: n.value }); await reload("integrations"); render(); } }]); } }, i.name, " ", changes && icon("pencil")),
