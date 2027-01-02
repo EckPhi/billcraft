@@ -102,6 +102,7 @@ impl Fixture {
             assert_eq!(status, StatusCode::OK, "{plugin}");
             installed.push(plugin["id"].as_str().unwrap().to_owned());
         }
+        store.update(|state| state.copy_plugins(&org, "other"));
         for (id, owner) in [
             ("invoice", org.as_str()),
             ("other-invoice", "other"),
@@ -349,6 +350,9 @@ async fn supplier_timeout_reconciles_before_retry_and_outage_differs_from_no_res
     let route = format!("/api/supplier-providers/{}/reconcile", f.company);
     let (_, other) = call(&f.router, "other", "POST", &route, Value::Null).await;
     assert_eq!(other["settled"], false);
+    // The charge of one organization does not hold up the plugin of another one.
+    let (status, _) = call(&f.router, "other", "DELETE", &plugin_route, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
     let (_, response) = call(&f.router, &f.org, "POST", &route, Value::Null).await;
     assert_eq!(response["settled"], true);
     assert_eq!(f.activate(&f.company, Some(4)).await, StatusCode::OK);
@@ -884,10 +888,10 @@ async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyh
         "id": "legacy-company", "kind": "supplier-data-provider", "name": "Legacy company",
         "version": "1.0.0", "schemaVersion": 1, "contractVersion": 1, "adapter": "synthetic-company"
     });
-    let plugin = plugin_store::save(&f.store, None, definition.clone())?;
+    let plugin = plugin_store::save(&f.store, &f.store.org("").id, None, definition.clone())?;
     let mut edited = definition.clone();
     edited["name"] = json!("Edited company");
-    plugin_store::save(&f.store, Some(&plugin.id), edited)?;
+    plugin_store::save(&f.store, &f.store.org("").id, Some(&plugin.id), edited)?;
     assert_eq!(f.activate(&plugin.id, Some(4)).await, StatusCode::OK);
     let revision = f.revision(&plugin.id).await;
 
@@ -896,9 +900,15 @@ async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyh
     }))).await;
     assert_eq!(reply["reason"], "charge_pending");
 
-    let edit_error =
-        plugin_store::save(&f.store, Some(&plugin.id), definition.clone()).unwrap_err();
-    let reset_error = plugin_store::reset(&f.store, &plugin.id, None).unwrap_err();
+    let edit_error = plugin_store::save(
+        &f.store,
+        &f.store.org("").id,
+        Some(&plugin.id),
+        definition.clone(),
+    )
+    .unwrap_err();
+    let reset_error =
+        plugin_store::reset(&f.store, &f.store.org("").id, &plugin.id, None).unwrap_err();
     for error in [edit_error, reset_error] {
         assert!(error
             .to_string()
@@ -916,7 +926,7 @@ async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyh
     .await;
     assert_eq!(reply["settled"], true);
     assert_eq!(
-        plugin_store::reset(&f.store, &plugin.id, None)?.definition,
+        plugin_store::reset(&f.store, &f.store.org("").id, &plugin.id, None)?.definition,
         definition
     );
     Ok(())
@@ -1322,6 +1332,12 @@ async fn supplier_updates_block_lookups_until_their_terms_are_accepted() -> anyh
     let package = wasm_archive::Package::from_archive(&std::fs::read(&artifact)?)?;
     let route = format!("/api/plugins/{}", f.company);
 
+    // The other organization has the same plugin and keeps its version and approval.
+    let (status, _) = f.configure("other", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let other = f.provider("other").await;
+    assert_eq!(other["active"], true);
+
     // The first update adds terms. The second keeps them.
     for version in ["99.0.0", "99.0.1"] {
         let mut definition = with_terms(&package.definition);
@@ -1334,6 +1350,7 @@ async fn supplier_updates_block_lookups_until_their_terms_are_accepted() -> anyh
             call(&f.router, &f.org, "POST", &format!("{route}/update"), body).await;
         assert_eq!(status, StatusCode::OK, "{updated}");
 
+        assert_eq!(f.provider("other").await, other);
         assert_eq!(f.provider(&f.org).await["active"], false);
         assert_eq!(
             f.company_lookup(&f.org, "invoice").await["reason"],

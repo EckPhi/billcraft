@@ -348,7 +348,7 @@ pub fn allow(store: &Store, org: &str, input: &RequestsInput) -> Result<service:
     with_org(store, org, |state, db| {
         let record = service::seen(db, org, &input.revision)?;
         if input.vendors == Some(true) {
-            let entry = service::adapter(state, &record.package);
+            let entry = service::adapter(state, org, &record.package);
             if !entry.is_some_and(|entry| vendors::supported(&entry.definition)) {
                 return Err(Error::Invalid("The ERP adapter cannot sync vendors"));
             }

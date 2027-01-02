@@ -7,7 +7,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::path::Path;
 
-const SCHEMA_VERSION: u32 = 14;
+const SCHEMA_VERSION: u32 = 15;
+/// The tables of this version. Since the next one, plugins belong to organizations, and only
+/// [`finish_upgrade`] sets it.
+const TABLES_VERSION: u32 = 14;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
@@ -125,18 +128,18 @@ pub fn open(dir: &Path, keys: Keys) -> Result<(Connection, State)> {
     let mut state: State = serde_json::from_value(data)?;
     state.secrets = secrets;
     crate::secrets::classify(&mut state);
-    for plugin in &mut state.plugins {
+    // Organizations often have the same plugin, and a module can be large.
+    let mut modules = std::collections::HashMap::<String, std::sync::Arc<Vec<u8>>>::new();
+    for plugin in state.plugins.every_mut() {
         let Some(hash) = module_hash(plugin) else {
             continue;
         };
-        let module: Option<Vec<u8>> = db
-            .query_row(
-                "SELECT data FROM wasm_modules WHERE sha256 = ?1",
-                [&hash],
-                |row| row.get(0),
-            )
-            .optional()?;
-        plugin.wasm_module = module.unwrap_or_default().into();
+        if !modules.contains_key(&hash) {
+            let mut query = db.prepare("SELECT data FROM wasm_modules WHERE sha256 = ?1")?;
+            let module: Option<Vec<u8>> = query.query_row([&hash], |row| row.get(0)).optional()?;
+            modules.insert(hash.clone(), module.unwrap_or_default().into());
+        }
+        plugin.wasm_module = modules[&hash].clone();
     }
     {
         let mut stmt = db.prepare("SELECT data FROM documents ORDER BY rowid")?;
@@ -157,7 +160,12 @@ pub fn save_state(db: &Connection, state: &mut State) -> Result<()> {
     crate::secrets::classify(state);
     let mut hashes = Vec::new();
     // Add modules before the state that refers to them, and drop unused ones after it.
-    for plugin in state.plugins.iter().filter(|p| !p.wasm_module.is_empty()) {
+    for plugin in state
+        .plugins
+        .every()
+        .iter()
+        .filter(|p| !p.wasm_module.is_empty())
+    {
         let hash = module_hash(plugin).context("The plugin module has no digest")?;
         let known: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM wasm_modules WHERE sha256 = ?1)",
@@ -175,11 +183,12 @@ pub fn save_state(db: &Connection, state: &mut State) -> Result<()> {
     let documents = std::mem::take(&mut state.documents);
     let modules: Vec<_> = state
         .plugins
+        .every_mut()
         .iter_mut()
         .map(|plugin| std::mem::take(&mut plugin.wasm_module))
         .collect();
     let encoded = serde_json::to_value(&*state).map_err(anyhow::Error::from);
-    for (plugin, module) in state.plugins.iter_mut().zip(modules) {
+    for (plugin, module) in state.plugins.every_mut().iter_mut().zip(modules) {
         plugin.wasm_module = module;
     }
     state.documents = documents;
@@ -551,6 +560,20 @@ fn fill_checksums(db: &mut Connection, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Saves the state that was adapted to this version, together with the version number. If this
+/// fails, the data stays as it was, and the older BillCraft can still open it.
+pub fn finish_upgrade(db: &mut Connection, state: &mut State, changed: bool) -> Result<()> {
+    let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if !changed && version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    save_state(&tx, state)?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Tables added after the first version. Each step is idempotent.
 fn migrate(db: &mut Connection) -> Result<()> {
     let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -573,7 +596,8 @@ fn migrate(db: &mut Connection) -> Result<()> {
             status TEXT NOT NULL, result TEXT, error TEXT, updated_at TEXT NOT NULL,
             PRIMARY KEY (org_id, pdf_sha256, fingerprint)
          );
-         PRAGMA user_version = {SCHEMA_VERSION};"
+         PRAGMA user_version = {};",
+        version.max(TABLES_VERSION)
     ))?;
     crate::api_auth::migrate(&tx)?;
     tx.execute_batch(WASM_MODULES)?;

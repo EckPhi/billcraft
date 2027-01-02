@@ -79,8 +79,8 @@ const REQUIRED: [Operation; 4] = [
 ];
 
 /// Whether the adapter of a connection declares credit notes.
-pub(super) fn credit_notes(state: &State, record: &Record) -> bool {
-    service::adapter(state, &record.package)
+pub(super) fn credit_notes(state: &State, org: &str, record: &Record) -> bool {
+    service::adapter(state, org, &record.package)
         .and_then(|entry| super::transport::declared(&entry.definition).ok())
         .is_some_and(|grants| {
             grants
@@ -96,7 +96,7 @@ pub(super) fn context(
     revision: &str,
 ) -> Result<Context, Error> {
     let (record, release, settings) = service::prepare(state, db, org, revision)?;
-    let entry = service::adapter(state, &record.package).ok_or(service::SETTINGS_CHANGED)?;
+    let entry = service::adapter(state, org, &record.package).ok_or(service::SETTINGS_CHANGED)?;
     let grants = super::transport::declared(&entry.definition).map_err(Error::Storage)?;
     let supports = |operation| grants.iter().any(|grant| grant.operation == operation);
     let can_send = REQUIRED.into_iter().all(supports);
@@ -283,7 +283,7 @@ impl Job {
         let parked = super::storage::parked(db, &scope.organization)?;
         let found = parked.iter().find(|record| record.id == scope.connection);
         Ok(Some(found.map_or_else(String::new, |record| {
-            service::plugin_name(state, &record.package)
+            service::plugin_name(state, &scope.organization, &record.package)
         })))
     }
 }

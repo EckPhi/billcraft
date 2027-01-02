@@ -80,7 +80,7 @@ fn a_new_installation_includes_exporters_without_saving_them() -> Result<()> {
         store.update(|s| s.settings.organization_name = "Saved".into());
         store.read(|s| -> Result<()> {
             assert!(s.plugins.is_empty());
-            let ids: Vec<_> = package::exporters(s)
+            let ids: Vec<_> = package::exporters(s, &s.organizations[0].id)
                 .map(|p| p.definition["id"].as_str().unwrap())
                 .collect();
             assert_eq!(ids, INCLUDED_IDS);
@@ -116,7 +116,8 @@ async fn saved_copies_are_replaced_by_the_included_exporters() -> Result<()> {
                 // A copy that was updated from the official catalog.
                 package.definition["version"] = json!("9.0.0");
             }
-            plugin_store::install_exporter_snapshot(s, package, id).unwrap();
+            plugin_store::install_exporter_snapshot(s, &s.organizations[0].id.clone(), package, id)
+                .unwrap();
         }
         for (kind, fields) in [
             (
@@ -209,7 +210,13 @@ async fn a_conflicting_package_never_runs_in_place_of_an_included_exporter() -> 
         package.definition["version"] = json!("9.0.0");
         package.definition["wasm"] = test_digest(&failing);
         package.module = failing;
-        plugin_store::install_exporter_snapshot(s, package, "billcraft-folder").unwrap();
+        plugin_store::install_exporter_snapshot(
+            s,
+            &s.organizations[0].id.clone(),
+            package,
+            "billcraft-folder",
+        )
+        .unwrap();
         s.plugins[0].source_category = "custom".into();
         // An invoice collector that happens to use a reserved ID.
         let mut collector = s.plugins[0].clone();
@@ -239,7 +246,7 @@ async fn a_conflicting_package_never_runs_in_place_of_an_included_exporter() -> 
             .collect();
         assert!(conflicts[0].ends_with("You can delete it."));
         assert!(conflicts[1].contains("This plugin keeps working"));
-        assert_eq!(package::exporters(s).count(), 3);
+        assert_eq!(package::exporters(s, &s.organizations[0].id).count(), 3);
         let (entry, manifest) = package::resolve(s, &s.destinations[0])?;
         assert_eq!(entry.id, "included:billcraft-folder");
         package::approved(&manifest, &s.destinations[0])
@@ -260,8 +267,8 @@ async fn a_conflicting_package_never_runs_in_place_of_an_included_exporter() -> 
         PDF
     );
     // The destination uses the included exporter, so it does not block the removal.
-    plugin_store::delete(&store, "billcraft-folder")?;
-    plugin_store::delete(&store, "collector")?;
+    plugin_store::delete(&store, &store.org("").id, "billcraft-folder")?;
+    plugin_store::delete(&store, &store.org("").id, "collector")?;
     store.read(|s| package::resolve(s, &s.destinations[0]).map(|_| ()))
 }
 
@@ -295,16 +302,18 @@ async fn reserved_ids_cannot_be_installed_and_included_exporters_cannot_change()
         let refused = plugin_store::install(&store, &source.id, &file.file).await;
         assert!(refused.unwrap_err().to_string().contains("is reserved for"));
     }
-    let refused = plugin_store::save(&store, None, collector.clone());
+    let refused = plugin_store::save(&store, &store.org("").id, None, collector.clone());
     assert!(refused.unwrap_err().to_string().contains("is reserved for"));
 
     let id = "included:billcraft-folder";
     let errors = [
-        plugin_store::delete(&store, id).err(),
-        plugin_store::check(&store, id, None, None).await.err(),
+        plugin_store::delete(&store, &store.org("").id, id).err(),
+        plugin_store::check(&store, &store.org("").id, id, None, None)
+            .await
+            .err(),
         plugin_store::preview(&store, id, true).await.err(),
-        plugin_store::reset(&store, id, None).err(),
-        plugin_store::save(&store, Some(id), collector).err(),
+        plugin_store::reset(&store, &store.org("").id, id, None).err(),
+        plugin_store::save(&store, &store.org("").id, Some(id), collector).err(),
     ];
     for error in errors {
         assert!(error
@@ -314,7 +323,7 @@ async fn reserved_ids_cannot_be_installed_and_included_exporters_cannot_change()
     }
     store.read(|s| {
         assert!(s.plugins.is_empty());
-        assert_eq!(package::exporters(s).count(), 3);
+        assert_eq!(package::exporters(s, &s.organizations[0].id).count(), 3);
     });
     Ok(())
 }
@@ -548,36 +557,48 @@ async fn exporter_catalog_rejects_bad_modules_and_requires_update_confirmation()
     definition["version"] = json!("1.1.0");
     definition["description"] = json!("Updated exporter");
     std::fs::write(&file, test_archive(&definition, &bytes))?;
-    assert!(plugin_store::check(&store, &plugin.id, Some("1.1.0"), None)
-        .await
-        .is_err());
+    assert!(
+        plugin_store::check(&store, &store.org("").id, &plugin.id, Some("1.1.0"), None)
+            .await
+            .is_err()
+    );
     let preview = plugin_store::preview(&store, &plugin.id, true).await?;
     assert!(!preview.diff.contains("base64"));
-    let updated =
-        plugin_store::check(&store, &plugin.id, Some("1.1.0"), Some(&preview.token)).await?;
+    let updated = plugin_store::check(
+        &store,
+        &store.org("").id,
+        &plugin.id,
+        Some("1.1.0"),
+        Some(&preview.token),
+    )
+    .await?;
     assert_eq!(updated.id, plugin.id);
     assert_eq!(updated.definition, definition);
 
     // A catalog that lags behind offers nothing, even when its older version is asked for.
     definition["version"] = json!("1.0.9");
     std::fs::write(&file, test_archive(&definition, &bytes))?;
-    let checked = plugin_store::check(&store, &plugin.id, None, None).await?;
+    let checked = plugin_store::check(&store, &store.org("").id, &plugin.id, None, None).await?;
     assert_eq!(checked.latest_version, None);
     assert!(plugin_store::preview(&store, &plugin.id, true)
         .await
         .is_err());
-    assert!(plugin_store::check(&store, &plugin.id, Some("1.0.9"), None)
-        .await
-        .is_err());
+    assert!(
+        plugin_store::check(&store, &store.org("").id, &plugin.id, Some("1.0.9"), None)
+            .await
+            .is_err()
+    );
     definition["version"] = json!("1.10.0");
     std::fs::write(&file, test_archive(&definition, &bytes))?;
-    let checked = plugin_store::check(&store, &plugin.id, None, None).await?;
+    let checked = plugin_store::check(&store, &store.org("").id, &plugin.id, None, None).await?;
     assert_eq!(checked.latest_version.as_deref(), Some("1.10.0"));
     definition["version"] = json!("latest");
     std::fs::write(&file, test_archive(&definition, &bytes))?;
-    assert!(plugin_store::check(&store, &plugin.id, None, None)
-        .await
-        .is_err());
+    assert!(
+        plugin_store::check(&store, &store.org("").id, &plugin.id, None, None)
+            .await
+            .is_err()
+    );
     Ok(())
 }
 
@@ -634,7 +655,13 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         denied["id"] = json!("denied-exporter");
         denied["hostCapability"] = json!({"kind":"local"});
         denied["fields"] = json!([]);
-        plugin_store::install_exporter_snapshot(s, package(denied), "denied-exporter").unwrap();
+        plugin_store::install_exporter_snapshot(
+            s,
+            &s.organizations[0].id.clone(),
+            package(denied),
+            "denied-exporter",
+        )
+        .unwrap();
         package::add_test_destination(
             s,
             destination(
@@ -645,8 +672,13 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
         );
         let mut incompatible = original.clone();
         incompatible["id"] = json!("incompatible-exporter");
-        plugin_store::install_exporter_snapshot(s, package(incompatible), "incompatible-exporter")
-            .unwrap();
+        plugin_store::install_exporter_snapshot(
+            s,
+            &s.organizations[0].id.clone(),
+            package(incompatible),
+            "incompatible-exporter",
+        )
+        .unwrap();
         package::add_test_destination(
             s,
             destination(
@@ -695,8 +727,13 @@ async fn unavailable_and_denied_exporters_fail_and_retry_without_replaying_compl
     store.update(|s| {
         let mut installed = original.clone();
         installed["id"] = json!("unavailable-exporter");
-        plugin_store::install_exporter_snapshot(s, package(installed), "unavailable-exporter")
-            .unwrap();
+        plugin_store::install_exporter_snapshot(
+            s,
+            &s.organizations[0].id.clone(),
+            package(installed),
+            "unavailable-exporter",
+        )
+        .unwrap();
     });
     let resume = |times: usize| {
         let (app, rx) = runner::App::new(store.clone(), true);
@@ -801,7 +838,7 @@ async fn network_exporters_keep_legacy_request_shapes_and_host_injects_credentia
             ("billcraft-sevdesk", vec![("upload","/uploadTempFile"),("save","/saveVoucher")]),
             ("billcraft-lexware", vec![("create","/vouchers"),("attach","/vouchers")]),
         ] {
-            package::install_test_fixture(state, id);
+            package::install_test_fixture(state, &state.organizations[0].id.clone(), id);
             let plugin = state.plugins.iter_mut().find(|p| p.definition["id"] == id).unwrap();
             for (endpoint, path) in names {
                 plugin.definition["hostCapability"]["endpoints"][endpoint]["url"] = json!(format!("{origin}{path}"));
@@ -1410,7 +1447,7 @@ fn plugin_modules_are_stored_once_outside_the_saved_state() -> Result<()> {
     let store = Store::open(dir.path())?;
     store.update(|s| {
         for id in ["billcraft-paperless", "billcraft-sevdesk"] {
-            package::install_test_fixture(s, id);
+            package::install_test_fixture(s, &s.organizations[0].id.clone(), id);
         }
     });
     let before = store.read(|s| s.plugins[0].wasm_module.clone());
@@ -1419,7 +1456,7 @@ fn plugin_modules_are_stored_once_outside_the_saved_state() -> Result<()> {
     drop(store);
     let store = Store::open(dir.path())?;
     assert_eq!(store.read(|s| s.plugins[0].wasm_module.clone()), before);
-    plugin_store::delete(&store, "billcraft-sevdesk")?;
+    plugin_store::delete(&store, &store.org("").id, "billcraft-sevdesk")?;
     assert_eq!(stored(dir.path())?, (1, false));
 
     // A backup carries its own copy of the modules.
@@ -1518,7 +1555,11 @@ mod failures {
         fn lexware(&self) {
             let org = self.store.org("").id;
             self.store.update(|s| {
-                package::install_test_fixture(s, "billcraft-lexware");
+                package::install_test_fixture(
+                    s,
+                    &s.organizations[0].id.clone(),
+                    "billcraft-lexware",
+                );
                 let plugin = s
                     .plugins
                     .iter_mut()

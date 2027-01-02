@@ -14,9 +14,11 @@ pub(super) const MAX_DEFINITION: usize = 2 * 1024 * 1024;
 
 pub const OFFICIAL: &str = "official";
 
+pub mod assign;
 pub(crate) mod catalog_index;
 mod http_source;
 pub mod included;
+pub mod installed;
 pub mod missing;
 pub mod package;
 pub mod pending;
@@ -28,6 +30,8 @@ use wasm_archive::Package as SourcePackage;
 mod compatibility_tests;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod organization_tests;
 
 #[derive(Serialize)]
 pub struct CatalogFile {
@@ -167,8 +171,13 @@ pub fn remove_source(store: &Store, id: &str) -> Result<()> {
         bail!("The official plugin source cannot be removed");
     }
     store.update(|state| {
-        if state.plugins.iter().any(|p| p.source_category == id) {
-            bail!("Remove the installed plugins from this source first");
+        if state
+            .plugins
+            .every()
+            .iter()
+            .any(|p| p.source_category == id)
+        {
+            bail!("Remove the installed plugins from this source in every organization first");
         }
         state
             .settings
@@ -189,6 +198,7 @@ fn entry(
     let metadata = package::validate(&def, is_v2_file(file))?;
     Ok(PluginEntry {
         id: id.unwrap_or(metadata.id),
+        org_id: String::new(),
         name: metadata.name,
         description: def["description"].as_str().unwrap_or("").into(),
         homepage: def["homepage"].as_str().unwrap_or("").into(),
@@ -209,7 +219,7 @@ fn entry(
 
 pub fn seed(store: &Store) {
     store.update(|state| {
-        for p in &mut state.plugins {
+        for p in state.plugins.every_mut() {
             if p.source_url == "builtin" {
                 // BillCraft no longer bundles plugins; keep earlier installs as saved definitions.
                 p.source_url.clear();
@@ -227,7 +237,7 @@ pub fn seed(store: &Store) {
                 migrate_url(p, &state.settings);
             }
         }
-        for p in &mut state.plugins {
+        for p in state.plugins.every_mut() {
             if p.version.is_empty() {
                 p.version = version(&p.definition);
             }
@@ -242,7 +252,10 @@ pub fn seed(store: &Store) {
                 };
             }
         }
-        state.plugins.sort_by_cached_key(|p| p.name.to_lowercase());
+        state
+            .plugins
+            .every_mut()
+            .sort_by_cached_key(|p| p.name.to_lowercase());
     });
 }
 
@@ -422,14 +435,14 @@ fn display_location(source: &PluginSource, file: &str) -> String {
     }
 }
 
-pub async fn catalog_response(store: &Store, id: &str, refresh: bool) -> Result<Value> {
+pub async fn catalog_response(store: &Store, org: &str, id: &str, refresh: bool) -> Result<Value> {
     if id == crate::export::package::SOURCE {
         let snapshot = store.official_plugins.snapshot(&store.dir, refresh).await?;
         let host = catalog_index::host_version();
         let mut updates = serde_json::Map::new();
         let mut blocked_updates = serde_json::Map::new();
         store.read(|state| {
-            for plugin in state.plugins.iter().filter(|p| p.source_category == id) {
+            for plugin in state.plugins.of(org).filter(|p| p.source_category == id) {
                 let Ok(Some(indexed)) = official_plugin(&snapshot.index, plugin) else {
                     continue;
                 };
@@ -810,10 +823,14 @@ fn ensure_not_reserved(definition: &Value) -> Result<()> {
     Ok(())
 }
 
-fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Result<()> {
+/// `plugins` are those of the organization that gets the package.
+fn check_package_duplicate<'a>(
+    plugins: impl Iterator<Item = &'a PluginEntry> + Clone,
+    definition: &Value,
+) -> Result<()> {
     ensure_not_reserved(definition)?;
     if definition["kind"] == package::EXPORTER
-        && plugins.iter().any(|entry| {
+        && plugins.clone().any(|entry| {
             entry.definition["kind"] == package::EXPORTER
                 && entry.definition["id"] == definition["id"]
         })
@@ -821,7 +838,7 @@ fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Resul
         bail!("This exporter package ID is already installed");
     }
     if definition["kind"] == package::SUPPLIER_PROVIDER
-        && plugins.iter().any(|entry| {
+        && plugins.clone().any(|entry| {
             entry.definition["kind"] == package::SUPPLIER_PROVIDER
                 && entry.definition["id"] == definition["id"]
                 && (package::is_wasm_supplier(definition)
@@ -831,7 +848,7 @@ fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Resul
         bail!("This supplier package ID is already installed");
     }
     if definition["kind"] == package::FINANCIAL_INTEGRATION
-        && plugins.iter().any(|entry| {
+        && plugins.clone().any(|entry| {
             entry.definition["kind"] == package::FINANCIAL_INTEGRATION
                 && entry.definition["id"] == definition["id"]
         })
@@ -839,7 +856,7 @@ fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Resul
         bail!("This financial integration package ID is already installed");
     }
     if definition["kind"] == package::OCR_PROVIDER
-        && plugins.iter().any(|entry| {
+        && plugins.clone().any(|entry| {
             entry.definition["kind"] == package::OCR_PROVIDER
                 && entry.definition["id"] == definition["id"]
         })
@@ -849,11 +866,12 @@ fn check_package_duplicate(plugins: &[PluginEntry], definition: &Value) -> Resul
     Ok(())
 }
 
-fn insert(plugins: &mut Vec<PluginEntry>, mut plugin: PluginEntry) -> PluginEntry {
-    if plugins.iter().any(|p| p.id == plugin.id) {
+fn insert(plugins: &mut installed::Plugins, org: &str, mut plugin: PluginEntry) -> PluginEntry {
+    plugin.org_id = org.into();
+    if plugins.get(org, &plugin.id).is_some() {
         plugin.id = new_id();
     }
-    plugins.push(plugin.clone());
+    plugins.every_mut().push(plugin.clone());
     plugin
 }
 
@@ -874,6 +892,13 @@ pub(crate) fn included_entry(package: SourcePackage) -> Result<PluginEntry> {
     Ok(plugin)
 }
 
+/// The organization can be deleted while a package is downloaded.
+fn ensure_organization(state: &State, org: &str) -> Result<()> {
+    let mut orgs = state.organizations.iter();
+    anyhow::ensure!(orgs.any(|entry| entry.id == org), "Unknown organization");
+    Ok(())
+}
+
 fn ensure_installed(id: &str) -> Result<()> {
     if id.starts_with(INCLUDED) {
         bail!("This plugin is included with BillCraft and changes only with a BillCraft update");
@@ -884,6 +909,7 @@ fn ensure_installed(id: &str) -> Result<()> {
 #[cfg(test)]
 pub(crate) fn install_exporter_snapshot(
     state: &mut crate::model::State,
+    org: &str,
     package: SourcePackage,
     id: &str,
 ) -> Result<()> {
@@ -899,7 +925,7 @@ pub(crate) fn install_exporter_snapshot(
         String::new(),
     )?;
     plugin.wasm_module = package.module.into();
-    insert(&mut state.plugins, plugin);
+    insert(&mut state.plugins, org, plugin);
     Ok(())
 }
 
@@ -978,6 +1004,7 @@ pub struct InstallRequest {
 pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<PluginEntry> {
     install_selected(
         store,
+        &store.org("").id,
         InstallRequest {
             source: source_id.into(),
             file: file.into(),
@@ -989,7 +1016,11 @@ pub async fn install(store: &Store, source_id: &str, file: &str) -> Result<Plugi
     .await
 }
 
-pub async fn install_selected(store: &Store, request: InstallRequest) -> Result<PluginEntry> {
+pub async fn install_selected(
+    store: &Store,
+    org: &str,
+    request: InstallRequest,
+) -> Result<PluginEntry> {
     let source_id = request.source.as_str();
     let file = request.file.as_str();
     let source = store.read(|state| get_source(&state.settings, source_id))?;
@@ -1024,39 +1055,42 @@ pub async fn install_selected(store: &Store, request: InstallRequest) -> Result<
     )?;
     plugin.wasm_module = package.module.into();
     let ensure_installable = |state: &State, plugin: &PluginEntry| {
+        ensure_organization(state, org)?;
         if get_source(&state.settings, source_id)? != source {
             bail!("Plugin source changed; refresh the catalog");
         }
         if state
             .plugins
-            .iter()
+            .of(org)
             .any(|p| p.source_category == source_id && p.source_file == file)
         {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
-        check_package_duplicate(&state.plugins, &plugin.definition)
+        check_package_duplicate(state.plugins.of(org), &plugin.definition)
     };
     // Do not ask for the terms of a package that cannot be installed.
     store.read(|state| ensure_installable(state, &plugin))?;
     ensure_terms_confirmed(&plugin, &request.confirmation)?;
     store.try_update(|state| {
         ensure_installable(state, &plugin)?;
-        Ok(insert(&mut state.plugins, plugin))
+        Ok(insert(&mut state.plugins, org, plugin))
     })
 }
 
 pub async fn import(
     store: &Store,
+    org: &str,
     url: &str,
     confirmation: &TermsConfirmation,
 ) -> Result<PluginEntry> {
     let url = normalized_url(url)?.to_string();
     let package = read_url(&url).await?;
-    import_package(store, url, package, confirmation)
+    import_package(store, org, url, package, confirmation)
 }
 
 fn import_package(
     store: &Store,
+    org: &str,
     url: String,
     package: SourcePackage,
     confirmation: &TermsConfirmation,
@@ -1071,11 +1105,12 @@ fn import_package(
     )?;
     plugin.wasm_module = package.module.into();
     let ensure_importable = |state: &State, plugin: &mut PluginEntry| {
+        ensure_organization(state, org)?;
         migrate_url(plugin, &state.settings);
         if is_v2_file(&plugin.source_file) {
             package::validate(&plugin.definition, true)?;
         }
-        if state.plugins.iter().any(|p| {
+        if state.plugins.of(org).any(|p| {
             p.source_url == url
                 || (plugin.source_category == OFFICIAL
                     && p.source_category == OFFICIAL
@@ -1083,17 +1118,17 @@ fn import_package(
         }) {
             bail!("This plugin is already installed. Check it for updates from the installed list");
         }
-        check_package_duplicate(&state.plugins, &plugin.definition)
+        check_package_duplicate(state.plugins.of(org), &plugin.definition)
     };
     store.read(|state| ensure_importable(state, &mut plugin))?;
     ensure_terms_confirmed(&plugin, confirmation)?;
     store.try_update(|state| {
         ensure_importable(state, &mut plugin)?;
-        Ok(insert(&mut state.plugins, plugin))
+        Ok(insert(&mut state.plugins, org, plugin))
     })
 }
 
-pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<PluginEntry> {
+pub fn save(store: &Store, org: &str, id: Option<&str>, definition: Value) -> Result<PluginEntry> {
     let def = match definition {
         Value::String(s) => serde_json::from_str(&s).context("Invalid plugin JSON")?,
         v => v,
@@ -1103,7 +1138,7 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
     }
     store.try_update(|state| {
         if let Some(id) = id {
-            let previous = find_mut(&mut state.plugins, id)?;
+            let previous = find_mut(&mut state.plugins, org, id)?;
             if package::is_wasm_supplier(&previous.definition) {
                 bail!("Update Wasm supplier packages through their source");
             }
@@ -1121,8 +1156,9 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
             *previous = updated.clone();
             Ok(updated)
         } else {
+            ensure_organization(state, org)?;
             ensure_not_reserved(&def)?;
-            if state.plugins.iter().any(|p| {
+            if state.plugins.of(org).any(|p| {
                 p.source_category == "local"
                     && p.source_url.is_empty()
                     && p.definition["id"] == def["id"]
@@ -1135,34 +1171,40 @@ pub fn save(store: &Store, id: Option<&str>, definition: Value) -> Result<Plugin
             );
             Ok(insert(
                 &mut state.plugins,
+                org,
                 entry(None, def, "local", "", location, String::new())?,
             ))
         }
     })
 }
 
-fn find_mut<'a>(plugins: &'a mut [PluginEntry], id: &str) -> Result<&'a mut PluginEntry> {
+fn find_mut<'a>(
+    plugins: &'a mut installed::Plugins,
+    org: &str,
+    id: &str,
+) -> Result<&'a mut PluginEntry> {
     ensure_installed(id)?;
     plugins
-        .iter_mut()
-        .find(|p| p.id == id)
+        .get_mut(org, id)
         .ok_or_else(|| anyhow!("Plugin no longer exists"))
 }
 
 fn replace(p: &PluginEntry, def: Value) -> Result<PluginEntry> {
-    entry(
+    let mut replaced = entry(
         Some(p.id.clone()),
         def,
         &p.source_category,
         &p.source_file,
         p.file_path.clone(),
         p.source_url.clone(),
-    )
+    )?;
+    replaced.org_id.clone_from(&p.org_id);
+    Ok(replaced)
 }
 
-pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry> {
+pub fn reset(store: &Store, org: &str, id: &str, token: Option<&str>) -> Result<PluginEntry> {
     store.try_update(|state| {
-        let current = find_mut(&mut state.plugins, id)?;
+        let current = find_mut(&mut state.plugins, org, id)?;
         if package::is_wasm(&current.definition) {
             bail!("Wasm packages do not support local reset");
         }
@@ -1180,10 +1222,10 @@ pub fn reset(store: &Store, id: &str, token: Option<&str>) -> Result<PluginEntry
     })
 }
 
-pub fn delete(store: &Store, id: &str) -> Result<()> {
+pub fn delete(store: &Store, org: &str, id: &str) -> Result<()> {
     let removed = std::cell::RefCell::new(Value::Null);
     let remove = |state: &mut State| {
-        let current = find_mut(&mut state.plugins, id)?;
+        let current = find_mut(&mut state.plugins, org, id)?;
         crate::supplier::service::ensure_replaceable(store, current)?;
         let definition = current.definition.clone();
         if current.definition["kind"] == package::EXPORTER {
@@ -1191,49 +1233,52 @@ pub fn delete(store: &Store, id: &str) -> Result<()> {
             // Destinations use the included exporter instead.
             let in_use = !included::replaces(&current.definition);
             if in_use
-                && state
-                    .destinations
-                    .iter()
-                    .any(|d| crate::export::package::legacy_id(&d.kind) == package_id)
+                && state.destinations.iter().any(|d| {
+                    d.org_id == org && crate::export::package::legacy_id(&d.kind) == package_id
+                })
             {
                 bail!("Remove the destinations that use this exporter first");
             }
         }
-        if state.integrations.iter().any(|i| i.plugin_id == id) {
+        if state
+            .integrations
+            .iter()
+            .any(|i| i.org_id == org && i.plugin_id == id)
+        {
             bail!("Remove the integrations that use this plugin first");
         }
         if definition["kind"] == package::OCR_PROVIDER {
             let package = definition["id"].as_str().unwrap_or_default();
             let db = store.db.lock().unwrap_or_else(|error| error.into_inner());
-            for org in &mut state.organizations {
+            for org in state.organizations.iter_mut().filter(|o| o.id == org) {
                 if org.payment_ocr.plugin == package {
                     org.payment_ocr.key_removed |=
                         crate::payment::key::saved(&db, &org.id, package)?;
                 }
             }
         }
-        state.plugins.retain(|p| p.id != id);
+        state.plugins.remove(org, id);
         *removed.borrow_mut() = definition;
         Ok(())
     };
     // Together, so that a failed deletion keeps the plugin with its credentials and acceptances,
     // and a new installation never finds or loses any.
     store.try_update_with(remove, |db, _| {
-        crate::supplier::storage::remove_credentials(db, id)?;
-        crate::supplier::storage::turn_off(db, id)?;
-        crate::supplier::storage::remove_terms_acceptances(db, id)?;
-        crate::supplier::storage::remove_field_approvals(db, id)?;
+        crate::supplier::storage::remove_credentials(db, org, id)?;
+        crate::supplier::storage::turn_off(db, org, id)?;
+        crate::supplier::storage::remove_terms_acceptances(db, org, id)?;
+        crate::supplier::storage::remove_field_approvals(db, org, id)?;
         let removed = removed.borrow();
         let package = removed["id"].as_str().unwrap_or_default();
         if removed["kind"] == package::FINANCIAL_INTEGRATION {
-            crate::financial::storage::forget_package(db, package)?;
+            crate::financial::storage::forget_package(db, org, package)?;
         }
         if removed["kind"] == package::OCR_PROVIDER {
-            crate::payment::key::remove_plugin(db, package)?;
+            crate::payment::key::remove_plugin(db, org, package)?;
         }
         Ok(())
     })?;
-    store.supplier_results.forget_plugin(id);
+    store.supplier_results.forget_activation(org, id);
     Ok(())
 }
 
@@ -1248,6 +1293,7 @@ pub struct Preview {
 
 fn preview_token(installed: &PluginEntry, target: &Value) -> String {
     let content = (
+        &installed.org_id,
         &installed.id,
         &installed.installed_revision,
         installed.updated_at,
@@ -1298,17 +1344,18 @@ fn append_diff(path: &str, before: Option<&Value>, after: Option<&Value>, diff: 
 
 #[cfg(test)]
 pub async fn preview(store: &Store, id: &str, update: bool) -> Result<Preview> {
-    preview_selected(store, id, update, None, None).await
+    preview_selected(store, &store.org("").id, id, update, None, None).await
 }
 
 pub async fn preview_selected(
     store: &Store,
+    org: &str,
     id: &str,
     update: bool,
     selected_version: Option<&str>,
     selected_digest: Option<&str>,
 ) -> Result<Preview> {
-    let (installed, source) = update_context(store, id)?;
+    let (installed, source) = update_context(store, org, id)?;
     if update && installed.source_category == crate::export::package::SOURCE {
         return preview_official(store, &installed, selected_version, selected_digest).await;
     }
@@ -1358,14 +1405,14 @@ async fn upstream(installed: &PluginEntry, source: Option<&PluginSource>) -> Res
     Ok(package)
 }
 
-fn update_context(store: &Store, id: &str) -> Result<(PluginEntry, Option<PluginSource>)> {
+fn update_context(
+    store: &Store,
+    org: &str,
+    id: &str,
+) -> Result<(PluginEntry, Option<PluginSource>)> {
     ensure_installed(id)?;
-    let (installed, settings) = store.read(|state| {
-        (
-            state.plugins.iter().find(|p| p.id == id).cloned(),
-            state.settings.clone(),
-        )
-    });
+    let (installed, settings) =
+        store.read(|state| (state.plugins.get(org, id).cloned(), state.settings.clone()));
     let installed = installed.context("Plugin no longer exists")?;
     let source = if !installed.source_file.is_empty() {
         Some(get_source(&settings, &installed.source_category)?)
@@ -1395,26 +1442,28 @@ fn ensure_unchanged(current: &PluginEntry, installed: &PluginEntry) -> Result<()
 
 pub async fn check(
     store: &Store,
+    org: &str,
     id: &str,
     apply_version: Option<&str>,
     token: Option<&str>,
 ) -> Result<PluginEntry> {
-    check_with_catalog_status(store, id, apply_version, token)
+    check_with_catalog_status(store, org, id, apply_version, token)
         .await
         .map(|checked| checked.plugin)
 }
 
-pub async fn check_for_updates(store: &Store, id: &str) -> Result<Checked> {
-    check_with_catalog_status(store, id, None, None).await
+pub async fn check_for_updates(store: &Store, org: &str, id: &str) -> Result<Checked> {
+    check_with_catalog_status(store, org, id, None, None).await
 }
 
 async fn check_with_catalog_status(
     store: &Store,
+    org: &str,
     id: &str,
     apply_version: Option<&str>,
     token: Option<&str>,
 ) -> Result<Checked> {
-    let (installed, source) = update_context(store, id)?;
+    let (installed, source) = update_context(store, org, id)?;
     if installed.source_category == crate::export::package::SOURCE {
         return check_official(store, &installed, apply_version, token).await;
     }
@@ -1436,7 +1485,7 @@ async fn check_with_catalog_status(
         } = match upstream {
             Ok(package) => package,
             Err(blocked) => {
-                let current = find_mut(&mut state.plugins, id)?;
+                let current = find_mut(&mut state.plugins, org, id)?;
                 ensure_unchanged(current, &installed)?;
                 // The source no longer offers a version found by an earlier check.
                 current.latest_version = None;
@@ -1450,7 +1499,7 @@ async fn check_with_catalog_status(
         let latest = version(&def);
         if apply_version.is_some()
             && package::is_wasm_supplier(&def)
-            && state.plugins.iter().any(|entry| {
+            && state.plugins.of(org).any(|entry| {
                 entry.id != id
                     && entry.definition["kind"] == package::SUPPLIER_PROVIDER
                     && entry.definition["id"] == def["id"]
@@ -1458,7 +1507,7 @@ async fn check_with_catalog_status(
         {
             bail!("Remove the duplicate supplier package before updating");
         }
-        let current = find_mut(&mut state.plugins, id)?;
+        let current = find_mut(&mut state.plugins, org, id)?;
         ensure_unchanged(current, &installed)?;
         let available = package::is_update(&def, &current.version).then_some(latest);
         if let Some(expected) = apply_version {
@@ -1566,7 +1615,7 @@ async fn check_official(
         if staged
             .as_ref()
             .is_some_and(|(_, preview)| package::is_wasm_supplier(&preview.package.definition))
-            && state.plugins.iter().any(|entry| {
+            && state.plugins.of(&installed.org_id).any(|entry| {
                 entry.id != installed.id
                     && entry.definition["kind"] == package::SUPPLIER_PROVIDER
                     && entry.definition["id"] == installed.definition["id"]
@@ -1574,7 +1623,7 @@ async fn check_official(
         {
             bail!("Remove the duplicate supplier package before updating");
         }
-        let current = find_mut(&mut state.plugins, &installed.id)?;
+        let current = find_mut(&mut state.plugins, &installed.org_id, &installed.id)?;
         ensure_unchanged(current, installed)?;
         if let Some((release, preview)) = staged {
             verify_preview(
@@ -1709,11 +1758,11 @@ mod tests {
 
         let mut edited = original.clone();
         edited["name"] = json!("Local edit");
-        assert!(save(&store, Some(&first.id), edited)?.is_modified);
+        assert!(save(&store, &store.org("").id, Some(&first.id), edited)?.is_modified);
         drop(store);
         let store = Store::open(data.path())?;
         seed(&store);
-        assert!(check(&store, &first.id, None, None)
+        assert!(check(&store, &store.org("").id, &first.id, None, None)
             .await?
             .latest_version
             .is_none());
@@ -1721,7 +1770,7 @@ mod tests {
         let mut upstream = original.clone();
         upstream["description"] = json!("Changed upstream");
         std::fs::write(&file, upstream.to_string())?;
-        assert!(check(&store, &first.id, None, None)
+        assert!(check(&store, &store.org("").id, &first.id, None, None)
             .await?
             .latest_version
             .is_none());
@@ -1730,30 +1779,47 @@ mod tests {
         assert!(reset_preview.diff.contains("+ \"Example Portal\""));
         let mut edited_again = original.clone();
         edited_again["name"] = json!("Another local edit");
-        save(&store, Some(&first.id), edited_again)?;
-        assert!(reset(&store, &first.id, Some(&reset_preview.token)).is_err());
+        save(&store, &store.org("").id, Some(&first.id), edited_again)?;
+        assert!(reset(
+            &store,
+            &store.org("").id,
+            &first.id,
+            Some(&reset_preview.token)
+        )
+        .is_err());
         let reset_preview = preview(&store, &first.id, false).await?;
         assert_eq!(
-            reset(&store, &first.id, Some(&reset_preview.token))?.definition,
+            reset(
+                &store,
+                &store.org("").id,
+                &first.id,
+                Some(&reset_preview.token)
+            )?
+            .definition,
             original
         );
 
         upstream["version"] = json!("2.0.0");
         std::fs::write(&file, upstream.to_string())?;
         assert_eq!(
-            check(&store, &first.id, None, None)
+            check(&store, &store.org("").id, &first.id, None, None)
                 .await?
                 .latest_version
                 .as_deref(),
             Some("2.0.0")
         );
-        assert!(check(&store, &first.id, Some("1.9.0"), None).await.is_err());
+        assert!(
+            check(&store, &store.org("").id, &first.id, Some("1.9.0"), None)
+                .await
+                .is_err()
+        );
         let update_preview = preview(&store, &first.id, true).await?;
         assert!(update_preview.diff.contains("@@ /version @@"));
         upstream["description"] = json!("Changed since preview without a version bump");
         std::fs::write(&file, upstream.to_string())?;
         assert!(check(
             &store,
+            &store.org("").id,
             &first.id,
             Some("2.0.0"),
             Some(&update_preview.token)
@@ -1763,6 +1829,7 @@ mod tests {
         let update_preview = preview(&store, &first.id, true).await?;
         let updated = check(
             &store,
+            &store.org("").id,
             &first.id,
             Some(&update_preview.version),
             Some(&update_preview.token),
@@ -1772,7 +1839,9 @@ mod tests {
         assert_eq!(updated.definition, upstream);
         assert!(updated.latest_version.is_none());
         assert_eq!(
-            check(&store, &second.id, None, None).await?.definition,
+            check(&store, &store.org("").id, &second.id, None, None)
+                .await?
+                .definition,
             original
         );
         Ok(())
@@ -1795,7 +1864,7 @@ mod tests {
         builtin.definition["name"] = json!("Local edit");
         builtin.is_modified = true;
         builtin.original_definition = Some(def);
-        store.update(|state| state.plugins.push(builtin));
+        store.update(|state| state.install_everywhere(builtin));
         seed(&store);
 
         let migrated = store.read(|s| s.plugins.iter().find(|p| p.id == "netcup").unwrap().clone());
@@ -1803,8 +1872,10 @@ mod tests {
         assert!(migrated.source_url.is_empty() && migrated.source_file.is_empty());
         assert_eq!(migrated.file_path, "Saved definition (netcup)");
         assert_eq!(migrated.definition["name"], "Local edit");
-        assert!(check(&store, "netcup", None, None).await.is_err());
-        delete(&store, "netcup")?;
+        assert!(check(&store, &store.org("").id, "netcup", None, None)
+            .await
+            .is_err());
+        delete(&store, &store.org("").id, "netcup")?;
         assert!(store.read(|s| s
             .plugins
             .iter()

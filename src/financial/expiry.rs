@@ -35,7 +35,7 @@ pub(crate) fn ending(
         if let Some(expires_at) = expiry.and_then(|expiry| expiry.expires_at) {
             if expires_at <= now + WARNING {
                 found.push(Ending {
-                    name: service::plugin_name(state, &record.package),
+                    name: service::plugin_name(state, org, &record.package),
                     connection: record.id,
                     package: record.package,
                     expires_at,

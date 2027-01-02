@@ -54,7 +54,7 @@ const SCOPES: &[(&str, Role)] = &[
     ("backups:create", Role::Admin),
 ];
 
-/// The tools at `/mcp`. They work in all organizations, because these share the plugins.
+/// The tools at `/mcp`. They work in all organizations, because plugin development covers all of them.
 const DEVELOP_PLUGINS: &str = "plugins:develop";
 
 /// Scopes that only work while the server lets programs manage settings.
@@ -160,7 +160,7 @@ impl Store {
         let all = input.org_id.is_none();
         ensure!(
             all || !input.scopes.iter().any(|scope| scope == DEVELOP_PLUGINS),
-            "All organizations share the plugins. Choose all organizations for a key for plugin development"
+            "Plugin development covers all organizations. Choose all organizations for a key for plugin development"
         );
         let org = input.org_id.as_deref().unwrap_or_default();
         // Hold the state, so that the organization does not disappear. State comes before database.
