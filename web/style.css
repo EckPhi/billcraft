@@ -274,7 +274,7 @@ body.picking, body.picking * { cursor: grabbing !important; user-select: none; }
 .field.is-missing :is(input, select), .field.is-missing .vendor-picker > summary { border-color: var(--amber); background-color: var(--amber-soft); }
 .required-note { margin: 0 0 8px; color: var(--warn-text); }
 .review-form .required-note .source-link { color: inherit; }
-.btn.waits { opacity: .5; }
+.btn.waits, .btn.primary.waits:hover { opacity: .5; }
 .viewer-source .payment-region { border: 0; outline: 2px solid #d39418; outline-offset: 2px; }
 .review-form .grid2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .review-form .grid2[hidden] { display: none; }
