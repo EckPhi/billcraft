@@ -735,6 +735,10 @@ fn the_terms_of_an_invoice_ask_for_nothing_again() {
         "Ist bis zum Fälligkeitstag noch keine Zahlung eingegangen, berechnen wir Verzugszinsen.",
         "Bitte noch keine Zahlung leisten, der Betrag wird abgebucht.",
         "Noch offen: 120,00 EUR",
+        "Haben wir bis zum Fälligkeitstag keine Zahlung erhalten, berechnen wir Zinsen.",
+        "Können wir bis dahin keinen Zahlungseingang feststellen, berechnen wir Mahnspesen.",
+        "Your account may be suspended if it has not been paid within 30 days.",
+        "Access to your account will be suspended if the invoice has not been paid.",
         "Zahlung nach Mahnung",
     ] {
         assert!(!asks_again(text), "{text}");
@@ -743,6 +747,9 @@ fn the_terms_of_an_invoice_ask_for_nothing_again() {
         "Leider haben wir noch keine Zahlung erhalten.",
         "Bisher konnten wir keinen Zahlungseingang feststellen.",
         "We have not yet received your payment.",
+        "Zu dieser Rechnung ist bisher noch keine Zahlung eingegangen.",
+        "Auf unserem Konto ist noch kein Zahlungseingang zu verzeichnen.",
+        "This invoice has not yet been paid.",
         "We noticed that your invoice INV-77 has not been paid.",
     ] {
         assert!(asks_again(text), "{text}");

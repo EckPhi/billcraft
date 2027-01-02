@@ -52,7 +52,9 @@ static LATE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?ix)\bwir\b[^.!?]{0,60}\bkein(?:e|en)?\b[^.!?]{0,40}\b(?:zahlung(?:seingang)?|geldeingang)\b[^.!?]{0,40}\b(?:erhalten|feststellen|verbuchen|verzeichnen)\b
           |\bleider\b[^.!?]{0,60}\bkein(?:e|en)?\b[^.!?]{0,40}\b(?:zahlung(?:seingang)?|geldeingang)\b
           |\bwe\s+(?:still\s+)?(?:have\s+(?:still\s+)?not|haven[’']t)\s+(?:yet\s+)?received\s+(?:your\s+|the\s+|a\s+|any\s+)?payment\b
-          |\byour\s+(?:invoice|account)\b[^.!?]{0,40}\bhas\s+not\s+(?:yet\s+)?been\s+paid\b",
+          |\b(?-i:ist)\s+(?:bisher|bislang|leider|noch)\b[^.!?]{0,40}\bkein(?:e|en)?\b[^.!?]{0,20}\b(?:zahlung(?:seingang)?|geldeingang)\b
+          |\b(?:bisher|bislang)\s+ist\s+(?:noch\s+)?kein(?:e|en)?\s+(?:zahlung(?:seingang)?|geldeingang)\b
+          |\binvoice\s+(?:\S*\d\S*\s+)?has\s+not\s+(?:yet\s+)?been\s+paid\b",
     )
 });
 /// Titles that name the invoice and the reminder.
@@ -65,7 +67,7 @@ static TITLE: LazyLock<Regex> = LazyLock::new(|| {
 /// The terms of an invoice also say what happens without a payment.
 static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?i)\b(?:wenn|falls|sofern|sobald|sollten?|im\s+falle?|bei\s+(?:zahlungs-?)?verzug|bei\s+(?:verspätet|nicht)\w*|if|unless|in\s+case|when|once)\b[^.!?]*$|\binvoices\s+(?:that|which)\s*$",
+        r"(?i)\b(?:wenn|falls|sofern|sobald|sollten?|im\s+falle?|bei\s+(?:zahlungs-?)?verzug|bei\s+(?:verspätet|nicht)\w*|if|unless|in\s+case|when|once)\b[^.!?]*$|\binvoices\s+(?:that|which)\s*$|\b(?-i:Haben|Können)\s*$|\b(?:where|for\s+which)\s*$",
     )
 });
 static ABBREVIATION: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(nr|no|inkl|zzgl|bzw|ca)\."));
