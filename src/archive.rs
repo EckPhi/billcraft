@@ -118,6 +118,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
     if !contents.documents {
         state.documents.clear();
         state.missed_mails.clear();
+        state.mail_reminders.clear();
         state.runs.clear();
         state.last_scheduled_run = None;
         for integration in &mut state.integrations {

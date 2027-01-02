@@ -85,6 +85,9 @@ pub struct Settings {
     /// A regular invoice of a vendor did not arrive.
     #[serde(default)]
     pub missing_invoices: bool,
+    /// A vendor sent a payment reminder.
+    #[serde(default)]
+    pub payment_reminders: bool,
     /// The scheduled backup failed or is overdue.
     #[serde(default)]
     pub backup: bool,
@@ -113,6 +116,7 @@ impl Settings {
                 || self.monthly_export
                 || self.collection
                 || self.missing_invoices
+                || self.payment_reminders
                 || self.backup
                 || self.other)
     }
@@ -166,6 +170,7 @@ impl Settings {
                 Kind::MonthlyExport => self.monthly_export,
                 Kind::Collection => self.collection,
                 Kind::MissingInvoice => self.missing_invoices,
+                Kind::PaymentReminder => self.payment_reminders,
                 Kind::Backup => self.backup,
                 // It also tells why there are no reminders about payments.
                 Kind::BankData => self.other || self.payments(),
@@ -194,6 +199,7 @@ fn label(kind: Kind) -> &'static str {
         Kind::NotDue => "Unpaid invoices that are due soon",
         Kind::NoDueDate => "Unpaid invoices without a due date",
         Kind::Overpaid => "Overpaid invoices",
+        Kind::PaymentReminder => "Payment reminders from vendors",
         Kind::PaymentUnknown => "Invoices with an unknown payment",
         Kind::TypeQuestion => "Documents that may be credit notes",
         Kind::SameInvoice => "Invoices that may have arrived twice",
@@ -274,6 +280,9 @@ fn message(
             let mut parts = vec![issue.vendor.clone(), issue.invoice_number.clone()];
             parts.retain(|part| !part.is_empty());
             parts.push(text(&issue.detail));
+            if let Some(payment) = &issue.payment {
+                parts.push(text(payment));
+            }
             if let Some(amount) = &issue.amount {
                 parts.push(format!("{} {}", amount.amount, amount.currency));
             }
@@ -290,6 +299,7 @@ fn message(
             .map(|issue| {
                 json!({"kind": issue.kind, "document": issue.document, "vendor": issue.vendor,
                     "invoice_number": issue.invoice_number, "detail": issue.detail,
+                    "payment": issue.payment,
                     "amount": issue.amount, "due": issue.due})
             })
             .collect();

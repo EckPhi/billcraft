@@ -924,6 +924,8 @@ pub(crate) struct Settling {
     pub covered: Option<NaiveDate>,
     /// Months with a confirmed payment (YYYY-MM).
     pub months: Vec<String>,
+    /// The booking date of the last confirmed payment.
+    pub last: Option<NaiveDate>,
     pub url: Option<String>,
 }
 
@@ -960,10 +962,14 @@ pub(crate) fn payments(
             now,
             today,
         );
-        let mut months: Vec<_> = payments
+        let dates: Vec<_> = payments
             .iter()
             .filter(|payment| payment.standing == Standing::Confirmed)
-            .map(|payment| payment.allocation.booking_date.format("%Y-%m").to_string())
+            .map(|payment| payment.allocation.booking_date)
+            .collect();
+        let mut months: Vec<_> = dates
+            .iter()
+            .map(|date| date.format("%Y-%m").to_string())
             .collect();
         months.sort_unstable();
         months.dedup();
@@ -974,6 +980,7 @@ pub(crate) fn payments(
             pending: verdict.pending.is_some(),
             covered: verdict.covered_through.filter(|_| !verdict.interrupted),
             months,
+            last: dates.into_iter().max(),
             url: link.url,
             document: link.document,
         });

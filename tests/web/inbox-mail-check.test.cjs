@@ -144,7 +144,8 @@ test('a PDF that BillCraft is not sure about can be confirmed in its review', as
   app.ctx.api = async (method, path) => { app.requests.push({ method, path }); return { remembered: true }; };
   const reloaded = [];
   app.ctx.reload = async (...keys) => { reloaded.push(...keys); };
-  await app.confirm().attrs.onclick();
+  const choice = (label) => nodes(app.confirm()).find((n) => n.tag === 'button' && text(n) === label);
+  await choice('It is an invoice').attrs.onclick();
   assert.ok(reloaded.includes('vendors'), 'the vendor dialog shows the decision');
   assert.equal(app.requests.at(-1).path, '/api/documents/letter/is-invoice');
   assert.match(app.notices.at(-1), /Saved as an invoice. BillCraft remembers this for/);
@@ -154,4 +155,20 @@ test('an accepted document does not say that it is being checked', () => {
   const app = harness();
   assert.match(text(app.ctx.mailCheckNote(mail('new', 'waiting'))), /Checking/);
   assert.equal(app.ctx.mailCheckNote(mail('old', 'waiting', '', { status: 'accepted' })), null);
+});
+
+test('a payment reminder has its own badge, and an unclear one asks', async () => {
+  const reminder = (id, verdict, found) => mail(id, verdict, 'It is headed “Mahnung”.', { email: { subject: id, check: { verdict, reason: 'It is headed “Mahnung”.', reminder: found } } });
+  const app = withMail([reminder('sure', 'not_invoice', { level: 'second', deadline: '2026-12-15' }), reminder('maybe', 'not_invoice', { unsure: true }), reminder('no', 'not_invoice', { rejected: true })]);
+  app.click('Probably not an invoice (3)');
+  const [sure, maybe, no] = app.rows();
+  assert.match(sure, /Payment reminder.*Second reminder · pay by 2026-12-15/);
+  assert.doesNotMatch(sure, /It is a payment reminder/);
+  assert.match(maybe, /It may be a payment reminder/);
+  assert.equal(nodes(app.page()).filter((n) => n.tag === 'button' && text(n) === 'It is a payment reminder').length, 1);
+  assert.doesNotMatch(no, /payment reminder/i);
+  await nodes(app.page()).find((n) => n.tag === 'button' && text(n) === 'It is a payment reminder').attrs.onclick({ stopPropagation() {} });
+  assert.equal(app.requests.at(-1).path, '/api/payment-reminders/maybe');
+  assert.deepEqual({ ...app.requests.at(-1).body }, { is_reminder: true });
+  assert.match(app.notices.at(-1), /listed under Open Issues/);
 });

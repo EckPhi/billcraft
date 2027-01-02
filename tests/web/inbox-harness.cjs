@@ -54,6 +54,7 @@ function harness() {
     confirmBox(title, message, label, confirm) { confirmations.push({ title, message, label, confirm }); },
     async api(method, path, body) { requests.push({ method, path, body }); },
     async reload() {},
+    async answerReminder(id, body, done) { requests.push({ path: `/api/payment-reminders/${id}`, body }); notices.push(done); },
     toast(message) { notices.push(message); },
     FormData: class { append() {} },
     fail(error) { throw error; },

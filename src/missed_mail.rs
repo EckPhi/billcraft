@@ -95,7 +95,7 @@ pub fn names_invoice(text: &str) -> bool {
 /// uses the word too. An answer quotes another email.
 pub fn points_to_invoice(message: &Message) -> bool {
     let subject = message.subject().unwrap_or("");
-    if ANSWER.is_match(subject) {
+    if is_answer(subject) {
         return false;
     }
     let newsletter = ["List-Unsubscribe", "List-Id"]
@@ -148,6 +148,11 @@ fn reason(message: &Message) -> Reason {
     } else {
         Reason::Text
     }
+}
+
+/// An answer quotes the email before it.
+pub fn is_answer(subject: &str) -> bool {
+    ANSWER.is_match(subject)
 }
 
 /// What the list shows of an email that brought no file.

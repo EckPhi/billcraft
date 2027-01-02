@@ -154,6 +154,7 @@ const READER: Routes = &[
             "/api/documents/{}/text",
             "/api/documents/{}/payment",
             "/api/documents/{}/payment-code",
+            "/api/documents/{}/payment-reminders",
             "/api/documents/{}/payment/pages/{}",
             "/api/documents/{}/payment/pages/{}/boxes",
             "/api/documents/{}/payment/pages/{}/place",
@@ -222,6 +223,7 @@ const EDITOR: Routes = &[
         &[
             "/api/documents/missing-totals",
             "/api/documents/{}/same-invoice",
+            "/api/payment-reminders/{}/choices",
             "/api/erp-connections",
             "/api/erp-mappings",
             "/api/booking-exports",
@@ -253,6 +255,7 @@ const EDITOR: Routes = &[
             "/api/vendors",
             "/api/vendors/{}/merge/{}",
             "/api/missed-mails/{}/dismiss",
+            "/api/payment-reminders/{}",
             "/api/attention/decisions",
             "/api/erp-preview",
             "/api/erp-transfers",

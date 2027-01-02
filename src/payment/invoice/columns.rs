@@ -316,12 +316,12 @@ pub(super) fn date(raw: &str) -> Option<String> {
 }
 
 /// The ways to print a day.
-const DAY: &str = concat!(
+pub(crate) const DAY: &str = concat!(
     r"((?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\.\s?\d{1,2}\.\s?(?:\d{4}|\d{2})|\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})",
     r"|\d{1,2}(?:(?:st|nd|rd|th)?\.?\s|\.|-)\p{L}{3,9}(?:\.?,?\s|-)\d{4}|\p{L}{3,9}\.?\s\d{1,2}(?:st|nd|rd|th)?,?\s\d{4}))"
 );
 
-fn clear_date(day: &str) -> Option<String> {
+pub(crate) fn clear_date(day: &str) -> Option<String> {
     if let Some((first, rest)) = day.split_once('/') {
         let second = rest.split('/').next()?;
         let (first, second) = (first.parse::<u32>().ok()?, second.parse::<u32>().ok()?);
