@@ -46,12 +46,13 @@ static UNPAID: LazyLock<Regex> = LazyLock::new(|| {
           |\bhaven[’']t\s+(?:yet\s+)?received\s+(?:your\s+|the\s+|a\s+)?payment\b",
     )
 });
-/// The same in a letter. An invoice can print "noch offen" before its amount.
+/// The same in a letter, about this invoice. The terms of an invoice speak of any payment.
 static LATE: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r"(?ix)\b(?:noch|bisher|bislang|leider)\s+(?:noch\s+)?kein(?:e|en)?\b[^.!?]{0,60}\b(?:zahlung(?:seingang)?|geldeingang)\b
-          |\b(?:has|have)\s+not\s+(?:yet\s+)?(?:been\s+paid|received\s+(?:your\s+|the\s+|a\s+)?payment)\b
-          |\bhaven[’']t\s+(?:yet\s+)?received\s+(?:your\s+|the\s+|a\s+)?payment\b",
+        r"(?ix)\bwir\b[^.!?]{0,60}\bkein(?:e|en)?\b[^.!?]{0,40}\b(?:zahlung(?:seingang)?|geldeingang)\b[^.!?]{0,40}\b(?:erhalten|feststellen|verbuchen|verzeichnen)\b
+          |\bleider\b[^.!?]{0,60}\bkein(?:e|en)?\b[^.!?]{0,40}\b(?:zahlung(?:seingang)?|geldeingang)\b
+          |\bwe\s+(?:still\s+)?(?:have\s+(?:still\s+)?not|haven[’']t)\s+(?:yet\s+)?received\s+(?:your\s+|the\s+|a\s+|any\s+)?payment\b
+          |\byour\s+(?:invoice|account)\b[^.!?]{0,40}\bhas\s+not\s+(?:yet\s+)?been\s+paid\b",
     )
 });
 /// Titles that name the invoice and the reminder.

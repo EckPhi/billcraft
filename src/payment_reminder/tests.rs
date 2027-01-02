@@ -725,3 +725,26 @@ fn an_email_that_points_to_its_pdf_says_what_the_pdf_says() {
     assert_eq!(views[0].fee.as_deref(), Some("5.00"));
     assert_eq!(views[0].deadline, "2026-12-15".parse().ok());
 }
+
+#[test]
+fn the_terms_of_an_invoice_ask_for_nothing_again() {
+    for text in [
+        "Interest is charged on any amounts that have not been paid by the due date.",
+        "Any invoice which has not been paid within 30 days is subject to interest.",
+        "If we have not received payment in time, we charge a late fee.",
+        "Ist bis zum Fälligkeitstag noch keine Zahlung eingegangen, berechnen wir Verzugszinsen.",
+        "Bitte noch keine Zahlung leisten, der Betrag wird abgebucht.",
+        "Noch offen: 120,00 EUR",
+        "Zahlung nach Mahnung",
+    ] {
+        assert!(!asks_again(text), "{text}");
+    }
+    for text in [
+        "Leider haben wir noch keine Zahlung erhalten.",
+        "Bisher konnten wir keinen Zahlungseingang feststellen.",
+        "We have not yet received your payment.",
+        "We noticed that your invoice INV-77 has not been paid.",
+    ] {
+        assert!(asks_again(text), "{text}");
+    }
+}
