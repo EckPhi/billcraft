@@ -189,6 +189,14 @@ pub fn prepare(mut transfer: Transfer, number: &str) -> Result<Transfer, String>
     if transfer.payee.len() > 70 {
         return Err("The payee is longer than 70 characters.".into());
     }
+    // One wrong BIC would make the whole file invalid.
+    let bic = |bic: &String| {
+        let code = bic.as_bytes();
+        !matches!(code.get(6), Some(b'0' | b'1')) && code.get(7) != Some(&b'O')
+    };
+    if !transfer.bic.as_ref().is_none_or(bic) {
+        return Err("The BIC is not valid.".into());
+    }
     if let Some(reference) = transfer.reference.take() {
         // A changed reference would be another one.
         let same = plain(&reference).filter(|text| *text == reference);

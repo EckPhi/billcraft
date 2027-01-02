@@ -1095,4 +1095,6 @@ MESSAGES.de = {
   "The execution date is in the past": "Der Ausführungstag liegt in der Vergangenheit",
   "The execution date is more than {0} days away": "Der Ausführungstag ist mehr als {0} Tage entfernt",
   "Banks do not transfer on {0}. The next possible day is {1}": "Banken überweisen am {0} nicht. Der nächste mögliche Tag ist {1}",
+  "The invoice mentions a cash discount that is not saved. Open the invoice to check it.": "Die Rechnung erwähnt ein Skonto, das nicht gespeichert ist. Öffnen Sie die Rechnung, um es zu prüfen.",
+  "The BIC is not valid.": "Der BIC ist nicht gültig.",
 };

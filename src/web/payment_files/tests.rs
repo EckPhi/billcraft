@@ -147,8 +147,13 @@ async fn a_file_pays_the_chosen_invoices_once() {
     fixture.invoice("copy", "0-2", json!({}));
     fixture.edit("copy", |doc| doc.invoice_id = " 2".into());
     assert_eq!(fixture.row("copy").await["files"][0]["id"], made["id"]);
-    let known = with(item("a"), "again", true);
-    assert_eq!(fixture.create(json!([known])).await.0, StatusCode::OK);
+    let known = with(item("a"), "files", json!([made["id"]]));
+    assert_eq!(
+        fixture.create(json!([known.clone()])).await.0,
+        StatusCode::OK
+    );
+    // A newer file that the person has not seen.
+    assert_eq!(fixture.create(json!([known])).await.0, StatusCode::CONFLICT);
 
     let back = format!("{path}/take-back");
     let (status, _) = fixture.send("POST", &back, Value::Null).await;
@@ -196,7 +201,12 @@ async fn an_unclear_account_never_gets_into_a_file() {
         .contains("saved for"));
     // Nothing to compare with: a person has to look at it.
     save("");
-    assert_eq!(fixture.row("a").await["notes"][0]["check"], true);
+    let warning = fixture.row("a").await["notes"][0].clone();
+    assert_eq!(warning["check"], true);
+    assert!(fixture
+        .refused(json!([item("a")]))
+        .await
+        .contains("changed"));
     save(IBAN);
     assert_eq!(fixture.row("a").await["notes"], json!([]));
     fixture.edit("a", |doc| doc.payment_review = None);

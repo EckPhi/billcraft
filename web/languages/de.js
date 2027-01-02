@@ -2912,4 +2912,6 @@ TRANSLATIONS.de = {
   "Pay several invoices at once": "Mehrere Rechnungen auf einmal bezahlen",
   "Choose invoices, download one file and upload it to your bank. The list also shows until when a cash discount counts.": "Wählen Sie Rechnungen aus, laden Sie eine Datei herunter und laden Sie sie bei Ihrer Bank hoch. Die Liste zeigt auch, bis wann ein Skonto gilt.",
   "BillCraft does not know whether all of these invoices are still unpaid. Check it before you pay.": "BillCraft weiß nicht, ob alle diese Rechnungen noch offen sind. Prüfen Sie das, bevor Sie zahlen.",
+  "The payee can get the money after the last day of the discount.": "Der Empfänger bekommt das Geld eventuell erst nach dem letzten Tag des Skontos.",
+  "Creating…": "Wird erstellt …",
 };

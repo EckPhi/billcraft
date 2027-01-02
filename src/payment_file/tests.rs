@@ -183,3 +183,21 @@ fn amounts_are_exact() {
     assert_eq!(cents("0.005"), None);
     assert_eq!(amount(7), "0.07");
 }
+
+#[test]
+fn a_bic_that_the_format_refuses_is_named() {
+    let with = |bic: &str| {
+        let bic = Some(bic.into());
+        prepare(
+            Transfer {
+                bic,
+                ..transfer("DE89370400440532013000")
+            },
+            "1",
+        )
+    };
+    assert!(with("COBADEFFXXX").is_ok() && with("COBADEFF").is_ok());
+    for wrong in ["COBADE0FXXX", "COBADE1F", "COBADEFO"] {
+        assert!(with(wrong).unwrap_err().contains("BIC"), "{wrong}");
+    }
+}

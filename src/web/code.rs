@@ -13,7 +13,7 @@ pub(super) struct Note {
 }
 
 impl Note {
-    fn info(text: impl Into<String>) -> Self {
+    pub(super) fn info(text: impl Into<String>) -> Self {
         let (text, check) = (text.into(), false);
         Self { text, check }
     }

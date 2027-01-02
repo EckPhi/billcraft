@@ -1,5 +1,6 @@
 use super::*;
 use crate::invoice_details::Field;
+use crate::payment::invoice::DetailedSuggestions;
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("tests/fixtures/einvoice/{name}.xml")).unwrap()
@@ -41,6 +42,7 @@ fn both_syntaxes_give_the_same_fields() {
                 reference: some(number),
                 credited_invoice: None,
                 discount: None,
+                unclear_discount: false,
                 period: None,
                 items: found.items.clone(),
             }
@@ -54,10 +56,28 @@ fn a_cash_discount_counts_only_if_it_is_for_the_whole_total() {
         let xml = String::from_utf8(fixture("cii-invoice")).unwrap();
         let end = "</ram:SpecifiedTradePaymentTerms>";
         assert!(xml.contains(end));
-        parse(xml.replacen(end, &format!("{terms}{end}"), 1).as_bytes())
-            .unwrap()
-            .discount
+        let read = parse(xml.replacen(end, &format!("{terms}{end}"), 1).as_bytes()).unwrap();
+        assert_eq!(
+            read.unclear_discount,
+            read.discount.is_none() && !terms.is_empty()
+        );
+        read
     };
+    let cii = |terms: &str| {
+        let read = cii(terms);
+        // What the page prints does not replace an unclear one.
+        let mut found = DetailedSuggestions::default();
+        for field in [Field::Discount, Field::DiscountDate] {
+            let value = Some(read.suggestion("page"));
+            found.details.fields.insert(field, value);
+        }
+        read.complete(&mut found);
+        let printed = found.details.fields.get(&Field::Discount).is_some();
+        assert_eq!(printed, read.discount.is_some() || terms.is_empty());
+        assert_eq!(found.unclear_discount, read.unclear_discount);
+        read.discount
+    };
+    assert_eq!(cii(""), None);
     let terms = |more: &str| {
         format!("<ram:ApplicableTradePaymentDiscountTerms><ram:BasisPeriodMeasure unitCode=\"DAY\">10</ram:BasisPeriodMeasure>{more}<ram:CalculationPercent>3.00</ram:CalculationPercent></ram:ApplicableTradePaymentDiscountTerms>")
     };
@@ -66,6 +86,9 @@ fn a_cash_discount_counts_only_if_it_is_for_the_whole_total() {
     let basis = |amount: &str| terms(&format!("<ram:BasisAmount>{amount}</ram:BasisAmount>"));
     assert_eq!(cii(&basis("120.00")), expected);
     assert_eq!(cii(&basis("100.00")), None);
+    // The due date is the one for the full amount.
+    let period = "<ram:BasisPeriodMeasure unitCode=\"DAY\">10</ram:BasisPeriodMeasure>";
+    assert_eq!(cii(&terms("").replace(period, "")), None);
     assert_eq!(cii(&format!("{}{}", terms(""), terms(""))), None);
 
     let ubl = |note: &str| {

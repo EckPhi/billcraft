@@ -64,9 +64,17 @@ fn ready(
             Err(reason) => lost = Some(reason),
         }
     }
+    let mut notes = offer.notes;
+    // Invoices that nobody opened, such as those from Auto Accept, have no saved discount.
+    if !doc.invoice_details.fields.contains_key(&Field::Discount) {
+        let read = &payment::review_data(web, doc)?["invoice_detail_suggestions"];
+        if !read["details"]["fields"]["discount"].is_null() || read["unclear_discount"] == true {
+            notes.push(code::Note::info("The invoice mentions a cash discount that is not saved. Open the invoice to check it."));
+        }
+    }
     Ok(Ok(Ready {
         payment: payment(doc, transfer),
-        notes: offer.notes,
+        notes,
         due: offer.due,
         discount,
         lost,
@@ -224,9 +232,12 @@ pub(super) struct Item {
     /// With the cash discount.
     #[serde(default)]
     discount: bool,
-    /// The person knows that it is in another file.
+    /// The files with this invoice that the person knows of, and still wants to pay it again.
     #[serde(default)]
-    again: bool,
+    files: Vec<String>,
+    /// The warnings that the person has checked.
+    #[serde(default)]
+    checked: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -285,6 +296,7 @@ fn make(web: &Web, org: &Organization, person: String, order: Order) -> ApiResul
     let vendors = store.read(|state| known_accounts(state));
     let mut docs = Vec::new();
     let mut payments: Vec<Payment> = Vec::new();
+    let mut read = Vec::new();
     for item in &order.items {
         let doc = store.read(|state| {
             let mut docs = state.documents.iter();
@@ -294,6 +306,11 @@ fn make(web: &Web, org: &Organization, person: String, order: Order) -> ApiResul
         let doc = doc.ok_or_else(|| conflict(CHANGED.into()))?;
         let found = ready(web, &doc)?
             .map_err(|problems| conflict(format!("{}: {}", doc.label(), problems.join(" "))))?;
+        let mut warnings = found.notes.iter().filter(|note| note.check);
+        if !warnings.all(|note| item.checked.contains(&note.text)) {
+            return Err(conflict(CHANGED.into()));
+        }
+        read.push((found.payment.clone(), found.notes));
         let mut payment = found.payment;
         if item.discount {
             let usable = found
@@ -341,6 +358,13 @@ fn make(web: &Web, org: &Organization, person: String, order: Order) -> ApiResul
         taken_back_at: None,
     };
     let reply = summary(&made);
+    // Reading many invoices takes a while, and the ERP can report a payment in the meantime.
+    for (doc, before) in docs.iter().zip(&read) {
+        let now = ready(web, doc)?.map(|found| (found.payment, found.notes));
+        if now.as_ref() != Ok(before) {
+            return Err(conflict(CHANGED.into()));
+        }
+    }
     // Two people can do this at the same time, so everything is compared again while nobody else writes.
     let refused = store.try_update(|state| {
         let saved = state.documents.iter().filter(|doc| doc.org_id == org.id);
@@ -351,7 +375,7 @@ fn make(web: &Web, org: &Organization, person: String, order: Order) -> ApiResul
         }
         for ((item, payment), doc) in order.items.iter().zip(&made.payments).zip(&docs) {
             let files = containing(state, &org.id, payment);
-            if let Some(earlier) = files.last().filter(|_| !item.again) {
+            if let Some(earlier) = files.iter().rfind(|made| !item.files.contains(&made.id)) {
                 return Ok(Some(format!(
                     "{} is already in the payment file from {}.",
                     doc.label(),

@@ -4427,6 +4427,12 @@ const inCents = (amount) => Math.round(Number(amount) * 100);
 const euros = (cents) => `${(cents / 100).toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} EUR`;
 /** The discount still counts on the execution date. Dates as text compare like dates. */
 const discountOn = (row, day) => Boolean(row.discount && day && day <= row.discount.until);
+/** When the payee has the money at the latest. Bank holidays are left out. */
+const nextWeekday = (day) => {
+  const date = new Date(`${day}T00:00:00Z`);
+  do date.setUTCDate(date.getUTCDate() + 1); while ([0, 6].includes(date.getUTCDay()));
+  return date.toISOString().slice(0, 10);
+};
 /** What a chosen invoice costs: with the cash discount, unless the person refused it or it is too late. */
 const paysReduced = (row, view) => discountOn(row, view.day) && !view.full.has(row.id);
 const amountOf = (row, view) => paysReduced(row, view) ? row.discount.amount : row.transfer.amount;
@@ -4486,7 +4492,8 @@ function paymentsView(data, view, { redraw, reload }) {
     }
     const less = euros(inCents(row.discount.amount)), whole = euros(inCents(row.transfer.amount));
     return h("td", { class: "pay-amount" }, sel(paysReduced(row, view) ? "reduced" : "full", [["reduced", tr`${less} with cash discount`], ["full", tr`${whole} in full`]], {
-      "aria-label": tr`Amount for ${name(row)}`, onchange: (event) => { if (event.target.value === "full") view.full.add(row.id); else view.full.delete(row.id); redraw(); } }));
+      "aria-label": tr`Amount for ${name(row)}`, onchange: (event) => { if (event.target.value === "full") view.full.add(row.id); else view.full.delete(row.id); redraw(); } }),
+      paysReduced(row, view) && nextWeekday(view.day) > row.discount.until ? h("div", { class: "small muted" }, tr("The payee can get the money after the last day of the discount.")) : null);
   };
   const entry = (row) => h("tr", { class: view.chosen.has(row.id) ? "chosen" : "" },
     h("td", {}, h("input", { type: "checkbox", "aria-label": tr`Pay ${name(row)}`, checked: view.chosen.has(row.id),
@@ -4503,9 +4510,7 @@ function paymentsView(data, view, { redraw, reload }) {
   const total = chosen.reduce((sum, row) => sum + inCents(amountOf(row, view)), 0);
   const saved = chosen.reduce((sum, row) => sum + inCents(row.transfer.amount) - inCents(amountOf(row, view)), 0);
   const edit = () => paymentAccountsDialog(data, reload);
-  const create = async (close) => {
-    const order = { account: view.account, execute_on: view.day, items: chosen.map((row) => ({ document: row.id, iban: row.transfer.iban, payee: row.transfer.payee,
-      amount: amountOf(row, view), discount: paysReduced(row, view), again: row.files.length > 0 })) };
+  const create = async (order, close) => {
     try {
       const made = await api("POST", "/api/payment-files", order);
       view.chosen.clear();
@@ -4525,12 +4530,18 @@ function paymentsView(data, view, { redraw, reload }) {
   // Without an answer from the ERP, only the person can know whether an invoice is paid already.
   const unknown = (rows) => rows.some((row) => row.status === "unknown") ? h("p", { class: "muted small" }, tr("BillCraft does not know whether all of these invoices are still unpaid. Check it before you pay.")) : null;
   const confirmed = h("input", { type: "checkbox" });
-  const ask = () => { view.problem = ""; return modal(tr("Create the payment file?"), [
+  const ask = () => {
+    view.problem = "";
+    // The list can change behind the dialog, but the file has what the dialog says.
+    const order = { account: view.account, execute_on: view.day, items: chosen.map((row) => ({ document: row.id, iban: row.transfer.iban, payee: row.transfer.payee,
+      amount: amountOf(row, view), discount: paysReduced(row, view), files: row.files.map((file) => file.id), checked: row.notes.filter((note) => note.check).map((note) => note.text) })) };
+    modal(tr("Create the payment file?"), [
     h("p", {}, h("b", {}, trn(chosen.length, "{0} invoice, {1}", "{0} invoices, {1}", chosen.length, euros(total))), h("br"), tr`From ${printIban(view.account)} on ${fmtDate(view.day)}`),
     checks.map((text) => h("p", { class: "notice small" }, text)), unknown(chosen),
     checks.length ? h("label", { class: "check" }, confirmed, " ", tr("I checked these invoices")) : null,
     h("p", { class: "muted small" }, tr("The file is only saved and downloaded. No invoice counts as paid until the ERP reports the payment."))],
-  [{ label: tr("Create file"), class: "primary", confirm: checks.length ? confirmed : null, onclick: create }]); };
+  [{ label: tr("Create file"), class: "primary", pending: tr("Creating…"), confirm: checks.length ? confirmed : null, onclick: (close) => create(order, close) }]);
+  };
   const account = data.accounts.length ? h("div", { class: "pay-order" },
     field(tr("Pay from"), h("div", { class: "row" }, sel(view.account, data.accounts.map((own) => [own.iban, `${own.holder} · ${printIban(own.iban)}`]), { "aria-label": tr("Pay from"), onchange: (event) => { view.account = event.target.value; } }),
       h("button", { type: "button", class: "btn", onclick: edit }, tr("Edit accounts")))),

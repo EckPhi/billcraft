@@ -49,8 +49,9 @@ test('the cash discount counts until its last day, unless the person refuses it'
   const page = harness([row('a', { discount: DISCOUNT })]);
   page.view.chosen.add('a');
   assert.match(text(page.draw()), /1 invoice, 97\.00 EUR 3\.00 EUR less with cash discounts/);
+  assert.doesNotMatch(text(page.draw()), /after the last day/);
   page.view.day = '2027-01-08';
-  assert.match(text(page.draw()), /1 invoice, 97\.00 EUR/);
+  assert.match(text(page.draw()), /after the last day of the discount.*1 invoice, 97\.00 EUR/);
   page.find('Amount for Vendor a a').attrs.onchange({ target: { value: 'full' } });
   assert.match(text(page.draw()), /1 invoice, 100\.00 EUR/);
   page.view.full.clear();
@@ -60,17 +61,19 @@ test('the cash discount counts until its last day, unless the person refuses it'
 });
 
 test('the file has what the person saw, and a check has to be confirmed', async () => {
-  const page = harness([row('a', { discount: DISCOUNT }), row('b', { files: [{ id: 'f', created_on: '2026-12-30' }] })]);
+  const page = harness([row('a', { discount: DISCOUNT }), row('b', { files: [{ id: 'f', created_on: '2026-12-30' }], notes: [{ text: 'Check it.', check: true }, { text: 'Info.', check: false }] })]);
   assert.equal(page.button('Create file').attrs.disabled, true);
   page.view.chosen.add('a').add('b');
   page.button('Create file').attrs.onclick();
+  page.view.day = '2027-01-11';
+  page.view.account = 'OTHER';
   const [dialog] = page.modals;
   assert.match(text(dialog.body), /From OWN on 2027-01-04.*2 invoices, 197\.00 EUR.*already in the file from 2026-12-30/s);
   assert.equal(dialog.actions[0].confirm.attrs.type, 'checkbox');
   await dialog.actions[0].onclick(assert.fail);
   assert.deepEqual(page.sent, [{ method: 'POST', path: '/api/payment-files', body: { account: 'OWN', execute_on: '2027-01-04', items: [
-    { document: 'a', iban: 'IBAN-a', payee: 'Vendor a', amount: '97.00', discount: true, again: false },
-    { document: 'b', iban: 'IBAN-b', payee: 'Vendor b', amount: '100.00', discount: false, again: true }] } }]);
+    { document: 'a', iban: 'IBAN-a', payee: 'Vendor a', amount: '97.00', discount: true, files: [], checked: [] },
+    { document: 'b', iban: 'IBAN-b', payee: 'Vendor b', amount: '100.00', discount: false, files: ['f'], checked: ['Check it.'] }] } }]);
   assert.deepEqual([page.downloads, page.view.chosen.size, page.toasts.length], [['file'], 0, 1]);
 });
 

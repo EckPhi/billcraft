@@ -390,14 +390,14 @@ only a person in the web interface can do it, no key or program.
   right, or whether the invoice is a duplicate. If the ERP has less open than the saved amount, the file has the lower
   amount. Warnings, such as a vendor without a saved IBAN, are shown in the list. **Choose all** skips these invoices. If
   you choose one yourself, you have to confirm that you checked it.
-- **What you saw is what you get.** If the payee, IBAN or amount changed since the list was loaded, BillCraft creates no
+- **What you saw is what you get.** If the payee, IBAN, amount or a warning changed since the list was loaded, BillCraft creates no
   file and shows the list again.
 - **Cash discount.** BillCraft reads a clear cash discount ("3 % Skonto bis 12.12.2026", "2 % within 10 days") and e-invoice
   data. If the text is not clear, for example with two steps or for a part of the invoice, the field stays empty
   and the invoice says so. You can enter a percentage or an amount and its last day under **Edit**. The list shows the last day and the lower
   amount and uses it if the execution date is not later. You can choose the full amount instead. There is no discount if a part of the
   invoice is already paid. The discount only lowers the amount in the file. Book the difference in the ERP, or the invoice stays
-  partly paid there.
+  partly paid there. An invoice that was accepted without a saved discount, for example through Auto Accept, says so in the list.
 - **Only once.** An invoice in a file is marked with its date, **Choose all** skips it, and paying it again needs your confirmation.
   If you did not upload a file, choose **Not uploaded** to take it back. Delete it at the bank first if it is already
   there. The QR code of an invoice in a file warns you too.
