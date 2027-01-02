@@ -17,7 +17,6 @@ pub const HELP: &str = "  billcraft organizations list
                             [--skip-before DATE]        collects no older invoices
                             [--overdue-after DAYS]      0 turns these notices off
                             [--price-notice PERCENT]    for unusually high invoices; 0 turns them off
-                            [--price-notice-holds yes|no]  these wait in the Inbox
                             \" \" empties the VAT ID, the time zone or the date
   billcraft server show                   without passwords
   billcraft backups show                  the last backup, and the schedule
@@ -59,13 +58,6 @@ fn change(args: &mut Args, name: Option<String>) -> Result<Value> {
             };
             change.insert(key.into(), number.into());
         }
-    }
-    if let Some(holds) = args.take("--price-notice-holds") {
-        ensure!(
-            ["yes", "no"].contains(&holds.as_str()),
-            "Choose --price-notice-holds yes or no"
-        );
-        change.insert("price_notice_holds".into(), (holds == "yes").into());
     }
     ensure!(!change.is_empty(), "Say what to change; use --help");
     Ok(change.into())

@@ -26,7 +26,6 @@ pub const VALUES: &[&str] = &[
     "--timezone",
     "--overdue-after",
     "--price-notice",
-    "--price-notice-holds",
     "--username",
     "--server",
     "--port",

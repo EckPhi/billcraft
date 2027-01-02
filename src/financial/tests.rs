@@ -74,7 +74,6 @@ fn setup(definition: Value, bytes: Vec<u8>) -> (tempfile::TempDir, Store) {
             timezone: String::new(),
             overdue_after_days: 0,
             price_notice_percent: crate::price_notice::PERCENT,
-            price_notice_holds: false,
             export_pattern: Default::default(),
             payment_ocr: Default::default(),
             ocr_page_usage: Default::default(),

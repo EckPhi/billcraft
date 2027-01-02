@@ -2,7 +2,7 @@
 //! doubt there is none, because people stop to read warnings that are often wrong.
 use crate::mail_check::Verdict;
 use crate::missing_invoices::{unique, Entry};
-use crate::model::{DocStatus, Document, Organization, State};
+use crate::model::{DocStatus, Document, Organization, State, Vendor};
 use crate::tags::Catalog;
 use chrono::{Months, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,8 @@ pub struct Notice {
 }
 
 struct Price {
+    /// A person accepted it. Nobody knows that for documents from before this notice.
+    by_person: bool,
     entry: Entry,
     amount: f64,
     /// The length of the service period in days.
@@ -67,7 +69,7 @@ impl Price {
         {
             return None;
         }
-        // Auto Accept saves no values, so what was read in the PDF counts.
+        // Until the values are saved, what was read in the PDF counts.
         let read = doc
             .same_invoice
             .as_ref()
@@ -87,7 +89,9 @@ impl Price {
         let currency = doc.currency.as_deref().filter(|code| !code.is_empty());
         let currency = currency.or(read.map(|read| read.currency.as_str()));
         (amount > 0.0).then_some(())?;
+        let older = doc.same_invoice.as_ref().is_none_or(|same| same.older);
         Some(Self {
+            by_person: doc.accepted_by_person || older && !doc.auto_accepted,
             entry: Entry {
                 id: doc.id.clone(),
                 date: date.or(doc.date.parse().ok())?,
@@ -164,8 +168,16 @@ fn comparable<'a>(price: &Price, earlier: &[&'a Price]) -> Vec<&'a Price> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Compared {
+    Usual,
+    Higher(Notice),
+    /// The earlier invoices do not show what is usual.
+    Unclear,
+}
+
 /// `earlier` has the accepted invoices before this one, the oldest first.
-fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Option<Notice> {
+fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Compared {
     let limit = 1.0 + f64::from(percent) / 100.0;
     let list = comparable(price, earlier);
     // Somebody accepted about this price before, such as after an increase or for each statement.
@@ -175,7 +187,7 @@ fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Option<Notice> {
         let ratio = price.amount / other.amount;
         other.entry.date >= since && (1.0 / near..=near).contains(&ratio)
     }) {
-        return None;
+        return Compared::Usual;
     }
     let year = price.entry.date - Months::new(12);
     let before = list.partition_point(|other| other.entry.date < year);
@@ -204,16 +216,22 @@ fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Option<Notice> {
         usual.push((middle, shown.len()));
     }
     if steady * 4 < latest.len() * 3 {
-        return None;
+        return Compared::Unclear;
     }
     // It belongs to the contract with the nearest price.
     let away = |usual: f64| (price.amount / usual).ln().abs();
-    let (usual, count) = usual
+    let nearest = usual
         .into_iter()
         .min_by(|a, b| away(a.0).total_cmp(&away(b.0)))
-        .filter(|(_, count)| *count > 0)?;
+        .filter(|(_, count)| *count > 0);
+    let Some((usual, count)) = nearest else {
+        return Compared::Unclear;
+    };
     let higher = (price.amount / usual - 1.0) * 100.0;
-    (higher + 1e-6 >= f64::from(percent)).then(|| Notice {
+    if higher + 1e-6 < f64::from(percent) {
+        return Compared::Usual;
+    }
+    Compared::Higher(Notice {
         percent: higher.round() as u64,
         total: price.amount,
         usual,
@@ -221,6 +239,30 @@ fn compare(price: &Price, earlier: &[&Price], percent: u16) -> Option<Notice> {
         currency: price.entry.currency.clone(),
         count,
     })
+}
+
+/// The latest invoices of a vendor, each once, the oldest first.
+fn latest(mut known: Vec<(&Document, Price)>) -> Vec<Price> {
+    known.sort_by_key(|(_, price)| std::cmp::Reverse(price.entry.date));
+    known.truncate(LATEST);
+    // The same invoice from two sources counts once, and the first one stays.
+    known.sort_by(|(a, _), (b, _)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    let entries = known.iter().map(|(_, price)| price.entry.clone()).collect();
+    let first: HashSet<_> = unique(entries).into_iter().map(|entry| entry.id).collect();
+    let mut known: Vec<_> = known.into_iter().map(|(_, price)| price).collect();
+    known.retain(|price| first.contains(&price.entry.id));
+    known.sort_by_key(|price| price.entry.date);
+    known
+}
+
+/// The invoices before this one that it is compared with.
+fn before<'a>(price: &Price, known: &'a [Price]) -> Vec<&'a Price> {
+    let date = price.entry.date;
+    let oldest = date - Months::new(MONTHS);
+    let earlier = known.iter().filter(|other| {
+        (oldest..date).contains(&other.entry.date) && other.entry.currency == price.entry.currency
+    });
+    earlier.collect()
 }
 
 /// The notices for the `wanted` documents of an organization, by document.
@@ -267,29 +309,13 @@ pub fn notices(
     }
     let mut found = HashMap::new();
     for (vendor, prices) in prices {
-        let Some(mut known) = history.remove(vendor) else {
+        let Some(known) = history.remove(vendor) else {
             continue;
         };
-        known.sort_by_key(|(_, price)| std::cmp::Reverse(price.entry.date));
-        known.truncate(LATEST);
-        // The same invoice from two sources counts once, and the first one stays.
-        known.sort_by(|(a, _), (b, _)| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        let entries = known.iter().map(|(_, price)| price.entry.clone()).collect();
-        let first: HashSet<_> = unique(entries).into_iter().map(|entry| entry.id).collect();
-        let mut known: Vec<_> = known.into_iter().map(|(_, price)| price).collect();
-        known.retain(|price| first.contains(&price.entry.id));
-        known.sort_by_key(|price| price.entry.date);
+        let known = latest(known);
         for price in prices {
-            let date = price.entry.date;
-            let oldest = date - Months::new(MONTHS);
-            let earlier: Vec<_> = known
-                .iter()
-                .filter(|other| {
-                    (oldest..date).contains(&other.entry.date)
-                        && other.entry.currency == price.entry.currency
-                })
-                .collect();
-            if let Some(notice) = compare(&price, &earlier, org.price_notice_percent) {
+            let earlier = before(&price, &known);
+            if let Compared::Higher(notice) = compare(&price, &earlier, org.price_notice_percent) {
                 found.insert(price.entry.id, notice);
             }
         }
@@ -297,14 +323,50 @@ pub fn notices(
     found
 }
 
-/// The documents that Auto Accept leaves to a person, where the organization wants that.
-pub fn held(state: &State, wanted: impl Fn(&Document) -> bool) -> HashSet<String> {
-    let orgs = state
-        .organizations
-        .iter()
-        .filter(|org| org.price_notice_holds);
-    orgs.flat_map(|org| notices(state, org, &wanted).into_keys())
-        .collect()
+/// Why Auto Accept leaves an invoice to a person because of its price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandsOut {
+    /// The notice for people says the same.
+    MuchHigher,
+    /// The amounts vary too much for the notice, and a person never accepted one this high.
+    HigherThanAll,
+}
+
+/// Compares one invoice of a vendor, as it would be saved. A vendor whose invoices are not compared
+/// has no limit.
+pub fn stands_out(state: &State, vendor: &Vendor, doc: &Document) -> Option<StandsOut> {
+    let mut orgs = state.organizations.iter();
+    let percent = orgs.find(|org| org.id == doc.org_id)?.price_notice_percent;
+    if percent == 0 || vendor.price_notice == PriceNotice::Off {
+        return None;
+    }
+    let catalog = Catalog::of(state);
+    let price = Price::of(&catalog, doc)?;
+    let docs = state.documents.iter().filter(|other| {
+        other.org_id == doc.org_id
+            && other.id != doc.id
+            && other.status == DocStatus::Accepted
+            && other.vendor_id.as_ref() == Some(&vendor.id)
+    });
+    let known = docs.filter_map(|other| Some((other, Price::of(&catalog, other)?)));
+    let known = latest(known.collect());
+    match compare(&price, &before(&price, &known), percent) {
+        Compared::Usual => None,
+        Compared::Higher(_) => Some(StandsOut::MuchHigher),
+        Compared::Unclear => {
+            // An older invoice can arrive later, so the date does not matter here.
+            let same = |other: &&Price| other.entry.currency == price.entry.currency;
+            let highest = |by_person: bool| {
+                let seen = known.iter().filter(same);
+                let seen = seen.filter(|other| other.by_person || !by_person);
+                seen.map(|other| other.amount).max_by(f64::total_cmp)
+            };
+            // Without an invoice that a person accepted, the others are the limit, so that a higher
+            // one reaches a person. Only the very first invoice has none.
+            let highest = highest(true).or_else(|| highest(false))?;
+            (price.amount > highest + 0.005).then_some(StandsOut::HigherThanAll)
+        }
+    }
 }
 
 /// How long the notice stays after an invoice was accepted.

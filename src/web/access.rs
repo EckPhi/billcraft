@@ -228,6 +228,7 @@ const EDITOR: Routes = &[
             "/api/erp-mappings",
             "/api/booking-exports",
             "/api/vendors/{}/merge/{}",
+            "/api/vendors/{}/auto-accept-offer",
         ],
     ),
     (

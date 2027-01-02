@@ -417,11 +417,17 @@ pub struct TagFilter {
     pub untagged: bool,
     /// Only these invoices, for example the ones an export reported.
     pub ids: Option<Vec<String>>,
+    /// Invoices that Auto Accept took.
+    pub auto_accepted: bool,
 }
 
 impl TagFilter {
     pub fn is_empty(&self) -> bool {
-        self.tags.is_empty() && self.missing_group.is_none() && !self.untagged && self.ids.is_none()
+        self.tags.is_empty()
+            && self.missing_group.is_none()
+            && !self.untagged
+            && self.ids.is_none()
+            && !self.auto_accepted
     }
 
     /// The organization's listed invoices (accepted, not deleted) that match, in no particular
@@ -451,6 +457,7 @@ impl TagFilter {
             .filter(|d| {
                 d.org_id == org_id && d.status == DocStatus::Accepted && d.deleted_at.is_none()
             })
+            .filter(|d| !self.auto_accepted || d.auto_accepted)
             .filter(|d| scope.as_ref().is_none_or(|ids| ids.contains(d.id.as_str())))
             .filter(|d| {
                 let effective = catalog.effective(org_id, &d.tags);

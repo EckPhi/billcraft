@@ -606,9 +606,12 @@ fn a_reminder_under_another_title_is_never_accepted() {
     let world = World::new();
     world.app.store.update(|state| {
         let mut vendors = state.vendors.iter_mut();
-        vendors.find(|vendor| vendor.id == "v").unwrap().acceptance = Acceptance::AutoAccepted;
+        let vendor = vendors.find(|vendor| vendor.id == "v").unwrap();
+        vendor.acceptance = Acceptance::AutoAccepted;
+        vendor.sender_addresses = vec!["billing@example.com".into()];
+        vendor.usual_payment = Some(crate::invoice_details::PaymentMethod::Transfer);
     });
-    let body = "Rechnungsnummer: RE-4711\nGesamtbetrag 125,00 EUR\n";
+    let body = "Rechnungsnummer: RE-4711\nRechnungsdatum: 01.12.2026\nGesamtbetrag 125,00 EUR\n";
     for (index, (subject, title)) in [
         ("Erinnerung an Rechnung RE-4711", "1. Erinnerung"),
         ("Offene Rechnung RE-4711", "Mahnschreiben"),
