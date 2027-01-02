@@ -42,6 +42,10 @@ MESSAGES.de = {
   "Keys belong to people. Give yourself a sign-in under Settings, People first": "Schlüssel gehören zu Personen. Geben Sie sich zuerst unter Einstellungen, Personen eine Anmeldung",
   "Unknown organization": "Unbekannte Organisation",
   "Choose an organization first": "Wählen Sie zuerst eine Organisation",
+  "The other organization has several plugins with this ID. Edit or delete them there first": "Die andere Organisation hat mehrere Plugins mit dieser ID. Bearbeiten oder löschen Sie sie dort zuerst",
+  "Choose another organization": "Wählen Sie eine andere Organisation",
+  "Install this plugin from its source in the other organization": "Installieren Sie dieses Plugin in der anderen Organisation aus seiner Quelle",
+  "The other organization already has this version of the plugin": "Die andere Organisation hat diese Version des Plugins schon",
   "Credential storage unavailable": "Der Speicher für Zugangsschlüssel ist nicht verfügbar",
   "Credential not found": "Zugangsschlüssel nicht gefunden",
   "The password needs at least {0} characters": "Das Passwort braucht mindestens {0} Zeichen",
@@ -667,6 +671,7 @@ MESSAGES.de = {
   "The document is ignored.": "Das Dokument wird ignoriert.",
   "The vendor collects the amount by direct debit.": "Der Lieferant zieht den Betrag per Lastschrift ein.",
   "The invoice is already paid.": "Die Rechnung ist schon bezahlt.",
+  "{0} cannot be accepted yet. Missing: {1}": "{0} kann noch nicht angenommen werden. Es fehlt: {1}",
   "{0} shows another IBAN than those saved for its vendor. Only a person can do this, in the web interface": "{0} zeigt eine andere IBAN als die, die für den Lieferanten gespeichert sind. Das kann nur eine Person in der Weboberfläche tun",
   "The text of {0} is not read yet, so its IBAN is not checked. Try again later": "Der Text von {0} ist noch nicht gelesen. Deshalb ist die IBAN nicht geprüft. Versuchen Sie es später erneut",
 

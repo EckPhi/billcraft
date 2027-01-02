@@ -105,6 +105,10 @@ async fn a_month_goes_from_the_scan_to_the_adviser() {
         "previous_vendor_id": matched});
     let path = format!("/api/documents/{scan}/vendor");
     office.ask("PATCH", &path, vendor).await;
+    let paid = json!({"invoice_details": {"fields": {"payment_method": "transfer"}}});
+    office
+        .ask("PATCH", &format!("/api/documents/{scan}"), paid)
+        .await;
     let accept = json!({"ids": [scan], "status": "accepted"});
     office.ask("POST", "/api/documents/status", accept).await;
     enqueue(&world.fixture, &token(world, &scan).await).await;

@@ -592,6 +592,8 @@ impl Painter<'_, '_> {
             .map(|field| field.input.text.clone())
             .unwrap_or_default();
         let needed = ["vendor", "number", "date", "total"];
+        let mut types = form.fields.iter().filter(|field| field.name == "type");
+        let pays = types.any(|field| field.input.text == "invoice");
         let room = usize::from(width).saturating_sub(15);
         let mut lines = Vec::new();
         for field in &form.fields {
@@ -606,7 +608,8 @@ impl Painter<'_, '_> {
             };
             let label = Span::styled(format!("{:<12}", field.label), t.dim());
             if value.is_empty() {
-                if needed.contains(&field.name) {
+                let unclear = field.name == "payment" && pays;
+                if needed.contains(&field.name) || unclear {
                     let missing = Span::styled("○ missing", Style::new().fg(t.red));
                     lines.push(Line::from(vec![label, missing]));
                 }
