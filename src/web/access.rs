@@ -227,6 +227,8 @@ const EDITOR: Routes = &[
             "/api/erp-connections",
             "/api/erp-mappings",
             "/api/booking-exports",
+            "/api/payment-files",
+            "/api/payment-files/{}/xml",
             "/api/vendors/{}/merge/{}",
             "/api/vendors/{}/auto-accept-offer",
         ],
@@ -266,11 +268,14 @@ const EDITOR: Routes = &[
             "/api/booking-exports",
             "/api/booking-exports/retry",
             "/api/booking-exports/preview",
+            "/api/payment-files",
+            "/api/payment-files/{}/take-back",
             "/api/run",
             "/api/run/stop",
             "/api/integrations/{}/run",
         ],
     ),
+    ("PUT", &["/api/payment-files/accounts"]),
     (
         "PATCH",
         &[

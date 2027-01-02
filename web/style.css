@@ -734,4 +734,35 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 /* Room to scroll the end of a page above the card. */
 .guide-open :is(.main > .page-body:not(.inbox-body), .page > .content) { padding-bottom: 50vh; }
 @media (max-width: 800px) { .guide-card { bottom: 12px; } .guide-open #root:not(:has(.inbox-shell)) { padding-bottom: 50vh; } }
+.pay-order { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-bottom: 6px; }
+.pay-order .row { flex-wrap: nowrap; }
+.pay-order .row select { min-width: 0; }
+.pay-order .row .btn { flex: none; }
+.pay-table { font-size: 13px; }
+.pay-table :is(th, td):first-child { min-width: 0; width: 32px; }
+.pay-table :is(th, td):last-child { text-align: right; }
+.pay-table td:nth-child(2) { min-width: 190px; }
+.pay-table td:nth-child(4) { min-width: 210px; }
+.pay-table td:nth-child(3) { min-width: 130px; }
+.pay-table tr.chosen { background: var(--accent); }
+.pay-table .pay-amount { font-variant-numeric: tabular-nums; }
+.pay-table .pay-amount > .small { max-width: 210px; margin-left: auto; }
+.pay-table .notice { margin: 4px 0 0; }
+.pay-bar { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 8px; background: var(--bg); border-top: 1px solid var(--border); }
+.pay-left, .pay-files { margin-top: 24px; }
+.pay-files ul { margin: 6px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.pay-order { align-items: flex-start; }
+@media (max-width: 720px) {
+  .pay-table, .pay-table :is(thead, tbody) { display: block; }
+  .pay-table { min-width: 0; }
+  .pay-table tr { display: grid; grid-template-columns: 32px minmax(0, 1fr); border-bottom: 1px solid var(--border); padding: 6px 0; }
+  .pay-table :is(th, td) { border: 0; padding-block: 3px; min-width: 0 !important; }
+  .pay-table :is(th, td):first-child { grid-row: 1 / span 4; }
+  .pay-table th:not(:first-child, :nth-child(2)) { display: none; }
+  .pay-table :is(th, td):last-child { text-align: left; }
+  .pay-table .pay-amount > .small { margin-left: 0; max-width: none; }
+  .pay-table .pay-amount select { width: 100%; }
+  :is(.pay-left, .pay-files) .rowi { flex-wrap: wrap; }
+  :is(.pay-left, .pay-files) .rowi > div:first-child { flex-basis: 100% !important; }
+}
 .auto-accept-offer p, .modal .notice p { margin-top: 0; }

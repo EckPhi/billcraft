@@ -24,6 +24,8 @@ pub const VALUES: &[&str] = &[
     "--taxes",
     "--currency",
     "--due",
+    "--discount",
+    "--discount-until",
     "--service-from",
     "--service-through",
     "--payment",
@@ -119,7 +121,7 @@ pub struct Change {
 }
 
 /// The values of an invoice that `invoices set` changes, as the options name them.
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 13] = [
     "number",
     "date",
     "currency",
@@ -127,6 +129,8 @@ const FIELDS: [&str; 11] = [
     "total",
     "net",
     "due",
+    "discount",
+    "discount-until",
     "service-from",
     "service-through",
     "payment",
@@ -150,10 +154,11 @@ impl Change {
                 self.details().insert("tax_breakdown".into(), rows);
                 return Ok(());
             }
-            "total" => field,
+            "total" | "discount" => field,
             "payment" => "payment_method",
             "net" => "subtotal",
             "due" => "due_date",
+            "discount-until" => "discount_date",
             "service-from" => "service_start",
             "service-through" => "service_end",
             _ => bail!("Unknown field {field}"),

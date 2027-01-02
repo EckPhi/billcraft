@@ -5,7 +5,7 @@ use anyhow::Result;
 use std::collections::BTreeMap;
 
 /// What the code contains.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Transfer {
     pub payee: String,
     pub iban: String,
@@ -34,6 +34,12 @@ const EEA: &[&str] = &[
 const OTHER_SEPA: &[&str] = &[
     "AD", "AL", "CH", "GB", "GI", "MC", "MD", "ME", "MK", "RS", "SM", "VA",
 ];
+
+/// Whether a transfer in euros can reach the account.
+pub fn in_sepa(iban: &str) -> bool {
+    let country = iban.get(..2).unwrap_or_default();
+    EEA.contains(&country) || OTHER_SEPA.contains(&country)
+}
 
 /// The transfer from the payment values that a person saved, or what speaks against it. `currency` is
 /// the one of the invoice.
@@ -81,7 +87,7 @@ pub fn transfer(
     match value("currency").or_else(|| currency.and_then(|raw| normalize("currency", raw.trim()))) {
         None => problems.push("The currency is missing.".into()),
         Some(currency) if currency != "EUR" => problems.push(format!(
-            "The amount is in {currency}, and the code can only have euros."
+            "The amount is in {currency}, and only euros can be transferred this way."
         )),
         Some(_) => {}
     }
@@ -89,7 +95,7 @@ pub fn transfer(
     let bic = value("bic");
     if OTHER_SEPA.contains(&country) && bic.is_none() {
         problems.push("The BIC is missing. This country needs one.".into());
-    } else if !iban.is_empty() && !EEA.contains(&country) && !OTHER_SEPA.contains(&country) {
+    } else if !iban.is_empty() && !in_sepa(&iban) {
         problems.push("The account is in a country outside SEPA.".into());
     }
     if payee.chars().count() > 70 {
