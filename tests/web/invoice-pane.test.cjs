@@ -18,7 +18,7 @@ async function pane(doc, data = {}, { role = 'editor', draft, vendors = [] } = {
     S: { state: { role, erpConnection: true }, docs: [], vendors, destinations: [], ui: { inboxInvoiceDrafts: new Map(draft ? [['org:i1', draft]] : []) } },
     TYPE_LABELS: { invoice: 'Invoice', refund: 'Credit note' }, paymentDrafts: new Map(), money: (d) => `${d.amount}`, fmtDate: (date) => date, fmtTime: () => 'today',
     field: (label, input) => h('label', {}, label, input), sel: () => h('select'),
-    invoiceAvatar() {}, providerLabel: () => 'Portal', pdfTextLine() {}, typeCheckNote() {}, sameInvoiceNote() {}, priceNotice() {}, tagEditor: () => 'the tags',
+    invoiceAvatar() {}, providerLabel: () => 'Portal', pdfTextLine() {}, typeCheckNote() {}, sameInvoiceNote() {}, priceNotice() {}, tagEditor: () => 'the tags', effectiveTagNames: () => [],
     creditLinksLine() {}, remindersLine() {}, erpPaymentLine() {}, erpLines() {}, exportDialog: (ids) => calls.push(['export', ids]), erpPreview: async (ids) => calls.push(['preview', ids]),
     paymentCode: () => ({ element: 'the QR code', update() {} }), render: () => calls.push(['render']), reload: async () => {},
     api: async (method, url) => { calls.push([method, url]); return { review: { fields: {} }, ...data }; },

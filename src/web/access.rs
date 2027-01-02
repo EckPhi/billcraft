@@ -246,6 +246,7 @@ const EDITOR: Routes = &[
             "/api/documents/{}/same-invoice",
             "/api/documents/{}/is-invoice",
             "/api/documents/{}/tags",
+            "/api/documents/{}/shares",
             "/api/documents/{}/tags/{}/reset",
             "/api/documents/{}/tag-groups/{}/reset",
             "/api/documents/{}/tag-groups/{}/clear",
@@ -294,9 +295,18 @@ const RIGHTS: &[(&str, Routes)] = &[
     (
         "tags:change",
         &[
-            ("POST", &["/api/tags", "/api/tag-groups"]),
-            ("PATCH", &["/api/tags/{}", "/api/tag-groups/{}"]),
-            ("DELETE", &["/api/tags/{}", "/api/tag-groups/{}"]),
+            (
+                "POST",
+                &["/api/tags", "/api/tag-groups", "/api/saved-shares"],
+            ),
+            (
+                "PATCH",
+                &["/api/tags/{}", "/api/tag-groups/{}", "/api/saved-shares/{}"],
+            ),
+            (
+                "DELETE",
+                &["/api/tags/{}", "/api/tag-groups/{}", "/api/saved-shares/{}"],
+            ),
         ],
     ),
     (

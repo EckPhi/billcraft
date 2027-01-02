@@ -398,6 +398,12 @@ fn router_with_rescue(
             "/api/documents/{id}/tag-groups/{group_id}/clear",
             post(doc_group_clear),
         )
+        .route("/api/documents/{id}/shares", post(doc_shares))
+        .route("/api/saved-shares", post(saved_shares_create))
+        .route(
+            "/api/saved-shares/{id}",
+            patch(saved_shares_patch).delete(saved_shares_delete),
+        )
         .route("/api/tags", get(tags_get).post(tag_create))
         .route("/api/tags/{id}", patch(tag_patch).delete(tag_delete))
         .route(
@@ -815,10 +821,11 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
             &["read", "tags:change", "rules:read", "rules:change"]
         }
         (&Method::GET, ["", "api", "tag-groups"])
-        | (&Method::POST, ["", "api", "tags" | "tag-groups"])
-        | (&Method::PATCH | &Method::DELETE, ["", "api", "tags" | "tag-groups", _]) => {
-            &["tags:change"]
-        }
+        | (&Method::POST, ["", "api", "tags" | "tag-groups" | "saved-shares"])
+        | (
+            &Method::PATCH | &Method::DELETE,
+            ["", "api", "tags" | "tag-groups" | "saved-shares", _],
+        ) => &["tags:change"],
         (&Method::GET, ["", "api", "tagging-rules"]) => &["rules:read", "rules:change"],
         (&Method::POST, ["", "api", "tagging-rules"])
         | (&Method::POST, ["", "api", "tagging-rules", "order" | "reevaluate"])
@@ -845,7 +852,7 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         // people; some handlers refuse more, see `people_only`.
         (&Method::PATCH, ["", "api", "documents" | "vendors", _])
         | (&Method::POST, ["", "api", "documents", "status" | "tags"])
-        | (&Method::POST, ["", "api", "documents", _, "type"])
+        | (&Method::POST, ["", "api", "documents", _, "type" | "shares"])
         | (&Method::GET | &Method::POST, ["", "api", "documents", _, "same-invoice"])
         | (&Method::GET | &Method::POST, ["", "api", "vendors"])
         | (&Method::GET, ["", "api", "attention"])
@@ -1815,6 +1822,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
             s.tags.retain(|t| t.org_id != id);
             s.tag_groups.retain(|g| g.org_id != id);
             s.tagging_rules.retain(|r| r.org_id != id);
+            s.saved_shares.retain(|r| r.org_id != id);
             s.notifications.remove(&id);
             Ok((files, profiles))
         })
@@ -1868,6 +1876,7 @@ async fn documents(
                     }
                 }
                 catalog.annotate(&mut v);
+                v["shares"] = json!(crate::shares::describe(catalog, d));
                 v["missing"] = json!(crate::required::missing(d));
                 if let Some(price) = prices.get(&d.id) {
                     v["price_notice"] = json!(price);
@@ -1940,6 +1949,15 @@ async fn invoice_list(
                 }
             };
             docs.iter_mut().for_each(|d| {
+                // The database has the same document, with the amounts.
+                let id = d["id"].as_str().unwrap_or_default();
+                let divided = ["shares", "automatic_shares"]
+                    .iter()
+                    .any(|layer| !d["tags"][layer].is_null());
+                let typed = divided
+                    .then(|| s.documents.iter().find(|doc| doc.id == id))
+                    .flatten();
+                let shares = typed.and_then(|doc| crate::shares::describe(catalog, doc));
                 if let Some(object) = d.as_object_mut() {
                     object.remove("payment_review");
                     object.remove("invoice_details");
@@ -1950,6 +1968,7 @@ async fn invoice_list(
                     }
                 }
                 catalog.annotate(d);
+                d["shares"] = json!(shares);
                 if let Some(price) = d["id"].as_str().and_then(|id| prices.get(id)) {
                     d["price_notice"] = json!(price);
                 }
@@ -2008,7 +2027,9 @@ async fn doc_get(
     let org = org_for_write(&web, &headers)?;
     let mut value = safe_document(&doc);
     let price = web.app.store.read(|s| {
-        crate::tags::Catalog::of(s).annotate(&mut value);
+        let catalog = crate::tags::Catalog::of(s);
+        catalog.annotate(&mut value);
+        value["shares"] = json!(crate::shares::describe(catalog, &doc));
         crate::price_notice::notices(s, &org, |other| other.id == doc.id).remove(&doc.id)
     });
     value["source"] = json!(doc.provider);
@@ -2944,7 +2965,9 @@ async fn tags_get(State(web): S, headers: HeaderMap) -> ApiResult {
             })
             .collect();
         let groups: Vec<&TagGroup> = s.tag_groups.iter().filter(|g| g.org_id == org.id).collect();
-        json!({"groups": groups, "tags": tags})
+        let shares = s.saved_shares.iter().filter(|saved| saved.org_id == org.id);
+        let shares: Vec<_> = shares.collect();
+        json!({"groups": groups, "tags": tags, "shares": shares})
     })))
 }
 
@@ -3129,6 +3152,7 @@ fn change_doc_tags(
             crate::mail_check::keep_for_person(d);
             let mut v = json!(d);
             catalog.annotate(&mut v);
+            v["shares"] = json!(crate::shares::describe(catalog, d));
             Ok(Json(v))
         })
         .map_err(storage_failure)??;
@@ -3180,6 +3204,69 @@ async fn doc_group_clear(
     Path((id, group)): Path<(String, String)>,
 ) -> ApiResult {
     change_doc_tags(&web, &headers, &id, |c, d| c.clear_group(d, &group))
+}
+
+/// Divide an invoice among tags of a group: `{"basis": "percent" | "amount", "parts": [{"tag",
+/// "share"}]}`, or `{"saved": ID}`. With `dry_run`, only return what each part would be.
+async fn doc_shares(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<crate::shares::Input>,
+) -> ApiResult {
+    if input.dry_run {
+        let doc = payment::document(&web, &headers, &id)?;
+        let shown = web.app.store.read(|s| {
+            let catalog = crate::tags::Catalog::of(s);
+            crate::shares::apply(catalog, &s.saved_shares, &mut doc.clone(), input)
+        });
+        return shown.map(Json).map_err(bad);
+    }
+    let org = org_for_write(&web, &headers)?;
+    let saved: Vec<_> = web.app.store.read(|s| {
+        let saved = s.saved_shares.iter().filter(|saved| saved.org_id == org.id);
+        saved.cloned().collect()
+    });
+    change_doc_tags(&web, &headers, &id, |c, d| {
+        crate::shares::apply(*c, &saved, d, input).map(|_| ())
+    })
+}
+
+async fn saved_shares_create(
+    State(web): S,
+    headers: HeaderMap,
+    Json(input): Json<crate::shares::SavedInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let store = &web.app.store;
+    let saved = store.update(|s| crate::shares::save(s, &org.id, None, input));
+    saved.map(|saved| Json(json!(saved))).map_err(bad)
+}
+
+/// Change saved shares. Invoices keep the shares that they have.
+async fn saved_shares_patch(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<crate::shares::SavedInput>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let store = &web.app.store;
+    let saved = store.update(|s| crate::shares::save(s, &org.id, Some(&id), input));
+    saved.map(|saved| Json(json!(saved))).map_err(bad)
+}
+
+async fn saved_shares_delete(
+    State(web): S,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let store = &web.app.store;
+    store
+        .update(|s| crate::shares::delete(s, &org.id, &id))
+        .map_err(bad)?;
+    ok()
 }
 
 // ---------- tagging rules ----------

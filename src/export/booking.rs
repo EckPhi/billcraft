@@ -35,6 +35,25 @@ struct Payment {
     bank_amount: Money,
     /// In the currency of the invoice. Refunds are negative.
     paid: Money,
+    /// What falls on each of the shares of the invoice, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<PaymentPart>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct PaymentPart {
+    bank_amount: Money,
+    paid: Money,
+}
+
+/// The part of a divided invoice that one tag gets.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct ItemShare {
+    tag: TagRef,
+    percent: String,
+    total: Option<Money>,
+    /// The sum of its parts of `payments`.
+    paid: Money,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -55,7 +74,11 @@ struct Item {
     invoice_date: String,
     pdf_file: String,
     pdf_sha256: String,
+    /// For a divided invoice, the name of the folder that it shares with the others.
     tag: TagRef,
+    /// Empty unless the invoice is divided among tags of the group for folders and totals.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shares: Vec<ItemShare>,
     /// Names of recommended groups without a tag.
     missing_groups: Vec<String>,
     /// Negative for a credit note, like its refunds.
@@ -151,8 +174,12 @@ impl Content {
     fn totals(&self) -> Vec<Total> {
         let mut groups: BTreeMap<_, Vec<&Money>> = BTreeMap::new();
         for item in &self.items {
-            let key = (&item.tag.name, &item.tag.id, &item.paid.currency);
-            groups.entry(key).or_default().push(&item.paid);
+            let whole = item.shares.is_empty().then_some((&item.tag, &item.paid));
+            let shares = item.shares.iter().map(|share| (&share.tag, &share.paid));
+            for (tag, paid) in whole.into_iter().chain(shares) {
+                let key = (&tag.name, &tag.id, &paid.currency);
+                groups.entry(key).or_default().push(paid);
+            }
         }
         groups
             .into_iter()
@@ -605,6 +632,7 @@ impl Selector<'_> {
                         booking_date: payment.booking_date,
                         bank_amount: payment.bank_amount.clone(),
                         paid: paid.clone(),
+                        parts: Vec::new(),
                     }),
                     None => unpriced = true,
                 },
@@ -693,7 +721,12 @@ impl Selector<'_> {
         }
         let mut needed = crate::template::pattern_group_ids(&self.pattern);
         needed.push(self.booking.group.clone());
-        let count = |id: &str| catalog.candidates(&doc.org_id, &doc.tags, id).len();
+        let shares = catalog.shares(&doc.org_id, &doc.tags);
+        let count = |id: &str| match shares {
+            // Its tags are no open decision.
+            Some(shares) if shares.group == id => 1,
+            _ => catalog.candidates(&doc.org_id, &doc.tags, id).len(),
+        };
         let of = |test: &dyn Fn(&str, Requirement) -> bool| -> Vec<TagRef> {
             classification
                 .groups
@@ -733,12 +766,39 @@ impl Selector<'_> {
         if !readable {
             return block("missing_pdf", "The PDF file is missing".into());
         }
-        let tag = classification
-            .groups
-            .iter()
-            .find(|group| group.id == self.booking.group)
-            .and_then(|group| group.tag.as_ref())
-            .context("The tag group is missing")?;
+        let shared = shares.filter(|shares| shares.group == self.booking.group);
+        let tag = match shared {
+            Some(shares) => TagRef {
+                id: shares.group.clone(),
+                name: crate::shares::FOLDER.into(),
+            },
+            None => {
+                let mut groups = classification.groups.iter();
+                let tag = groups
+                    .find(|group| group.id == self.booking.group)
+                    .and_then(|group| group.tag.as_ref())
+                    .context("The tag group is missing")?;
+                TagRef {
+                    id: tag.id.clone(),
+                    name: tag.name.clone(),
+                }
+            }
+        };
+        let shares = match shared {
+            Some(shares) => {
+                match divide(catalog, doc, shares, invoice, self.dates, &mut payments) {
+                    Some(shares) => shares,
+                    None => {
+                        return block(
+                            "shares",
+                            "The shares do not add up to the total. Divide the invoice again"
+                                .into(),
+                        )
+                    }
+                }
+            }
+            None => Vec::new(),
+        };
         let paid = bank::sum(payments.iter().map(|payment| &payment.paid))
             .context("The payments cannot be added up")?;
         // The payments are in the order of their booking dates.
@@ -775,10 +835,8 @@ impl Selector<'_> {
             invoice_date: doc.date.clone(),
             pdf_file: doc.pdf_file.clone(),
             pdf_sha256: doc.pdf_sha256.clone(),
-            tag: TagRef {
-                id: tag.id.clone(),
-                name: tag.name.clone(),
-            },
+            tag,
+            shares,
             missing_groups: classification
                 .warnings()
                 .into_iter()
@@ -793,6 +851,65 @@ impl Selector<'_> {
             wanted,
         })))
     }
+}
+
+/// Gives each of the payments its parts, and returns what each tag has. The payments of all months
+/// count, so that the parts of several payments never differ from those of the invoice.
+fn divide(
+    catalog: Catalog<'_>,
+    doc: &Document,
+    shares: &Shares,
+    invoice: &BookedInvoice,
+    dates: DateRange,
+    payments: &mut [Payment],
+) -> Option<Vec<ItemShare>> {
+    let (parts, problem) = crate::shares::parts_of(doc, shares);
+    if problem.is_some() {
+        return None;
+    }
+    let confirmed = invoice
+        .payments
+        .iter()
+        .filter(|payment| payment.standing == Standing::Confirmed && payment.paid.is_some());
+    let confirmed: Vec<_> = confirmed.collect();
+    let all = shares.portions(confirmed.iter().filter_map(|payment| payment.paid.as_ref()))?;
+    let portions = confirmed.iter().zip(all);
+    let mut portions = portions.filter(|(payment, _)| dates.contains(payment.booking_date));
+    for payment in payments.iter_mut() {
+        let (_, paid) = portions.next()?;
+        let same = payment.bank_amount == payment.paid;
+        let bank = match bank::negated(&payment.paid) {
+            _ if same => paid.clone(),
+            Some(negated) if negated == payment.bank_amount => {
+                paid.iter().map(bank::negated).collect::<Option<_>>()?
+            }
+            _ => shares.divide(&payment.bank_amount)?,
+        };
+        let parts = paid.into_iter().zip(bank);
+        payment.parts = parts
+            .map(|(paid, bank_amount)| PaymentPart { bank_amount, paid })
+            .collect();
+    }
+    let sign = |money: &Money| match invoice.kind {
+        InvoiceKind::CreditNote => bank::negated(money),
+        InvoiceKind::Invoice => Some(money.clone()),
+    };
+    let percentages = shares.percentages()?;
+    let shown = shares.parts.iter().zip(percentages).enumerate();
+    shown
+        .map(|(index, (share, percent))| {
+            let tag = catalog.tag(&doc.org_id, &share.tag)?;
+            Some(ItemShare {
+                tag: TagRef {
+                    id: tag.id.clone(),
+                    name: tag.name.clone(),
+                },
+                percent,
+                total: parts.as_ref().and_then(|parts| sign(&parts[index].total)),
+                paid: bank::sum(payments.iter().map(|payment| &payment.parts[index].paid))?,
+            })
+        })
+        .collect()
 }
 
 /// Whether a lowercase path is that of the report in some revision.

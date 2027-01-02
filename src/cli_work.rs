@@ -638,6 +638,21 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
         labels.join(", ")
     };
     text += &format!("\nTags: {shown}");
+    if let Some(parts) = doc["shares"]["parts"].as_array() {
+        let parts = parts.iter().map(|part| {
+            format!(
+                "{} {} % = {}",
+                str_of(&part["tag"]),
+                or_dash(&part["percent"]),
+                or_dash(&part["total"])
+            )
+        });
+        text += &format!("\nDivided: {}", parts.collect::<Vec<_>>().join(", "));
+    }
+    if !doc["shares"]["problem"].is_null() {
+        text +=
+            "\nWarning: the shares do not add up to the total any more. Divide the invoice again";
+    }
     if !missing.is_empty() {
         text += &format!("\nMissing: {}", missing.join(", "));
     }

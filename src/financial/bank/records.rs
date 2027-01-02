@@ -422,7 +422,7 @@ fn invoice(catalog: &Catalog<'_>, doc: &Document, found: Found) -> Value {
     let dates = |(from, through)| json!({"from": from, "through": through});
     let details = &doc.invoice_details;
     let items: Vec<_> = details.item_periods().into_iter().map(dates).collect();
-    json!({
+    let mut record = json!({
         "id": doc.id,
         "type": doc.doc_type,
         "type_confirmed": crate::type_check::open(doc).is_none(),
@@ -439,7 +439,27 @@ fn invoice(catalog: &Catalog<'_>, doc: &Document, found: Found) -> Value {
         "tax_lines": lines,
         "erp": found.erp,
         "payment": found.payment,
-    })
+    });
+    // Only for divided invoices, so that the others keep their revision.
+    if let Some(shares) = catalog.shares(&doc.org_id, &doc.tags) {
+        let (parts, _) = crate::shares::parts_of(doc, shares);
+        let percentages = shares.percentages();
+        let rows = shares.parts.iter().enumerate().map(|(index, share)| {
+            let part = parts.as_ref().map(|parts| &parts[index]);
+            json!({
+                "tag": {"id": share.tag, "name": catalog.tag(&doc.org_id, &share.tag).map(|tag| &tag.name)},
+                "percent": percentages.as_ref().map(|all| &all[index]),
+                "total": own(part.map(|part| &part.total)),
+                "net": own(part.and_then(|part| part.net.as_ref())),
+            })
+        });
+        let group = catalog.group(&doc.org_id, &shares.group);
+        record["shares"] = json!({
+            "group": group.map(|group| json!({"id": group.id, "name": group.name})),
+            "parts": rows.collect::<Vec<_>>(),
+        });
+    }
+    record
 }
 
 #[derive(Default, Deserialize)]

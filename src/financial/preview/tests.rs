@@ -93,7 +93,12 @@ fn signed_tax_rates_are_normalized_and_unrepresentable_amounts_block_the_invoice
     let mut invalid = doc;
     invalid.invoice_details.tax_breakdown.as_mut().unwrap()[0]
         .insert(TaxField::TaxAmount, Some("0.0000000000000000001".into()));
-    let judged = judge(&State::default(), &invalid, true, &|| PdfText::Pending);
+    let judged = judge(
+        &State::default(),
+        &invalid,
+        transfer::Able::default(),
+        &|| PdfText::Pending,
+    );
     assert!(judged
         .findings
         .contains(&block(Reason::InvalidTaxOrSubtotal)));

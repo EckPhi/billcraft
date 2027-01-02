@@ -313,6 +313,9 @@ fn render_path(
         .groups
         .iter()
         .map(|g| {
+            if g.shared {
+                return (g.id.clone(), crate::shares::FOLDER.into());
+            }
             let name = g
                 .tag
                 .as_ref()

@@ -332,6 +332,7 @@ impl Exchange for Script {
                         operation,
                         Operation::UpsertInvoice
                             | Operation::UpsertCreditNote
+                            | Operation::UpsertDividedInvoice
                             | Operation::LookupInvoiceWrite
                             | Operation::AttachOriginal
                     ),
@@ -461,6 +462,7 @@ fn draft(store: &Store) -> Request {
         expected: None,
         vendor: record(RecordKind::Vendor, "erp-vendor"),
         tags: vec![],
+        shares: vec![],
         invoice_number: "INV-001".into(),
         invoice_date: date(1),
         posting_date: Some(date(2)),
@@ -499,6 +501,24 @@ fn seed_document(store: &Store, draft: &InvoiceDraft) {
         draft.invoice_date,
         &tags,
     );
+    if draft.shares.is_empty() {
+        return;
+    }
+    let share = |share: &DraftShare| json!({"tag": share.tag.tag, "share": share.percent});
+    let shares = json!({"group": draft.shares[0].tag.group, "basis": "percent",
+        "parts": draft.shares.iter().map(share).collect::<Vec<_>>()});
+    store.update(|state| {
+        for share in &draft.shares {
+            if !state.tags.iter().any(|tag| tag.id == share.tag.tag) {
+                let like = state.tags.iter().find(|tag| tag.id == TAG);
+                let mut tag = like.unwrap().clone();
+                (tag.id, tag.name) = (share.tag.tag.clone(), share.tag.tag.clone());
+                state.tags.push(tag);
+            }
+        }
+        let doc = state.documents.last_mut().unwrap();
+        doc.tags.shares = Some(serde_json::from_value(shares).unwrap());
+    });
 }
 
 fn seed_invoice(store: &Store, document: &str, digest: &str, date: NaiveDate, tags: &[&String]) {
@@ -1141,6 +1161,7 @@ async fn transcripts_send_their_own_update_and_vendor_lookup() {
         expected: Some(version("revision-1")),
         vendor: record(RecordKind::Vendor, "erp-vendor"),
         tags: vec![tag_mapping()],
+        shares: vec![],
         invoice_number: "INV-002".into(),
         invoice_date: date(4),
         posting_date: None,
@@ -1807,12 +1828,15 @@ async fn run_scenario(
     let script = Arc::new(script);
     let host = open(store, script.clone());
     match &scenario.request {
-        Request::UpsertInvoice(draft) => seed_document(store, draft),
-        Request::UpsertCreditNote(draft) => {
+        Request::UpsertInvoice(draft)
+        | Request::UpsertCreditNote(draft)
+        | Request::UpsertDividedInvoice(draft) => {
             seed_document(store, draft);
             store.update(|state| {
                 let doc = state.documents.last_mut().unwrap();
-                doc.doc_type = "refund".into();
+                if draft.kind == InvoiceKind::CreditNote {
+                    doc.doc_type = "refund".into();
+                }
             });
         }
         Request::LookupInvoiceWrite { document, .. } => {

@@ -4,6 +4,7 @@ use super::*;
 mod bank;
 mod copies;
 mod credit_notes;
+mod shares;
 
 const SYNC: &str = "/api/erp-sync";
 const BACKFILL: &str = "/api/erp-backfill";

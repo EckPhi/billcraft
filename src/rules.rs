@@ -37,6 +37,8 @@ pub struct RuleInput {
     pub enabled: Option<bool>,
     pub conditions: Option<Vec<Condition>>,
     pub tags: Option<Vec<String>>,
+    /// The ID of saved shares, or empty text for none.
+    pub shares: Option<String>,
 }
 
 /// Check a rule against its organization and tidy its texts.
@@ -73,11 +75,23 @@ fn check(s: &State, rule: &mut TaggingRule) -> Result<(), String> {
             }
         }
     }
-    if rule.tags.is_empty() && rule.enabled {
+    if rule.tags.is_empty() && rule.shares.is_none() && rule.enabled {
         return Err("Choose at least one tag".into());
     }
     let catalog = Catalog::of(s);
     let mut groups = Vec::new();
+    if let Some(id) = &rule.shares {
+        let saved = s.saved_shares.iter();
+        let saved = saved
+            .filter(|saved| saved.org_id == org)
+            .find(|saved| saved.id == *id);
+        groups.push(
+            saved
+                .ok_or("These saved shares do not exist")?
+                .group
+                .clone(),
+        );
+    }
     for (i, id) in rule.tags.iter().enumerate() {
         let tag = catalog
             .tag(&org, id)
@@ -111,6 +125,9 @@ fn apply_input(rule: &mut TaggingRule, input: RuleInput) {
     if let Some(tags) = input.tags {
         rule.tags = tags;
     }
+    if let Some(shares) = input.shares {
+        rule.shares = Some(shares).filter(|id| !id.is_empty());
+    }
 }
 
 /// Add a rule at the end of the organization's rules (lowest priority).
@@ -122,6 +139,7 @@ pub fn create_rule(s: &mut State, org_id: &str, input: RuleInput) -> Result<Tagg
         enabled: true,
         conditions: vec![],
         tags: vec![],
+        shares: None,
         created_at: Utc::now(),
     };
     apply_input(&mut rule, input);
@@ -255,6 +273,8 @@ pub fn move_vendor(rules: &mut [TaggingRule], from: &str, to: &str) -> (Vec<Stri
 pub struct Evaluation {
     /// The automatic tags with the rule that chose each, in rule order.
     pub results: Vec<(String, String)>,
+    /// How a rule divides the invoice. Only the first rule with shares does.
+    pub shares: Option<Shares>,
     /// Rules that could not be decided because the PDF text is missing, failed or incomplete.
     pub undecided: Vec<String>,
     /// Tags that the undecided rules would add if they matched.
@@ -286,16 +306,23 @@ pub fn possible_tags(s: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> V
         let tags = catalog.effective(&doc.org_id, tags);
         tags.iter().any(|tag| tag.id == id)
     };
-    let evaluation = evaluate(&s.tagging_rules, catalog, doc, text);
+    let evaluation = evaluate(s, catalog, doc, text);
     let mut found = evaluation.possible;
     found.retain(|id| {
         let mut tags = doc.tags.clone();
+        // A rule's tag would replace the shares of a later rule.
+        let group = catalog
+            .tag(&doc.org_id, id)
+            .and_then(|tag| tag.group_id.clone());
+        tags.automatic_shares
+            .take_if(|shares| Some(&shares.group) == group.as_ref());
         tags.automatic.push(id.clone());
         effective(&tags, id) && !effective(&doc.tags, id)
     });
     if outdated(doc, text) {
         let mut next = doc.tags.clone();
         next.automatic = evaluation.results.into_iter().map(|(tag, _)| tag).collect();
+        next.automatic_shares = evaluation.shares;
         let next = catalog.effective(&doc.org_id, &next).into_iter();
         found.extend(
             next.map(|tag| tag.id.clone())
@@ -377,10 +404,28 @@ fn rule_holds(rule: &TaggingRule, doc: &Document, text: &Text) -> Option<bool> {
     decided.then_some(true)
 }
 
+/// The rules, and the saved shares that they name. A state whose documents are borrowed gives both as
+/// slices.
+pub trait Rules {
+    fn rules(&self) -> (&[TaggingRule], &[SavedShares]);
+}
+
+impl Rules for State {
+    fn rules(&self) -> (&[TaggingRule], &[SavedShares]) {
+        (&self.tagging_rules, &self.saved_shares)
+    }
+}
+
+impl Rules for (&[TaggingRule], &[SavedShares]) {
+    fn rules(&self) -> (&[TaggingRule], &[SavedShares]) {
+        *self
+    }
+}
+
 /// Run the organization's enabled rules on an invoice. `text` loads its PDF text, only when a
 /// rule needs it.
 pub fn evaluate(
-    rules: &[TaggingRule],
+    s: &impl Rules,
     catalog: Catalog,
     doc: &Document,
     text: &dyn Fn() -> PdfText,
@@ -391,11 +436,22 @@ pub fn evaluate(
     };
     let mut out = Evaluation::default();
     let mut claimed: Vec<&str> = Vec::new();
+    let (rules, saved) = s.rules();
     for rule in rules.iter().filter(|r| r.org_id == doc.org_id && r.enabled) {
+        let shares = rule.shares.as_ref().and_then(|id| {
+            let mut saved = saved.iter();
+            saved.find(|saved| saved.id == *id && saved.org_id == doc.org_id)
+        });
         match rule_holds(rule, doc, &text) {
             Some(true) => {}
             Some(false) => continue,
             None => {
+                if let Some(shares) = shares.filter(|_| out.shares.is_none()) {
+                    if !claimed.contains(&shares.group.as_str()) {
+                        out.possible
+                            .extend(shares.parts.iter().map(|part| part.tag.clone()));
+                    }
+                }
                 out.undecided.push(rule.id.clone());
                 // A higher rule that matched keeps its group.
                 out.possible.extend(
@@ -410,6 +466,13 @@ pub fn evaluate(
                         .cloned(),
                 );
                 continue;
+            }
+        }
+        // An invoice is divided by one group at most.
+        if let Some(shares) = shares.filter(|_| out.shares.is_none()) {
+            if !claimed.contains(&shares.group.as_str()) {
+                claimed.push(&shares.group);
+                out.shares = Some(shares.shares(Some(&rule.id)));
             }
         }
         for id in &rule.tags {
@@ -442,8 +505,8 @@ pub fn evaluate(
 /// marked so automatic export holds it until `settle` has run the rules with the text.
 pub fn at_intake(s: &State, doc: &mut Document, text: &dyn Fn() -> PdfText) {
     let catalog = Catalog::of(s);
-    let found = evaluate(&s.tagging_rules, catalog, doc, text);
-    catalog.set_rule_results(doc, &found.results);
+    let found = evaluate(s, catalog, doc, text);
+    catalog.set_rule_results(doc, &found.results, found.shares.as_ref());
     doc.tags.awaiting_text = found.text_pending;
     doc.tags.retry_text = found.retry_text;
 }
@@ -455,8 +518,21 @@ pub fn refresh(s: &mut State, index: usize, text: &dyn Fn() -> PdfText) {
         groups: &s.tag_groups,
     };
     let doc = &mut s.documents[index];
-    let found = evaluate(&s.tagging_rules, catalog, doc, text);
-    catalog.set_rule_results(doc, &found.results);
+    let rules = (&s.tagging_rules[..], &s.saved_shares[..]);
+    let mut found = evaluate(&rules, catalog, doc, text);
+    // Saved shares that changed do not change an accepted invoice, unless a person evaluates it again.
+    if let (DocStatus::Accepted, Some(old), Some(new)) =
+        (&doc.status, &doc.tags.automatic_shares, &mut found.shares)
+    {
+        if old.saved == new.saved {
+            let rule = new.rule.take();
+            *new = Shares {
+                rule,
+                ..old.clone()
+            };
+        }
+    }
+    catalog.set_rule_results(doc, &found.results, found.shares.as_ref());
     doc.tags.awaiting_text = found.text_pending;
     doc.tags.retry_text = found.retry_text;
 }
@@ -622,9 +698,9 @@ pub fn plan_reevaluation(
         .filter(|(_, d)| d.org_id == org_id && d.deleted_at.is_none() && scope.covers(d))
     {
         scoped += 1;
-        let found = evaluate(&s.tagging_rules, catalog, doc, &|| text(doc));
+        let found = evaluate(s, catalog, doc, &|| text(doc));
         let mut next = doc.clone();
-        catalog.set_rule_results(&mut next, &found.results);
+        catalog.set_rule_results(&mut next, &found.results, found.shares.as_ref());
         next.tags.retry_text = found.retry_text;
         next.tags.awaiting_text &= found.text_pending;
         let (old, new) = (&doc.tags, &next.tags);
@@ -708,12 +784,26 @@ pub fn plan_reevaluation(
             .filter(|t| !shown_after.contains(t))
             .collect();
 
-        let affected =
-            !(auto_added.is_empty() && auto_removed.is_empty() && auto_replaced.is_empty());
+        let content = |shares: &Option<Shares>| {
+            let shares = shares.as_ref();
+            shares.map(|s| (s.group.clone(), s.parts.clone(), s.name.clone()))
+        };
+        let divided =
+            (content(&old.automatic_shares) != content(&new.automatic_shares)).then(|| {
+                let name = |shares: &Option<Shares>| shares.as_ref().map(|s| s.name.clone());
+                json!({"from": name(&old.automatic_shares), "to": name(&new.automatic_shares),
+                "rule_id": new.automatic_shares.as_ref().map(|s| &s.rule),
+                "shown": catalog.shares(org_id, old) != catalog.shares(org_id, new)})
+            });
+        let reshared = divided
+            .as_ref()
+            .is_some_and(|divided| divided["shown"] == true);
+        let affected = divided.is_some()
+            || !(auto_added.is_empty() && auto_removed.is_empty() && auto_replaced.is_empty());
         added += auto_added.len();
         removed += auto_removed.len();
         replaced += auto_replaced.len();
-        if !effective_added.is_empty() || !effective_removed.is_empty() {
+        if !effective_added.is_empty() || !effective_removed.is_empty() || reshared {
             effective_changed += 1;
         }
         if !overrides.is_empty() {
@@ -733,6 +823,7 @@ pub fn plan_reevaluation(
                 "date": doc.date,
                 "automatic": {"added": auto_added, "removed": auto_removed, "replaced": auto_replaced},
                 "effective": {"added": effective_added, "removed": effective_removed},
+                "shares": divided,
                 "overrides_kept": overrides,
                 "undecided_rules": found.undecided,
                 "text_status": found.text_status,
@@ -755,9 +846,10 @@ pub fn plan_reevaluation(
     let affected = entries
         .iter()
         .filter(|e| {
-            ["added", "removed", "replaced"]
-                .iter()
-                .any(|k| e["automatic"][k].as_array().is_some_and(|a| !a.is_empty()))
+            !e["shares"].is_null()
+                || ["added", "removed", "replaced"]
+                    .iter()
+                    .any(|k| e["automatic"][k].as_array().is_some_and(|a| !a.is_empty()))
         })
         .count();
     let listed = entries.len().min(LISTED);
@@ -892,7 +984,7 @@ mod tests {
     }
 
     fn tags_of(s: &State, d: &Document, text: PdfText) -> Vec<String> {
-        evaluate(&s.tagging_rules, Catalog::of(s), d, &|| text.clone())
+        evaluate(s, Catalog::of(s), d, &|| text.clone())
             .results
             .into_iter()
             .map(|(t, _)| t)
@@ -938,7 +1030,7 @@ mod tests {
         );
         rule(&mut s, "Third", vec![vendor(&acme)], &[&travel]);
         let d = doc("a", Some(&acme), None);
-        let found = evaluate(&s.tagging_rules, Catalog::of(&s), &d, &|| PdfText::Pending);
+        let found = evaluate(&s, Catalog::of(&s), &d, &|| PdfText::Pending);
         assert_eq!(
             found.results,
             [
@@ -980,7 +1072,7 @@ mod tests {
             &[&apollo],
         );
         let d = doc("a", Some(&acme), None);
-        let run = |text: PdfText| evaluate(&s.tagging_rules, Catalog::of(&s), &d, &|| text.clone());
+        let run = |text: PdfText| evaluate(&s, Catalog::of(&s), &d, &|| text.clone());
         let hit = run(read(TextStatus::Extracted, "Rechnung\nPROJEKT\nApollo"));
         assert_eq!(hit.results, [(apollo.clone(), id.clone())]);
         assert!(hit.undecided.is_empty());
@@ -1001,9 +1093,7 @@ mod tests {
         }
         // Another vendor decides the rule without loading the text.
         let other = doc("b", Some("v-x"), None);
-        let found = evaluate(&s.tagging_rules, Catalog::of(&s), &other, &|| {
-            panic!("text loaded")
-        });
+        let found = evaluate(&s, Catalog::of(&s), &other, &|| panic!("text loaded"));
         assert_eq!(found, Evaluation::default());
     }
 
@@ -1235,7 +1325,7 @@ mod tests {
             groups: &catalog_tags.1,
         };
         catalog.assign(&mut manual, &cc200).unwrap();
-        catalog.set_rule_results(&mut stale, &[(travel.clone(), "gone".into())]);
+        catalog.set_rule_results(&mut stale, &[(travel.clone(), "gone".into())], None);
         s.documents = vec![doc("new", Some(&acme), None), old, undated, manual, stale];
         let before = s.documents.clone();
         let mut scope = Scope {

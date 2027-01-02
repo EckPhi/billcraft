@@ -78,15 +78,23 @@ const REQUIRED: [Operation; 4] = [
     Operation::FindInvoices,
 ];
 
-/// Whether the adapter of a connection declares credit notes.
-pub(super) fn credit_notes(state: &State, org: &str, record: &Record) -> bool {
-    service::adapter(state, org, &record.package)
+/// What an adapter declares besides plain invoices.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Able {
+    pub credit_notes: bool,
+    /// Invoices that are divided among several tags.
+    pub shares: bool,
+}
+
+pub(super) fn able(state: &State, org: &str, record: &Record) -> Able {
+    let grants = service::adapter(state, org, &record.package)
         .and_then(|entry| super::transport::declared(&entry.definition).ok())
-        .is_some_and(|grants| {
-            grants
-                .iter()
-                .any(|grant| grant.operation == Operation::UpsertCreditNote)
-        })
+        .unwrap_or_default();
+    let declares = |operation| grants.iter().any(|grant| grant.operation == operation);
+    Able {
+        credit_notes: declares(Operation::UpsertCreditNote),
+        shares: declares(Operation::UpsertDividedInvoice),
+    }
 }
 
 pub(super) fn context(

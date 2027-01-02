@@ -1,10 +1,10 @@
-//! `export_manifest.csv`: one line per payment, one per file that no longer counts, and one
+//! `export_manifest.csv`: one line per payment (and tag, if the invoice is divided), one per file that no longer counts, and one
 //! per reason why the month is incomplete.
 use super::Run;
 use crate::financial::contract::InvoiceKind;
 use crate::model::VendorSource;
 
-const COLUMNS: [&str; 28] = [
+const COLUMNS: [&str; 29] = [
     "run_id",
     "revision",
     "status",
@@ -33,9 +33,10 @@ const COLUMNS: [&str; 28] = [
     "supplier_source_date",
     "supplier_name_changed",
     "document_type",
+    "payment_amount",
 ];
 
-/// The columns before the last: where the supplier's name comes from.
+/// The columns before the last two: where the supplier's name comes from.
 fn credit(source: Option<&VendorSource>) -> [String; 4] {
     source.map_or_else(Default::default, |source| {
         [
@@ -65,12 +66,14 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
     // Packages of earlier versions had no type, before that no sources, and before that no notes. A
     // repetition gives exactly the same file.
     let columns = match (&run.content.open, &run.content.sources) {
-        _ if run.content.typed => COLUMNS.len(),
-        (_, Some(_)) => COLUMNS.len() - 1,
-        (Some(_), None) => COLUMNS.len() - 5,
-        (None, None) => COLUMNS.len() - 6,
+        // Only needed where several lines are one payment.
+        _ if run.content.items.iter().any(|item| !item.shares.is_empty()) => COLUMNS.len(),
+        _ if run.content.typed => COLUMNS.len() - 1,
+        (_, Some(_)) => COLUMNS.len() - 2,
+        (Some(_), None) => COLUMNS.len() - 6,
+        (None, None) => COLUMNS.len() - 7,
     };
-    let mut line = |fields: [String; 28]| {
+    let mut line = |fields: [String; COLUMNS.len()]| {
         out.push_str(&fields[..columns].join(","));
         out.push_str("\r\n");
     };
@@ -79,7 +82,16 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
     let revision = run.revision.to_string();
     for item in &content.items {
         let total = item.total.as_ref();
-        for payment in &item.payments {
+        // One line with the whole payment, or one for each tag with its part.
+        let lines = item.payments.iter().flat_map(|payment| {
+            let whole = item.shares.is_empty();
+            let whole = whole.then_some((&item.tag, &payment.paid, &payment.bank_amount));
+            let parts = item.shares.iter().zip(&payment.parts);
+            let parts = parts.map(|(share, part)| (&share.tag, &part.paid, &part.bank_amount));
+            let lines = whole.into_iter().chain(parts);
+            lines.map(move |(tag, paid, bank)| (payment, tag, paid, bank))
+        });
+        for (payment, tag, paid, bank) in lines {
             let [source, reference, date, changed] = credit(content.source(&item.document));
             line([
                 text(&run.id),
@@ -96,13 +108,13 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
                 text(&item.invoice_date),
                 payment.booking_date.to_string(),
                 // Checked decimals, so a minus sign is safe.
-                payment.paid.amount.clone(),
-                payment.paid.currency.clone(),
-                payment.bank_amount.amount.clone(),
-                payment.bank_amount.currency.clone(),
+                paid.amount.clone(),
+                paid.currency.clone(),
+                bank.amount.clone(),
+                bank.currency.clone(),
                 total.map(|total| total.amount.clone()).unwrap_or_default(),
                 item.other_months.join(" "),
-                text(&item.tag.name),
+                text(&tag.name),
                 text(&item.missing_groups.join("; ")),
                 text(&item.path),
                 String::new(),
@@ -115,11 +127,12 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
                     InvoiceKind::CreditNote => "credit_note",
                 }
                 .into(),
+                payment.paid.amount.clone(),
             ]);
         }
     }
     for file in &run.obsolete {
-        let mut fields = [const { String::new() }; 28];
+        let mut fields = [const { String::new() }; COLUMNS.len()];
         fields[0] = text(&run.id);
         fields[1] = revision.clone();
         fields[2] = file.status(content).into();
@@ -135,7 +148,7 @@ pub(super) fn render(run: &Run) -> Vec<u8> {
     }
     let reasons = content.open.is_some().then(|| content.reasons());
     for reason in reasons.into_iter().flatten() {
-        let mut fields = [const { String::new() }; 28];
+        let mut fields = [const { String::new() }; COLUMNS.len()];
         fields[0] = text(&run.id);
         fields[1] = revision.clone();
         fields[2] = "incomplete".into();

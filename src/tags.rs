@@ -46,6 +46,32 @@ impl<'a> Catalog<'a> {
             .find(|g| g.id == id && g.org_id == org_id)
     }
 
+    /// How the invoice is divided, if it is: by a person, or by a rule that no person's choice in the
+    /// group replaces.
+    pub fn shares<'b>(&self, org_id: &str, a: &'b TagAssignments) -> Option<&'b Shares> {
+        let automatic = || {
+            a.automatic_shares.as_ref().filter(|shares| {
+                !a.cleared_groups.contains(&shares.group)
+                    && self.pick(org_id, &a.manual, &shares.group).is_none()
+            })
+        };
+        let shares = a.shares.as_ref().or_else(automatic)?;
+        let mut parts = shares.parts.iter();
+        parts
+            .all(|part| self.in_group(org_id, &part.tag, &shares.group))
+            .then_some(shares)
+    }
+
+    /// Divide an invoice. This replaces its tag of the group.
+    pub fn set_shares(&self, doc: &mut Document, shares: Shares) {
+        let org = doc.org_id.clone();
+        let a = &mut doc.tags;
+        a.manual
+            .retain(|id| !self.in_group(&org, id, &shares.group));
+        a.cleared_groups.retain(|group| *group != shares.group);
+        a.shares = Some(shares);
+    }
+
     /// The tag a layer chooses in a group: the last one listed.
     pub(crate) fn pick(&self, org_id: &str, ids: &[String], group: &str) -> Option<&'a Tag> {
         ids.iter()
@@ -66,6 +92,10 @@ impl<'a> Catalog<'a> {
             }
             found
         };
+        if let Some(shares) = self.shares(org_id, a).filter(|s| s.group == group) {
+            let parts = shares.parts.iter();
+            return parts.filter_map(|p| self.tag(org_id, &p.tag)).collect();
+        }
         let manual = of(&a.manual);
         if !manual.is_empty() || a.cleared_groups.iter().any(|id| id == group) {
             return manual;
@@ -75,10 +105,17 @@ impl<'a> Catalog<'a> {
 
     /// The tags that apply to an invoice: per group the manual choice, an explicitly empty
     /// group, or the automatic choice; ungrouped tags are the automatic ones a person did not
-    /// remove plus the manual ones. Tags of other organizations are ignored. Catalog order.
+    /// remove plus the manual ones. An invoice that is divided has all tags of its shares. Tags of
+    /// other organizations are ignored. Catalog order.
     pub fn effective(&self, org_id: &str, a: &TagAssignments) -> Vec<&'a Tag> {
         let mut out = Vec::new();
+        let shares = self.shares(org_id, a);
         for group in self.groups.iter().filter(|g| g.org_id == org_id) {
+            if let Some(shares) = shares.filter(|shares| shares.group == group.id) {
+                let parts = shares.parts.iter();
+                out.extend(parts.filter_map(|part| self.tag(org_id, &part.tag)));
+                continue;
+            }
             let chosen = self.pick(org_id, &a.manual, &group.id).or_else(|| {
                 if a.cleared_groups.contains(&group.id) {
                     None
@@ -135,6 +172,7 @@ impl<'a> Catalog<'a> {
                 a.manual
                     .retain(|id| !self.in_group(&doc.org_id, id, &group.id));
                 a.cleared_groups.retain(|g| g != &group.id);
+                a.shares.take_if(|shares| shares.group == group.id);
             }
             None => {
                 a.excluded.retain(|id| id != tag_id);
@@ -158,6 +196,15 @@ impl<'a> Catalog<'a> {
             .any(|t| t.id == tag.id)
         {
             return Ok(());
+        }
+        if self
+            .shares(&org, &doc.tags)
+            .is_some_and(|shares| shares.has(tag_id))
+        {
+            return Err(format!(
+                "An invoice is divided with the tag \"{}\". Change its shares instead",
+                tag.name
+            ));
         }
         doc.tags.manual.retain(|id| id != tag_id);
         match self.group_of(tag) {
@@ -186,12 +233,17 @@ impl<'a> Catalog<'a> {
     pub fn set_automatic(&self, doc: &mut Document, ids: &[String]) {
         let results: Vec<(String, String)> =
             ids.iter().map(|id| (id.clone(), String::new())).collect();
-        self.set_rule_results(doc, &results);
+        self.set_rule_results(doc, &results, None);
     }
 
     /// Replace the tagging rules' result with `(tag, rule)` pairs and remember which rule chose
     /// each tag. Overrides stay as `set_automatic` describes.
-    pub fn set_rule_results(&self, doc: &mut Document, results: &[(String, String)]) {
+    pub fn set_rule_results(
+        &self,
+        doc: &mut Document,
+        results: &[(String, String)],
+        shares: Option<&Shares>,
+    ) {
         let mut automatic: Vec<String> = Vec::new();
         let mut sources = std::collections::BTreeMap::new();
         for (id, rule) in results {
@@ -204,6 +256,7 @@ impl<'a> Catalog<'a> {
         }
         doc.tags.automatic = automatic;
         doc.tags.automatic_sources = sources;
+        doc.tags.automatic_shares = shares.cloned();
     }
 
     /// Let the rules decide a group again: drop its manual choice and the "left empty" mark.
@@ -215,6 +268,7 @@ impl<'a> Catalog<'a> {
             .manual
             .retain(|id| !self.in_group(&org, id, group_id));
         doc.tags.cleared_groups.retain(|g| g != group_id);
+        doc.tags.shares.take_if(|shares| shares.group == group_id);
         Ok(())
     }
 
@@ -243,6 +297,7 @@ impl<'a> Catalog<'a> {
         doc.tags
             .manual
             .retain(|id| !self.in_group(&org, id, group_id));
+        doc.tags.shares.take_if(|shares| shares.group == group_id);
         if !doc.tags.cleared_groups.iter().any(|g| g == group_id) {
             doc.tags.cleared_groups.push(group_id.to_string());
         }
@@ -262,6 +317,21 @@ impl<'a> Catalog<'a> {
                 let manual = self.pick(org_id, &a.manual, &g.id);
                 let automatic = self.pick(org_id, &a.automatic, &g.id);
                 let cleared = a.cleared_groups.contains(&g.id);
+                let in_group = |shares: &&Shares| shares.group == g.id;
+                let hidden = a.automatic_shares.as_ref().filter(in_group);
+                if let Some(shares) = self.shares(org_id, a).filter(in_group) {
+                    return json!({
+                        "group_id": g.id,
+                        "tag_id": null,
+                        "source": if a.shares.is_some() { "manual" } else { "automatic" },
+                        "divided": true,
+                        "automatic_tag_id": automatic.map(|t| &t.id),
+                        "automatic_shares": hidden.map(|shares| &shares.name),
+                        "rule_id": shares.rule.as_ref().or_else(|| {
+                            automatic.and_then(|t| a.automatic_sources.get(&t.id))
+                        }),
+                    });
+                }
                 let (tag, source) = match (manual, cleared, automatic) {
                     (Some(t), _, _) => (Some(t), Some("manual")),
                     (None, true, _) => (None, Some("cleared")),
@@ -273,7 +343,10 @@ impl<'a> Catalog<'a> {
                     "tag_id": tag.map(|t| &t.id),
                     "source": source,
                     "automatic_tag_id": automatic.map(|t| &t.id),
-                    "rule_id": automatic.and_then(|t| a.automatic_sources.get(&t.id)),
+                    "automatic_shares": hidden.map(|shares| &shares.name),
+                    "rule_id": hidden.and_then(|shares| shares.rule.as_ref()).or_else(|| {
+                        automatic.and_then(|t| a.automatic_sources.get(&t.id))
+                    }),
                 })
             })
             .collect();
@@ -658,6 +731,10 @@ pub fn delete_group(s: &mut State, id: &str) -> Result<(), String> {
             users.join(", ")
         ));
     }
+    let org = group.org_id.as_str();
+    if let Some(users) = crate::shares::in_use(s, org, |group, _| group == id) {
+        return Err(format!("“{}” cannot be deleted. {users}.", group.name));
+    }
     let members: Vec<String> = s
         .tags
         .iter()
@@ -694,6 +771,10 @@ pub fn delete_group(s: &mut State, id: &str) -> Result<(), String> {
     }
     for doc in &mut s.documents {
         doc.tags.cleared_groups.retain(|g| g != id);
+        // Shares of a rule that a person had replaced.
+        doc.tags
+            .automatic_shares
+            .take_if(|shares| shares.group == id);
     }
     Ok(())
 }
@@ -812,9 +893,15 @@ pub fn delete_tag(s: &mut State, id: &str) -> Result<Vec<String>, String> {
             tag.name
         ));
     }
+    let uses = |_: &str, parts: &[Share]| parts.iter().any(|part| part.tag == id);
+    if let Some(users) = crate::shares::in_use(s, &tag.org_id, uses) {
+        return Err(format!("“{}” cannot be deleted. {users}.", tag.name));
+    }
     s.tags.retain(|t| t.id != id);
     for doc in &mut s.documents {
         let a = &mut doc.tags;
+        // Shares of a rule that a person had replaced.
+        a.automatic_shares.take_if(|shares| shares.has(id));
         for list in [&mut a.automatic, &mut a.manual, &mut a.excluded] {
             list.retain(|t| t != id);
         }
@@ -827,7 +914,7 @@ pub fn delete_tag(s: &mut State, id: &str) -> Result<Vec<String>, String> {
         .filter(|r| r.tags.iter().any(|t| t == id))
     {
         rule.tags.retain(|t| t != id);
-        if rule.tags.is_empty() && rule.enabled {
+        if rule.tags.is_empty() && rule.shares.is_none() && rule.enabled {
             rule.enabled = false;
             disabled.push(rule.name.clone());
         }

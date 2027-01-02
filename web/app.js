@@ -462,7 +462,7 @@ function needsSettings(message, path) {
 }
 
 // ---------- state ----------
-const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
+const S = { state: null, docs: [], vendors: [], integrations: [], plugins: [], pluginSources: [], destinations: [], tags: { groups: [], tags: [], shares: [] }, tagCounts: { groups: [] }, rules: [], settings: null, orgs: [], run: null, ui: {
   search: "", period: "all", group: "date", vendor: "", integration: "", tagFilter: [], tagMode: "all", missing: "", scope: null, dropped: null, selected: null, checked: new Set(), liveFor: null, collectAll: false, pluginTab: "all", integTab: "autofill",
   inboxInvoiceDrafts: new Map(),
 } };
@@ -2372,7 +2372,7 @@ function docPane(d, extra, review, sourceLabel) {
   payment = paymentPanel(d, receiveInvoiceSuggestions, undefined, false, { notices: paymentNotices, method: { element: detailEditor.parts.payment, value: detailEditor.paymentMethod }, dueDate: detailEditor.dueDate, reading: readingNodes, summary: reading.summary, accounts: detailEditor.accounts, picks });
   const tags = reviewFold(d, tr("Tags"), tagEditor(d));
   const missing = (d.missing_groups || []).map((group) => group.name);
-  const tagged = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
+  const tagged = effectiveTagNames(d);
   tags.summary(tagged.join(", ") || tr("None"), missing.length ? tr`Missing: ${missing.join(", ")}` : null);
   const { items, vendor, recipient, other } = detailEditor.parts;
   const folds = {
@@ -3590,8 +3590,17 @@ function paymentSource(d, evidence, org = currentOrg, payloadBase64 = null, titl
 // ---------- tags ----------
 const REQUIREMENTS = [["optional", tr("Optional")], ["warning", tr("Required (warn on export)")], ["error", tr("Required (block export)")]];
 const tagById = (id) => S.tags.tags.find((t) => t.id === id);
+const percentText = (percent) => `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(percent)} %`;
+/** The names of an invoice's tags, with the percentage of each that shares it. */
+function effectiveTagNames(d) {
+  const shares = new Map((d.shares?.parts || []).map((part) => [part.tag_id, part.percent]));
+  return (d.effective_tags || []).map((id) => {
+    const name = tagById(id)?.name;
+    return name && shares.get(id) ? `${name} ${percentText(shares.get(id))}` : name;
+  }).filter(Boolean);
+}
 function tagNames(d) {
-  const names = (d.effective_tags || []).map((id) => tagById(id)?.name).filter(Boolean);
+  const names = effectiveTagNames(d);
   return names.length ? h("span", { class: "muted" }, " · " + names.join(", ")) : null;
 }
 function missingTagsBadge(d) {
@@ -3611,7 +3620,7 @@ const removeDocTag = (d, tagId) => changeDocTag(d, "DELETE", `tags/${tagId}`);
 const resetDocTag = (d, tagId) => changeDocTag(d, "POST", `tags/${tagId}/reset`);
 const resetDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/reset`);
 const clearDocGroup = (d, groupId) => changeDocTag(d, "POST", `tag-groups/${groupId}/clear`);
-const LEAVE_EMPTY = "__empty__";
+const LEAVE_EMPTY = "__empty__", DIVIDE = "__divide__";
 const resetLink = (title, onclick) => only("editor", h("a", { href: "#", class: "small", title, onclick: (e) => { e.preventDefault(); onclick(); } }, tr("Reset")));
 // One choice per group (a group holds at most one tag) plus any number of ungrouped tags. Each
 // assignment shows whether a rule or a person made it; a person's choice can be reset to the
@@ -3624,14 +3633,18 @@ function tagEditor(d) {
   const rows = S.tags.groups.map((g) => {
     const tags = S.tags.tags.filter((t) => t.group_id === g.id);
     const info = groupInfo.get(g.id) || {};
-    const rule = tagById(info.automatic_tag_id)?.name;
+    const rule = info.automatic_shares || tagById(info.automatic_tag_id)?.name;
+    const shares = info.divided ? d.shares : null;
+    // An invoice is divided by one group at most.
+    const divisible = can("editor") && tags.length > 1 && (shares || !d.shares);
     const ruleName = ruleById(info.rule_id)?.name;
     const overridden = info.source === "manual" || info.source === "cleared";
-    const value = info.source === "manual" ? info.tag_id : info.source === "cleared" ? LEAVE_EMPTY : "";
-    const select = sel(value, [["", rule ? tr`${rule} (rule)` : "—"], [LEAVE_EMPTY, tr("Leave empty")], ...tags.map((t) => [t.id, t.name])], {
+    const value = info.source === "manual" ? (shares ? DIVIDE : info.tag_id) : info.source === "cleared" ? LEAVE_EMPTY : "";
+    const select = sel(value, [["", rule ? tr`${rule} (rule)` : "—"], [LEAVE_EMPTY, tr("Leave empty")], ...tags.map((t) => [t.id, t.name]), ...(divisible || value === DIVIDE ? [[DIVIDE, shares && value === DIVIDE ? tr("Divided") : tr("Divide…")]] : [])], {
       onchange: (e) => {
         const v = e.target.value;
-        if (v === LEAVE_EMPTY) clearDocGroup(d, g.id);
+        if (v === DIVIDE) { e.target.value = value; divideDialog(d, g); }
+        else if (v === LEAVE_EMPTY) clearDocGroup(d, g.id);
         else if (v) addDocTag(d, v);
         else resetDocGroup(d, g.id);
       },
@@ -3644,7 +3657,7 @@ function tagEditor(d) {
       : info.source === "automatic" ? h("span", { class: "badge", style: "justify-self:start", title: ruleName ? tr`Chosen by the rule ${ruleName}` : tr("Chosen by a tagging rule") }, ruleName ? tr`Rule: ${ruleName}` : tr("Rule")) : null;
     return h("div", { style: "display:grid;grid-template-columns:120px minmax(0,1fr) auto;gap:4px 8px;align-items:center" }, h("span", { class: "small" }, g.name), select,
       m ? h("span", { class: "badge " + (m.requirement === "error" ? "red" : "amber") }, m.requirement === "error" ? tr("Required before export") : tr("Recommended")) : h("span"),
-      origin ? h("span") : null, origin);
+      origin ? h("span") : null, origin, shares ? sharesList(d, g, shares) : null);
   });
   const ungrouped = S.tags.tags.filter((t) => !t.group_id);
   const info = new Map(details.ungrouped.map((u) => [u.tag_id, u]));
@@ -3668,6 +3681,184 @@ function tagEditor(d) {
   if (!rows.length && !ungrouped.length) return h("div", { class: "muted small" }, trParts`No tags yet. ${may("tags:change") ? h("a", { href: "#/settings/tags" }, tr("Create tags")) : null}`);
   const waiting = d.awaiting_text ? h("div", { class: "hint" }, tr("Tagging rules are waiting for the PDF text; automatic export waits too.")) : null;
   return h("div", { style: "display:grid;gap:6px" }, rows, ungrouped.length ? h("div", { class: "chips", style: "align-items:center" }, chips) : null, waiting);
+}
+
+/** What each tag gets of a divided invoice. */
+function sharesList(d, g, shares) {
+  return h("div", { style: "grid-column:2 / -1" },
+    shares.problem ? h("div", { class: "notice small", style: "margin:4px 0" }, tr("The shares do not add up to the total any more. Divide the invoice again.")) : null,
+    h("div", { class: "shares" }, shares.parts.map((part) => [
+      h("span", {}, part.tag), h("span", { class: "num" }, part.percent ? percentText(part.percent) : ""),
+      h("span", { class: "num" }, part.total ? shareMoney(part.total, shares.currency) : "–")])),
+    h("div", { class: "small muted" }, shares.name ? tr`Saved shares: ${shares.name}` : null, shares.name && can("editor") ? " · " : null,
+      only("editor", h("a", { href: "#", onclick: (e) => { e.preventDefault(); divideDialog(d, g); } }, tr("Change shares")))));
+}
+const shareMoney = (amount, currency) => money({ amount: Number(amount), currency });
+/** A number as people type it, with a comma or a point, as an exact decimal. */
+function typedDecimal(text) {
+  const value = text.replace(/[\s%]/g, "");
+  const point = Math.max(value.lastIndexOf(","), value.lastIndexOf("."));
+  return point < 0 ? value : `${value.slice(0, point).replace(/[.,]/g, "")}.${value.slice(point + 1)}`;
+}
+/** Divides 100 % among a number of tags, so that the parts add up. */
+function equalShares(count) {
+  const upTo = (index) => Math.round(10000 * index / count);
+  return Array.from({ length: count }, (_, index) => String((upTo(index + 1) - upTo(index)) / 100));
+}
+
+/** A line for each tag of a group: whether it takes part, its share, and what that is in money. */
+function shareRows(g, parts, { unit = () => "%", onchange = () => {} } = {}) {
+  let rows = [];
+  const element = h("div", { class: "share-rows" });
+  const set = (parts) => {
+    const values = new Map(parts.map((part) => [part.tag, part.share]));
+    rows = S.tags.tags.filter((t) => t.group_id === g.id).map((t) => {
+      const box = h("input", { type: "checkbox", checked: values.has(t.id) });
+      const share = inp(values.get(t.id) || "", { inputmode: "decimal", "aria-label": tr`Share of ${t.name}` });
+      const unitText = h("span", { class: "muted small" }), result = h("span", { class: "num muted small" });
+      box.onchange = () => { if (!box.checked) share.value = ""; else share.focus(); onchange(); };
+      share.oninput = () => { box.checked = !!share.value.trim(); onchange(); };
+      return { id: t.id, box, share, unitText, result, nodes: [h("label", {}, box, h("span", {}, t.name)), share, unitText, result] };
+    });
+    element.replaceChildren(...rows.flatMap((row) => row.nodes));
+    units();
+  };
+  const units = () => rows.forEach((row) => { row.unitText.textContent = unit(); });
+  const read = () => rows.filter((row) => row.box.checked).map((row) => ({ tag: row.id, share: typedDecimal(row.share.value) }));
+  const equal = () => {
+    if (rows.filter((row) => row.box.checked).length < 2) rows.forEach((row) => { row.box.checked = true; });
+    const chosen = rows.filter((row) => row.box.checked);
+    equalShares(chosen.length).forEach((share, index) => { chosen[index].share.value = share; });
+    onchange();
+  };
+  const results = (found) => rows.forEach((row) => { row.result.textContent = found?.get(row.id) || ""; });
+  set(parts);
+  return { element, set, read, equal, units, results };
+}
+/** What is missing to 100 %, or to the amount of the invoice. */
+function shareSum(parts, whole, text) {
+  const sum = parts.reduce((sum, part) => sum + Math.round((Number(part.share) || 0) * 100), 0) / 100;
+  const rest = Math.round((whole - sum) * 100) / 100;
+  return rest === 0 ? tr`Sum: ${text(sum)}` : rest > 0 ? tr`Sum: ${text(sum)}, ${text(rest)} missing` : tr`Sum: ${text(sum)}, ${text(-rest)} too much`;
+}
+
+/** Divides an invoice among the tags of a group, by percentages, amounts or saved shares. */
+function divideDialog(d, g) {
+  const old = d.shares?.group_id === g.id ? d.shares : null;
+  const total = d.amount == null ? null : Math.abs(d.amount);
+  const savedShares = S.tags.shares.filter((saved) => saved.group === g.id);
+  const saved = sel(savedShares.some((entry) => entry.id === old?.saved) && !sharesDiffer(old, savedShares) ? old.saved : "", [["", tr("Enter them below")], ...savedShares.map((entry) => [entry.id, entry.name])]);
+  const basis = sel(old?.basis || "percent", [["percent", tr("Percentages")], ...(total ? [["amount", tr("Amounts")]] : [])]);
+  const byAmount = () => basis.value === "amount";
+  const sum = h("div", { class: "small", role: "status" });
+  const problem = h("div", { class: "small", role: "status", style: "color:var(--red)" });
+  const keep = checkbox(tr("Save these shares for other invoices"), false);
+  const name = inp("", { placeholder: tr("For example Building insurance"), "aria-label": tr("Name of the saved shares") });
+  const keepRow = h("div", {}, keep, name);
+  let request = 0, timer;
+  const input = () => saved.value ? { saved: saved.value } : { basis: basis.value, parts: rows.read() };
+  const check = async () => {
+    const current = ++request;
+    const body = input();
+    const filled = body.saved || (body.parts.length > 1 && body.parts.every((part) => part.share));
+    let shown = null, text = "";
+    if (filled) {
+      try { shown = await api("POST", `/api/documents/${d.id}/shares`, { ...body, dry_run: true }); }
+      catch (error) { text = error.message; }
+    }
+    if (current !== request) return;
+    problem.textContent = text;
+    rows.results(shown && new Map(shown.parts.map((part) => [part.tag_id, byAmount() ? part.percent && percentText(part.percent) : part.total && shareMoney(part.total, shown.currency)])));
+  };
+  const changed = () => {
+    const text = byAmount() ? (value) => shareMoney(value, d.currency) : percentText;
+    sum.textContent = shareSum(rows.read(), byAmount() ? total : 100, text);
+    rows.units();
+    equal.hidden = byAmount();
+    keepRow.hidden = byAmount() || !!saved.value || !may("tags:change");
+    name.hidden = !keep.input.checked;
+    request++;
+    clearTimeout(timer);
+    timer = setTimeout(check, 250);
+  };
+  const rows = shareRows(g, old ? old.parts.map((part) => ({ tag: part.tag_id, share: part.share })) : [],
+    { unit: () => byAmount() ? d.currency || "" : "%", onchange: () => { saved.value = ""; changed(); } });
+  const equal = h("button", { class: "btn sm", onclick: (e) => { e.preventDefault(); rows.equal(); } }, tr("Equal parts"));
+  saved.onchange = () => {
+    const entry = savedShares.find((entry) => entry.id === saved.value);
+    if (entry) { basis.value = "percent"; rows.set(entry.parts); }
+    changed();
+  };
+  basis.onchange = () => { saved.value = ""; rows.set([]); changed(); };
+  keep.input.onchange = changed;
+  modal(tr`Divide by ${g.name}`, [
+    h("p", { class: "muted small" }, tr("The shares apply to the whole invoice: the total and every tax are divided, and the parts always add up. In the monthly export, the PDF is once in the folder “Shared”.")),
+    savedShares.length ? field(tr("Saved shares"), saved) : null,
+    total ? field(tr("Divide by"), basis) : null,
+    field(tr("Shares"), rows.element),
+    h("div", { class: "row", style: "margin-bottom:10px" }, equal, sum), problem, keepRow,
+  ], [{ label: tr("Divide"), class: "primary", onclick: async () => {
+    let body = input();
+    if (!keepRow.hidden && keep.input.checked) {
+      // Checked first, so that shares that do not fit are not saved.
+      await api("POST", `/api/documents/${d.id}/shares`, { ...body, dry_run: true });
+      const created = await api("POST", "/api/saved-shares", { name: name.value, parts: body.parts });
+      body = { saved: created.id };
+    }
+    await api("POST", `/api/documents/${d.id}/shares`, body);
+    await reload("docs", "tags"); render();
+  } }]);
+  changed();
+}
+/** Whether saved shares changed since an invoice got its copy. */
+function sharesDiffer(shares, savedShares) {
+  const text = (parts, id) => JSON.stringify(parts.map((part) => [part[id], part.share]));
+  const saved = savedShares.find((entry) => entry.id === shares.saved);
+  return !saved || text(saved.parts, "tag") !== text(shares.parts, "tag_id");
+}
+
+// ---------- saved shares ----------
+const sharesText = (saved) => saved.parts.map((part) => `${tagById(part.tag)?.name || tr("a removed tag")} ${percentText(part.share)}`).join(", ");
+const groupName = (id) => S.tags.groups.find((g) => g.id === id)?.name;
+/** Groups that can divide an invoice. */
+const sharingGroups = () => S.tags.groups.filter((g) => S.tags.tags.filter((t) => t.group_id === g.id).length > 1);
+function savedSharesDialog(entry) {
+  const groups = entry ? S.tags.groups.filter((g) => g.id === entry.group) : sharingGroups();
+  const name = inp(entry?.name || "", { placeholder: tr("For example Building insurance") });
+  const group = sel(groups[0].id, groups.map((g) => [g.id, g.name]), { disabled: !!entry });
+  const sum = h("div", { class: "small", role: "status" });
+  const box = h("div", {});
+  let rows;
+  const show = () => {
+    const changed = () => { sum.textContent = shareSum(rows.read(), 100, percentText); };
+    rows = shareRows(groups.find((g) => g.id === group.value), entry?.parts || [], { onchange: changed });
+    box.replaceChildren(rows.element);
+    changed();
+  };
+  group.onchange = show;
+  show();
+  modal(entry ? tr("Edit saved shares") : tr("Add saved shares"), [
+    field(tr("Name"), name), field(tr("Group"), group), field(tr("Shares"), box),
+    h("div", { class: "row", style: "margin-bottom:10px" }, h("button", { class: "btn sm", onclick: (e) => { e.preventDefault(); rows.equal(); } }, tr("Equal parts")), sum),
+    entry ? h("p", { class: "muted small" }, tr("Invoices that are already divided keep their shares.")) : null,
+  ], [{ label: entry ? tr("Save") : tr("Add"), class: "primary", onclick: async () => {
+    const body = { name: name.value, parts: rows.read() };
+    if (entry) await api("PATCH", `/api/saved-shares/${entry.id}`, body); else await api("POST", "/api/saved-shares", body);
+    await reload("tags"); render();
+  } }]);
+}
+function savedSharesSection() {
+  const groups = sharingGroups();
+  return h("div", { class: "rows", style: "margin-bottom:14px" },
+    h("div", { class: "rowi", style: "background:var(--muted)" }, h("div", { class: "t" }, h("div", {}, h("b", {}, tr("Saved shares"))),
+      h("div", { class: "d" }, tr("Divide an invoice among tags of one group, for example an insurance for two houses. Rules can use saved shares."))),
+      h("button", { class: "btn sm", disabled: !groups.length, title: groups.length ? null : tr("Create a group with two tags first"), onclick: () => savedSharesDialog() }, icon("plus"), tr("Shares"))),
+    S.tags.shares.length ? S.tags.shares.map((entry) => rowItem(entry.name, `${groupName(entry.group)}: ${sharesText(entry)}`,
+      h("div", { class: "row", style: "flex-wrap:nowrap" },
+        h("button", { class: "btn sm ghost", onclick: () => savedSharesDialog(entry) }, tr("Edit")),
+        h("button", { class: "btn sm ghost danger", onclick: () => confirmBox(tr("Delete saved shares"), tr`Delete ${entry.name}? Invoices keep the shares that they have.`, tr("Delete"),
+          async () => { await api("DELETE", `/api/saved-shares/${entry.id}`); await reload("tags"); render(); }) }, tr("Delete")))))
+      : h("div", { class: "rowi muted small" }, tr("No saved shares yet.")));
 }
 
 // Change the tags of many invoices: preview what changes (including tags replaced within a
@@ -3761,7 +3952,7 @@ function tagsSettings() {
   return h("div", { class: "content", style: "max-width:900px" }, lockedUnless(may("tags:change"),
     h("div", { class: "row", style: "margin-bottom:16px;flex-wrap:nowrap" }, h("div", { style: "flex:1;min-width:0" }, h("h2", { style: "margin:0" }, tr("Tags")), h("div", { class: "muted" }, tr("Classify invoices. Each group allows one tag per invoice; mark a group as required to check it on export."))),
       h("button", { class: "btn", onclick: newGroupDialog }, icon("plus"), tr("Add group")), h("button", { class: "btn primary", onclick: () => newTagDialog() }, icon("plus"), tr("Add tag"))),
-    groups, ungrouped), lockedUnless(may("rules:change"), rulesSection()));
+    groups, ungrouped, savedSharesSection()), lockedUnless(may("rules:change"), rulesSection()));
 }
 
 // ---------- tagging rules ----------
@@ -3777,6 +3968,8 @@ function conditionText(c) {
 }
 function ruleSummary(r) {
   const tags = r.tags.map((id) => tagById(id)?.name).filter(Boolean);
+  const shares = S.tags.shares.find((entry) => entry.id === r.shares);
+  if (shares) tags.push(tr`divided by ${shares.name}`);
   return tr`If ${listText(r.conditions.map(conditionText))} → ${tags.length ? tags.join(", ") : tr("no tags")}`;
 }
 async function saveRuleOrder(ids) {
@@ -3837,17 +4030,20 @@ function ruleDialog(rule) {
   const tagFields = h("div", { style: "display:grid;gap:6px" },
     groupSelects.map(([g, s]) => h("div", { style: "display:grid;grid-template-columns:120px minmax(0,1fr);gap:8px;align-items:center" }, h("span", { class: "small" }, g.name), s)),
     boxes.length ? h("div", { class: "chips" }, boxes.map(([t, b]) => h("label", { class: "pill", style: "display:inline-flex;gap:6px;align-items:center;font-weight:normal;font-size:13px;padding:3px 10px;cursor:pointer" }, b, t.name))) : null);
+  const shares = sel(rule?.shares || "", [["", tr("Do not divide")], ...S.tags.shares.map((entry) => [entry.id, `${entry.name} (${groupName(entry.group)})`])]);
   modal(rule ? tr("Edit tagging rule") : tr("Add tagging rule"), [
     field(tr("Name"), name),
     field(tr("Conditions"), [list, h("div", {}, h("button", { class: "btn sm", style: "margin-top:6px", onclick: () => addCondition({ field: "subject_contains" }) }, icon("plus"), tr("Condition")))],
       tr("All conditions must hold. Text is matched ignoring case and spacing; an invoice without an email subject or readable PDF text doesn't match a text condition.")),
     field(tr("Assign tags"), tagFields, tr("At most one tag per group. A higher rule that also matches wins the group.")),
+    S.tags.shares.length ? field(tr("Divide the invoice"), shares, tr("By saved shares, instead of one tag from their group.")) : null,
     enabled,
   ], [{ label: rule ? tr("Save") : tr("Add"), class: "primary", onclick: async () => {
     const body = {
       name: name.value, enabled: enabled.input.checked,
       conditions: conditions.map((c) => c.read()),
       tags: [...groupSelects.map(([, s]) => s.value).filter(Boolean), ...boxes.filter(([, b]) => b.checked).map(([t]) => t.id)],
+      shares: shares.value,
     };
     if (rule) await api("PATCH", `/api/tagging-rules/${rule.id}`, body); else await api("POST", "/api/tagging-rules", body);
     toast(rule ? tr("Rule saved") : tr("Rule added"));
@@ -3886,6 +4082,7 @@ function reevaluatePreview(scope, r) {
       ...e.automatic.added.map((x) => `+ ${tag(x.tag_id)}${by(x.rule_id)}`),
       ...e.automatic.removed.map((x) => `− ${tag(x.tag_id)}`),
       ...e.automatic.replaced.map((x) => `${tag(x.from)} → ${tag(x.to)}${by(x.rule_id)}`),
+      ...(e.shares ? [tr`Divided: ${e.shares.from || "–"} → ${e.shares.to || "–"}` + by(e.shares.rule_id)] : []),
     ];
     const kept = e.overrides_kept.map((o) => o.kind === "manual" ? tr`manual ${tag(o.tag_id)} stays` : o.kind === "cleared" ? tr("group left empty stays") : tr`removed ${tag(o.tag_id)} stays removed`);
     return h("li", {}, h("b", {}, e.vendor || tr("Unknown Vendor")), " ", e.invoice_id || "", h("span", { class: "muted" }, ` · ${e.date ? fmtDate(e.date) : tr("no date")}`),
@@ -4791,6 +4988,7 @@ function settingsShell(page, arg, extra) {
 const ERP_OPERATIONS = {
   capabilities: tr("List supported operations"), health: tr("Check the connection"), upsert_invoice: tr("Create and update drafts"),
   upsert_credit_note: tr("Create and update draft credit notes"),
+  upsert_divided_invoice: tr("Create and update drafts that are divided among several tags"),
   lookup_invoice_write: tr("Confirm sent drafts"), attach_original: tr("Upload original PDFs"), find_invoices: tr("Find duplicates"),
   read_invoice: tr("Read invoice status"), search_records: tr("Search vendors, tag targets and bank accounts"), resolve_vendor: tr("Check vendor mappings"),
   resolve_tags: tr("Check tag mappings"), booked_transactions: tr("Read booked transactions"), confirmed_allocations: tr("Read confirmed payments"),
@@ -5376,6 +5574,9 @@ function erpFinding(found) {
     not_accepted: () => tr("Accept the invoice in the Inbox first."),
     unsupported_type: () => tr`${TYPE_LABELS[found.document_type] || found.document_type} is not supported. Only invoices and credit notes from suppliers can be sent.`,
     credit_notes_unsupported: () => tr("The installed ERP connector cannot create credit notes. Update it and the BillCraft module in the ERP."),
+    shares_unsupported: () => tr("The installed ERP connector cannot divide an invoice. Update it and the BillCraft module in the ERP. Nothing was sent."),
+    shares_mismatch: () => tr("The shares do not add up to the total of the invoice. Divide it again."),
+    shares: () => tr`Divided by ${found.group}: ${found.parts.map((part) => `${part.record || part.tag} ${percentText(part.percent)} = ${exactMoney(part.total)}`).join(", ")}.`,
     negative_total: () => tr("An invoice with a negative total cannot be sent. If it is a credit note, change its type to Credit Note."),
     type_question: () => tr("This may be a credit note. Open the invoice and answer the question."),
     number_not_checked: () => tr("BillCraft still reads the PDF text to check whether this invoice is already here."),
@@ -5527,7 +5728,7 @@ const ERP_ORPHAN = {
 const ERP_KINDS = { invoice: tr("Invoice"), credit_note: tr("Credit note") };
 const ERP_FIELDS = {
   kind: tr("Type"), credited_invoice: tr("Credited invoice"),
-  vendor: tr("Vendor"), tags: tr("Tags"), invoice_number: tr("Invoice number"), invoice_date: tr("Invoice date"), posting_date: tr("Posting date"), due_date: tr("Due date"),
+  vendor: tr("Vendor"), tags: tr("Tags"), shares: tr("Shares"), invoice_number: tr("Invoice number"), invoice_date: tr("Invoice date"), posting_date: tr("Posting date"), due_date: tr("Due date"),
   service_period: tr("Service period"), total: tr("Total"), subtotal: tr("Subtotal"), taxes: tr("Taxes"), payee: tr("Payee"), iban: "IBAN", bic: "BIC", reference: tr("Payment reference"), remittance: tr("Remittance text"),
 };
 
@@ -9593,6 +9794,7 @@ function bookingReport(report, note, deliver) {
       h("tbody", {}, report.items.map((x) => h("tr", {}, h("td", {}, [...new Set(x.payments.map((p) => p.booking_date))].map(fmtDate).join(", ")),
         h("td", {}, who(x), correction && changes[x.change] ? h("span", { class: "pill", style: "margin-left:6px" }, changes[x.change]) : null,
           x.other_months.length ? h("div", { class: "small muted" }, tr`Also paid in ${x.other_months.join(", ")}`) : null,
+          x.shares?.length ? h("div", { class: "small muted" }, tr`Divided: ${x.shares.map((share) => `${share.tag.name} ${exactMoney(share.paid)}`).join(", ")}`) : null,
           x.missing_groups.length ? h("div", { class: "small muted" }, tr`Missing recommended tag: ${x.missing_groups.join(", ")}`) : null,
           x.notes.map((text) => h("div", { class: "small", style: "color:var(--red)" }, serverText(text)))),
         h("td", { class: "num" }, exactMoney(x.paid)), h("td", { class: "num" }, exactMoney(x.total)), h("td", { class: "small mono", style: "overflow-wrap:anywhere" }, x.path)))))) : null,

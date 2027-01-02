@@ -4,7 +4,7 @@ use super::*;
 use std::collections::BTreeSet;
 
 /// The lines of a manifest, by column name.
-fn manifest(file: &[u8]) -> Vec<BTreeMap<String, String>> {
+pub(super) fn manifest(file: &[u8]) -> Vec<BTreeMap<String, String>> {
     let text = std::str::from_utf8(file).unwrap();
     let mut lines = text.trim_start_matches('\u{feff}').lines();
     let columns: Vec<_> = lines.next().unwrap().split(',').collect();
@@ -21,7 +21,7 @@ fn manifest(file: &[u8]) -> Vec<BTreeMap<String, String>> {
         .collect()
 }
 
-fn cents(amount: &str) -> i64 {
+pub(super) fn cents(amount: &str) -> i64 {
     amount.replace('.', "").parse().unwrap()
 }
 

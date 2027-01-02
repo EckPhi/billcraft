@@ -70,6 +70,7 @@ mod same_invoice;
 mod scan;
 mod scheduled_backup;
 mod secrets;
+mod shares;
 mod store;
 mod supplier;
 mod tags;

@@ -275,12 +275,18 @@ impl Connection {
             )?;
         }
         match request {
-            Request::UpsertInvoice(draft) | Request::UpsertCreditNote(draft) => {
+            Request::UpsertInvoice(draft)
+            | Request::UpsertCreditNote(draft)
+            | Request::UpsertDividedInvoice(draft) => {
                 let doc = self.accepted_invoice(state, &draft.document, &draft.document_sha256)?;
                 let credit_note = draft.kind == InvoiceKind::CreditNote;
                 require(
                     InvoiceKind::of(&doc.doc_type) == Some(draft.kind)
-                        && credit_note == (request.operation() == Operation::UpsertCreditNote)
+                        && match request.operation() {
+                            Operation::UpsertDividedInvoice => !draft.shares.is_empty(),
+                            Operation::UpsertCreditNote => credit_note && draft.shares.is_empty(),
+                            _ => !credit_note && draft.shares.is_empty(),
+                        }
                         // A negative credit would reach the ERP as a debt.
                         && !(credit_note && draft.total.amount.starts_with('-'))
                         && draft
@@ -333,10 +339,30 @@ impl Connection {
                     )?;
                 }
                 let requested = tags.iter().map(|tag| tag.id.as_str()).collect();
+                let divided = draft.shares.iter().map(|share| share.tag.clone());
+                let mappings: Vec<_> = draft.tags.iter().cloned().chain(divided).collect();
                 require(
-                    self.mappings(catalog, &requested, &draft.tags),
+                    self.mappings(catalog, &requested, &mappings),
                     HostError::OutOfScope,
                 )?;
+                // Whatever the caller sends, the ERP gets the shares of the invoice as it is now.
+                let expected = catalog
+                    .shares(organization, &doc.tags)
+                    .map(|shares| shares.amounts(&draft.total, &draft.taxes));
+                let same = match expected {
+                    None => draft.shares.is_empty(),
+                    Some(None) => false,
+                    Some(Some(parts)) => {
+                        parts.len() == draft.shares.len()
+                            && parts.iter().zip(&draft.shares).all(|(part, share)| {
+                                part.tag == share.tag.tag
+                                    && part.percent == share.percent
+                                    && part.total == share.total
+                                    && part.taxes == share.taxes
+                            })
+                    }
+                };
+                require(same, HostError::InvalidRequest)?;
             }
             Request::LookupInvoiceWrite {
                 document,
@@ -526,6 +552,9 @@ impl Connection {
                 .iter()
                 .all(|record| self.record(record, RecordKind::TagTarget, None))
             && unique(content.tags.iter().map(|record| &record.id))
+            && content.shares.iter().all(|share| {
+                share.total.is_valid() && self.record(&share.target, RecordKind::TagTarget, None)
+            })
             && content.invoice_number.as_deref().is_none_or(valid_id)
             && content.credited_invoice.as_deref().is_none_or(valid_id)
             && content
@@ -648,13 +677,18 @@ impl Connection {
             // Without lookup, an uncertain write cannot be resolved once the invoice changes.
             (Request::Capabilities, Data::Capabilities(operations)) => {
                 operations.contains(&Operation::LookupInvoiceWrite)
-                    || ![Operation::UpsertInvoice, Operation::UpsertCreditNote]
-                        .iter()
-                        .any(|write| operations.contains(write))
+                    || ![
+                        Operation::UpsertInvoice,
+                        Operation::UpsertCreditNote,
+                        Operation::UpsertDividedInvoice,
+                    ]
+                    .iter()
+                    .any(|write| operations.contains(write))
             }
             (Request::Health, Data::Health(health)) => valid_id(&health.provider_version),
             (Request::UpsertInvoice(draft), Data::UpsertInvoice(version))
-            | (Request::UpsertCreditNote(draft), Data::UpsertCreditNote(version)) => {
+            | (Request::UpsertCreditNote(draft), Data::UpsertCreditNote(version))
+            | (Request::UpsertDividedInvoice(draft), Data::UpsertDividedInvoice(version)) => {
                 self.version(version, RecordKind::Invoice, None)
                     && draft
                         .expected

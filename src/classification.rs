@@ -22,7 +22,10 @@ pub struct GroupAssignment {
     pub id: String,
     pub name: String,
     pub requirement: Requirement,
+    /// Empty if the invoice is divided among several tags of the group.
     pub tag: Option<EffectiveTag>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -31,6 +34,9 @@ pub struct Classification {
     pub tags: Vec<EffectiveTag>,
     pub groups: Vec<GroupAssignment>,
     pub missing_groups: Vec<MissingGroup>,
+    /// How the invoice is divided among tags of a group, with the amounts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shares: Option<serde_json::Value>,
 }
 
 impl Classification {
@@ -44,6 +50,8 @@ impl Classification {
                 group_id: catalog.group_of(t).map(|g| g.id.clone()),
             })
             .collect();
+        let shares = catalog.shares(&doc.org_id, &doc.tags);
+        let shared = |group: &str| shares.is_some_and(|shares| shares.group == group);
         let groups = catalog
             .groups
             .iter()
@@ -54,8 +62,9 @@ impl Classification {
                 requirement: g.requirement,
                 tag: tags
                     .iter()
-                    .find(|t| t.group_id.as_ref() == Some(&g.id))
+                    .find(|t| t.group_id.as_ref() == Some(&g.id) && !shared(&g.id))
                     .cloned(),
+                shared: shared(&g.id),
             })
             .collect();
         let missing_groups = catalog
@@ -72,6 +81,7 @@ impl Classification {
             tags,
             groups,
             missing_groups,
+            shares: crate::shares::describe(catalog, doc),
         }
     }
 
