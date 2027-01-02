@@ -197,6 +197,7 @@ async fn everything_moves_and_the_inbox_stays() {
             ),
             ("12", "ATU1")
         );
+        assert!(vendor.auto_accept_declined);
         assert_eq!(vendor.mail_decisions.len(), 1);
         for rule in &state.tagging_rules {
             let vendor = Condition::Vendor {
