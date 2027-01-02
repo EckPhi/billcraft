@@ -521,7 +521,7 @@ impl Client {
         let signature = dir.path().join("bundle.sigstore.json");
         tokio::fs::write(&artifact, bytes).await?;
         tokio::fs::write(&signature, bundle).await?;
-        let exe = std::env::current_exe()?
+        let exe = crate::terminal_command::program()?
             .with_file_name(format!("billcraft-cosign{}", std::env::consts::EXE_SUFFIX));
         let executable = if exe.is_file() {
             exe.as_os_str()
