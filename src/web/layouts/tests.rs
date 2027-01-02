@@ -11,6 +11,7 @@ fn page(number: &str, day: &str, total: &str) -> String {
         "Rechnung\nMuster Betrieb                Kundendienst\n\
          Belegkennung                  Erstellt\n\
          {number}                       {day}\n\n\
+         Wartung                       7,00\n\
          Alles zusammen                {total} EUR\n\
          Vielen Dank für Ihren Auftrag\n{IBAN}\n"
     )

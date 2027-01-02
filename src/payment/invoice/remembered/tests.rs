@@ -242,6 +242,9 @@ fn spaces_in_an_amount() {
         ("2026 240,50", None),
         ("1 24,50", None),
         ("1  240,50", None),
+        ("20 % 240,50", Some("240.5")),
+        ("EUR240,50", Some("240.5")),
+        ("240,50EUR", Some("240.5")),
     ] {
         let found = found(&layouts, &page("AB-2", "04.12.2026", 2, total));
         assert_eq!(
@@ -334,4 +337,33 @@ fn a_place_is_proven_after_two_more_invoices() {
         &typed(&[(Name::InvoiceId, "x")]),
     );
     assert!(!proven(&layouts));
+}
+
+#[test]
+fn the_price_of_a_single_service_is_not_the_subtotal() {
+    let text = |rows: &str, tax: &str, total: &str| {
+        format!("Muster Betrieb\nTätigkeit                     Preis\n{rows}20% USt                       {tax}\nGesamtbetrag                  {total} EUR\nVielen Dank\nGruß\n")
+    };
+    let one = text("Hosting                       50,00\n", "10,00", "60,00");
+    let mut layouts = Vec::new();
+    let facts = typed(&[(Name::Subtotal, "50")]);
+    assert!(!learn(&mut layouts, &read(&one), ("a", "a.pdf"), &facts));
+}
+
+#[test]
+fn an_amount_above_all_others_is_never_proven() {
+    let text = |rows: &str, total: &str| {
+        format!("Muster Betrieb\nTätigkeit                     Preis\n{rows}Alles zusammen                {total} EUR\nVielen Dank\nGruß\n")
+    };
+    // The total is written in a way that BillCraft does not read.
+    let one = read(&text("Hosting                       50,00\n", "50"));
+    let facts = typed(&[(Name::Amount, "50")]);
+    let mut layouts = Vec::new();
+    for id in ["a", "b", "c", "d"] {
+        learn(&mut layouts, &one, (id, "a.pdf"), &facts);
+    }
+    let two = "Hosting                       50,00\nDomain                        10,00\n";
+    let found = suggest(&layouts, &read(&text(two, "60")));
+    assert!(found.values().all(|(_, proven)| !proven));
+    assert_eq!(suggest(&layouts, &read(&text(two, "60,00"))).len(), 0);
 }

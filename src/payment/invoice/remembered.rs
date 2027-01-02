@@ -197,7 +197,7 @@ fn words(text: &str) -> Vec<String> {
     words
         .filter(|word| {
             word.chars()
-                .any(|c| c.is_alphanumeric() || "€$£¥".contains(c))
+                .any(|c| c.is_alphanumeric() || "€$£¥%".contains(c))
         })
         .map(str::to_owned)
         .collect()
@@ -291,7 +291,7 @@ fn values(kind: Kind, words: &[String], length: u8) -> Vec<Option<String>> {
                 LazyLock::new(|| Regex::new(r"[.,]\d{2}$").expect("amount with cents"));
             static ROUND: LazyLock<Regex> =
                 LazyLock::new(|| Regex::new(r"(\d)[.,][-–—]{1,2}$").expect("amount like 50,-"));
-            let start = |text: &str| {
+            let thousands = |text: &str| {
                 let text = text.trim_start_matches(|c: char| "-−+".contains(c));
                 let mut groups = text.split(' ');
                 groups.next().is_some_and(|group| digits(group, 1..=3))
@@ -304,11 +304,16 @@ fn values(kind: Kind, words: &[String], length: u8) -> Vec<Option<String>> {
                 let word = word
                     .trim_matches(|c: char| "€$£¥;()".contains(c))
                     .trim_end_matches(['.', ',']);
+                let code = ["EUR", "USD", "CHF", "GBP"];
+                let start = code.iter().find_map(|code| word.strip_prefix(code));
+                let word = start.unwrap_or(word);
+                let end = code.iter().find_map(|code| word.strip_suffix(code));
+                let word = end.unwrap_or(word);
                 let word = ROUND.replace(word, "$1,00");
                 if CENTS.is_match(&word) {
                     let amount = if before.is_empty() {
                         crate::invoice_details::printed_decimal(&word)
-                    } else if start(&before) && digits(&word[..word.len() - 3], 3..=3) {
+                    } else if thousands(&before) && digits(&word[..word.len() - 3], 3..=3) {
                         let whole = format!("{}{word}", before.replace(' ', ""));
                         crate::invoice_details::printed_decimal(&whole)
                     } else {
@@ -354,6 +359,17 @@ fn digits(text: &str, length: std::ops::RangeInclusive<usize>) -> bool {
 fn has_money(line: &Line) -> bool {
     let mut cells = line.cells.iter();
     cells.any(|cell| !values(Kind::Money, &words(cell.text), 1).is_empty())
+}
+
+fn first_money(lines: &[Line]) -> Option<usize> {
+    lines.iter().position(has_money)
+}
+
+fn largest(lines: &[Line]) -> Option<f64> {
+    let cells = lines.iter().flat_map(|line| &line.cells);
+    let amounts = cells.flat_map(|cell| values(Kind::Money, &words(cell.text), 1));
+    let amounts = amounts.filter_map(|amount| amount?.parse::<f64>().ok());
+    amounts.reduce(f64::max)
 }
 
 /// Whether the amount in this cell can be only the end of one, like the second part of "1  240,50".
@@ -453,6 +469,14 @@ impl Rule {
                 let Some(value) = value.filter(|value| self.fits(value)) else {
                     continue;
                 };
+                // With a single service, its price can be the total or the subtotal. The next
+                // invoice can have more of them, so the row of a service is no place for either.
+                if self.field.kind() == Kind::Money
+                    && first_money(lines) == Some(at)
+                    && largest(lines) > value.parse().ok()
+                {
+                    continue;
+                }
                 match &found {
                     Some((known, _)) if !self.field.same(known, &value) => return None,
                     Some(_) => {}
@@ -639,6 +663,7 @@ pub fn suggest(layouts: &[Layout], text: &Extraction) -> BTreeMap<Name, (Suggest
     };
     let found = layouts[index].rules.iter().filter_map(|rule| {
         let (value, line) = rule.apply(&lines)?;
+        let sure = rule.field.kind() != Kind::Money || first_money(&lines) != Some(line);
         let line = &lines[line];
         let evidence = Evidence {
             page: line.page,
@@ -652,7 +677,7 @@ pub fn suggest(layouts: &[Layout], text: &Extraction) -> BTreeMap<Name, (Suggest
             value,
             evidence,
         };
-        Some((rule.field, (suggestion, rule.proven())))
+        Some((rule.field, (suggestion, rule.proven() && sure)))
     });
     found.collect()
 }
