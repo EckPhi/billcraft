@@ -1412,13 +1412,14 @@ async fn get_settings(
 }
 
 /// Only these programs and pages change them.
-const MANAGED_SETTINGS: [&str; 6] = [
+const MANAGED_SETTINGS: [&str; 7] = [
     "backup",
     "plugin_sources",
     "remote_instance_url",
     "use_local_browser",
     "desktop_instances",
     "desktop_default_instance",
+    "desktop_lock",
 ];
 
 fn mail_changes(input: Option<Value>) -> Result<MailServer, (StatusCode, Json<Value>)> {

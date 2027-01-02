@@ -68,7 +68,7 @@ async function api(method, path, body, org = currentOrg) {
   if (body instanceof FormData) opts.body = body;
   else if (body !== undefined) { opts.body = JSON.stringify(body); opts.headers["Content-Type"] = "application/json"; }
   const r = await fetch(instancePath(path), opts);
-  if (r.status === 401) { showLogin(); refreshLogin(); throw Object.assign(new Error(tr("Please sign in")), { status: 401 }); }
+  if (r.status === 401) { if (!loginVisible) askDesktopApp(); showLogin(); refreshLogin(); throw Object.assign(new Error(tr("Please sign in")), { status: 401 }); }
   const text = await r.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -9743,6 +9743,8 @@ function integrationPage(id) {
 // ---------- login & start ----------
 // The page that stands in for the app until the sign-in is complete, or false.
 let loginVisible = false;
+/** The desktop app has a popup for the sign-in. This page stays below it, for someone who closes the popup. */
+function askDesktopApp() { if (window.billcraftDesktopApp) location.href = "billcraft-app:sign-in"; }
 function showLogin() {
   clearTimeout(pollTimer);
   if (loginVisible === "login") return;
@@ -9908,7 +9910,7 @@ async function start() {
   try {
     const auth = await fetch(instancePath("/api/auth")).then((r) => r.json());
     account = { ...account, people: !!auth.people, passkeys: !!auth.passkeys, serverPassword: !!auth.serverPassword, role: auth.role || "admin" };
-    if (auth.required && !auth.signedIn) return showLogin();
+    if (auth.required && !auth.signedIn) { askDesktopApp(); return showLogin(); }
     if (auth.needsAdministrator) return showNewAdministrator();
     if (auth.needsSecondStep) return showSecondStep();
     await reload();
