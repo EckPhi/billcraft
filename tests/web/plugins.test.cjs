@@ -763,3 +763,47 @@ test('a slow catalog does not hold back saved answers, and no answer from before
   await app.settle();
   assert.equal(shown(), 'after the change');
 });
+
+test('dialogs change the plugin of the organization in which they were opened', async () => {
+  const source = fs.readFileSync('web/app.js', 'utf8');
+  const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
+  const calls = [];
+  let action, confirmTerms, refuse = true;
+  const context = vm.createContext({ ...require('./language.cjs'), currentOrg: 'org', h: () => ({ value: '{}' }), parts: () => [], refreshPlugins: async () => {}, fail(error) { throw error; },
+    pluginPath: (p) => `/api/plugins/${p.id}`,
+    confirmBox: (title, message, label, run) => { action = run; },
+    modal: (title, body, [button]) => { action = button.onclick; },
+    supplierTermsDialog: (review, label, run) => { confirmTerms = run; },
+    api: async (method, path, body, org) => {
+      calls.push([method, path, org]);
+      if (path.endsWith('/install') && refuse) { refuse = false; throw Object.assign(new Error('Terms'), { data: { terms_review: {} } }); }
+      return {};
+    },
+  });
+  vm.runInContext(cut('async function installPlugin(', 'const installedPlugin =') + cut('function deletePlugin(', '// Plugins that the settings of the organization need') + cut('function editPlugin(', 'const INVOICE_VENDOR_FIELDS'), context);
+  const elsewhere = async (open, confirm) => {
+    context.currentOrg = 'org';
+    await open();
+    context.currentOrg = 'second';
+    await confirm();
+  };
+  const plugin = { id: 'shop', name: 'Shop' };
+  await elsewhere(() => context.deletePlugin(plugin), () => action());
+  await elsewhere(() => context.editPlugin({}, plugin), () => action());
+  await elsewhere(() => context.installPlugin('/api/plugins/install', {}, async () => {}), () => confirmTerms(() => {}));
+  assert.deepEqual(calls, [
+    ['DELETE', '/api/plugins/shop', 'org'], ['PUT', '/api/plugins/shop', 'org'],
+    ['POST', '/api/plugins/install', 'org'], ['POST', '/api/plugins/install', 'org'],
+  ]);
+});
+
+test('the result of a check is shown only for the organization that was checked', async () => {
+  const app = harness('all', catalogs, async () => ({ latest_version: null }));
+  await app.context.checkAllPluginUpdates();
+  const shown = () => /up to date/.test(text(app.context.pluginsPage()));
+  assert.ok(shown());
+  app.context.currentOrg = 'second';
+  assert.ok(!shown());
+  app.context.currentOrg = 'org';
+  assert.ok(shown());
+});

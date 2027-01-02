@@ -7288,7 +7288,7 @@ async function checkAllPluginUpdates() {
   if (!plugins.length) return;
   // Another organization can be selected meanwhile, and its plugins can have the same IDs.
   const org = currentOrg;
-  const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
+  const status = pluginUpdateCheck = { org, running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
   renderInPlace();
   const count = (plugin, update, blocked) => {
     if (update) status.updates++;
@@ -7384,9 +7384,10 @@ async function updatePlugins(updates) {
   if (pluginUpdating?.running || pluginUpdateCheck?.running) return;
   const run = pluginUpdating = { running: true, completed: 0, total: updates.length, updated: [], errors: [] };
   drawPluginsPage();
+  // Another organization can be selected while this runs.
+  const names = new Map(updates.map((update) => [update, S.plugins.find((p) => p.id === update.id)?.name || update.id]));
   for (const update of updates) {
-    const plugin = S.plugins.find((p) => p.id === update.id);
-    const name = plugin?.name || update.id;
+    const name = names.get(update);
     try {
       const selection = update.sha256 ? `&version=${encodeURIComponent(update.version)}&sha256=${encodeURIComponent(update.sha256)}` : "";
       const path = `/api/plugins/${encodeURIComponent(update.id)}`;
@@ -7518,14 +7519,15 @@ function pendingSections(shows) {
 
 // Installs a package, first asking to confirm its service terms if the server requires it.
 async function installPlugin(path, body, installed, opener) {
+  const org = currentOrg;
   let plugin;
   try {
-    plugin = await api("POST", path, body);
+    plugin = await api("POST", path, body, org);
   } catch (error) {
     const review = error.data?.terms_review;
     if (!review) throw error;
     supplierTermsDialog(review, tr("Confirm and install"), async (close) => {
-      const confirmed = await api("POST", path, { ...body, accept_terms: true, package_revision: review.package_revision });
+      const confirmed = await api("POST", path, { ...body, accept_terms: true, package_revision: review.package_revision }, org);
       close();
       await Promise.resolve(installed(confirmed)).catch(fail);
     }, { note: tr("Each organization accepts the terms separately before its first lookup."), pending: tr("Installing…"), returnFocus: opener });
@@ -7538,8 +7540,9 @@ const installedPlugin = (id) => S.plugins.find((p) => p.id === id || p.id === `i
 const pluginSetupPath = (id) => `#/settings/plugin/${encodeURIComponent(id)}`;
 
 function deletePlugin(p) {
+  const org = currentOrg;
   confirmBox(tr("Delete plugin"), tr`Delete ${p.name}?${{ "financial-integration": tr(" This also turns off its connection and deletes the key."), "ocr-provider": tr(" This also deletes the saved keys for it.") }[p.kind] || ""}`, tr("Delete"), async () => {
-    await api("DELETE", pluginPath(p));
+    await api("DELETE", pluginPath(p), undefined, org);
     if (parts()[1] === "plugin") location.replace("#/settings/plugins");
     await refreshPlugins(tr("Plugin deleted"));
   });
@@ -7801,26 +7804,28 @@ function pluginsSettings(type = "", focus = "") {
     drawInstalled();
     drawAvailable();
   });
-  const blockedElsewhere = (pluginUpdateCheck?.blocked ?? []).filter(({ id }) => !pendingPlugins?.blocked.some((entry) => entry.id === id));
+  // Its numbers are about the organization that was checked.
+  const checked = pluginUpdateCheck?.org === currentOrg ? pluginUpdateCheck : null;
+  const blockedElsewhere = (checked?.blocked ?? []).filter(({ id }) => !pendingPlugins?.blocked.some((entry) => entry.id === id && ofCurrentOrg(entry)));
   const wrap = h("div", { class: "content plugins-page" },
     h("div", { class: "row plugin-toolbar" },
       h("nav", { class: "seg", "aria-label": tr("Plugin type") }, [["", tr("All")], ...Object.entries(PLUGIN_TYPES)].map(([id, label]) =>
         h("a", { href: `#/settings/plugins${id && "/" + id}`, class: id === type ? "on" : "", "aria-current": id === type ? "page" : null }, label))),
       search),
-    pluginUpdateCheck ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
-      h("p", { class: "muted" }, pluginUpdateCheck.running
-        ? tr`Checking plugins: ${pluginUpdateCheck.completed} of ${pluginUpdateCheck.total}`
-        : tr`Updates for ${pluginUpdateCheck.total} plugins: ${pluginUpdateCheck.updates} updates available, ${pluginUpdateCheck.current} up to date, ${pluginUpdateCheck.errors.length} failed${pluginUpdateCheck.unchecked ? tr`, ${pluginUpdateCheck.unchecked} unchecked` : ""}.`),
-      pluginUpdateCheck.catalogWarning && pluginUpdateCheck.unchecked
+    checked ? h("div", { role: "status", "aria-live": "polite", style: "margin-bottom:12px" },
+      h("p", { class: "muted" }, checked.running
+        ? tr`Checking plugins: ${checked.completed} of ${checked.total}`
+        : tr`Updates for ${checked.total} plugins: ${checked.updates} updates available, ${checked.current} up to date, ${checked.errors.length} failed${checked.unchecked ? tr`, ${checked.unchecked} unchecked` : ""}.`),
+      checked.catalogWarning && checked.unchecked
         ? h("p", { class: "notice" }, tr("The official catalog could not be refreshed. Updates from the last verified catalog are still shown."))
         : null,
       // The list of updates already names those of the official catalog.
       blockedElsewhere.length ? h("div", { class: "notice" },
         h("p", {}, tr("Some updates need a newer BillCraft version.")),
         h("ul", {}, blockedElsewhere.map(({ message }) => h("li", {}, message)))) : null,
-      pluginUpdateCheck.errors.length ? h("div", { class: "notice" },
+      checked.errors.length ? h("div", { class: "notice" },
         h("p", {}, tr("Some plugins could not be checked. Try checking them again.")),
-        h("ul", {}, pluginUpdateCheck.errors.map((error) => h("li", {}, error)))) : null) : null,
+        h("ul", {}, checked.errors.map((error) => h("li", {}, error)))) : null) : null,
     missing, pending, installed, available);
   drawPluginCatalogs = drawAvailable;
   drawPendingPlugins = drawPending;
@@ -7896,9 +7901,10 @@ async function managePluginSources() {
 }
 
 function editPlugin(def, plugin) {
+  const org = currentOrg;
   const ta = h("textarea", { class: "mono", style: "min-height:55vh", spellcheck: "false" }, JSON.stringify(def, null, 2));
   modal(plugin ? tr`Edit ${plugin.name}` : tr("New plugin"), ta, [{ label: tr("Save plugin"), class: "primary", onclick: async () => {
-    await api(plugin ? "PUT" : "POST", plugin ? pluginPath(plugin) : "/api/plugins", { definition: ta.value });
+    await api(plugin ? "PUT" : "POST", plugin ? pluginPath(plugin) : "/api/plugins", { definition: ta.value }, org);
     await refreshPlugins(tr("Plugin saved"));
   } }], true);
 }

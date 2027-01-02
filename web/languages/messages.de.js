@@ -41,6 +41,7 @@ MESSAGES.de = {
   "This key no longer exists": "Diesen Schlüssel gibt es nicht mehr",
   "Keys belong to people. Give yourself a sign-in under Settings, People first": "Schlüssel gehören zu Personen. Geben Sie sich zuerst unter Einstellungen, Personen eine Anmeldung",
   "Unknown organization": "Unbekannte Organisation",
+  "Choose an organization first": "Wählen Sie zuerst eine Organisation",
   "Credential storage unavailable": "Der Speicher für Zugangsschlüssel ist nicht verfügbar",
   "Credential not found": "Zugangsschlüssel nicht gefunden",
   "The password needs at least {0} characters": "Das Passwort braucht mindestens {0} Zeichen",

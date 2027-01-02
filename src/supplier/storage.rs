@@ -231,7 +231,7 @@ pub fn remove_credential(db: &Connection, org: &str, plugin: &str) -> rusqlite::
     Ok(())
 }
 
-/// Remove the credentials of every organization with the plugin.
+/// Remove the credentials of an organization for a plugin.
 pub fn remove_credentials(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> {
     db.execute(
         "DELETE FROM supplier_credentials WHERE org_id = ?1 AND plugin_id = ?2",

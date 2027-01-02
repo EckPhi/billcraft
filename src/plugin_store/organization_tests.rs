@@ -324,7 +324,13 @@ fn organizations_can_run_different_versions() -> Result<()> {
         let mut ocr = testing::entry(testing::MISTRAL);
         ocr.org_id = org.into();
         ocr.definition["version"] = json!(version);
+        let others = [collector("portal"), erp(), provider()].map(|mut plugin| {
+            plugin.org_id = org.into();
+            plugin.definition["version"] = json!(version);
+            plugin
+        });
         install_for_the_server(&store, [exporter, ocr]);
+        install_for_the_server(&store, others);
     }
     store.read(|state| {
         for (org, version) in [(A, "1.0.0"), (B, "9.0.0")] {
@@ -332,8 +338,44 @@ fn organizations_can_run_different_versions() -> Result<()> {
             assert_eq!(found.definition["version"], version);
             let ocr = crate::payment::plugin::installed(state.plugins.of(org), testing::MISTRAL);
             assert_eq!(ocr.unwrap().definition.version, version);
+            for id in ["portal", "erp", &provider().id] {
+                let plugin = state.plugins.get(org, id).unwrap();
+                assert_eq!(plugin.definition["version"], version);
+            }
         }
         assert!(crate::export::package::find(state, "org-c", "billcraft-paperless").is_err());
     });
+    Ok(())
+}
+
+#[test]
+fn a_failed_move_leaves_the_data_to_the_older_version() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = store(dir.path());
+    install_for_the_server(&store, [collector("shared")]);
+    let read = |db: &rusqlite::Connection| -> (u32, String) {
+        let query = "SELECT (SELECT user_version FROM pragma_user_version), data FROM app_state";
+        db.query_row(query, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+    };
+    store.db.lock().unwrap().execute_batch(
+        "PRAGMA user_version = 14;
+         CREATE TRIGGER full BEFORE UPDATE ON app_state
+         BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+    )?;
+    let before = read(&store.db.lock().unwrap());
+    drop(store);
+    let Err(error) = Store::open(dir.path()) else {
+        panic!("The move was not saved");
+    };
+    assert!(error.to_string().contains("the disk is full"), "{error}");
+    let db = rusqlite::Connection::open(dir.path().join("billcraft.sqlite3"))?;
+    assert_eq!(read(&db), before);
+
+    db.execute_batch("DROP TRIGGER full;")?;
+    drop(db);
+    let store = Store::open(dir.path())?;
+    assert_eq!(read(&store.db.lock().unwrap()).0, 15);
+    assert_eq!(owners(&store)["shared"], [A, B, "org-c"]);
     Ok(())
 }

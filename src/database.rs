@@ -8,6 +8,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 const SCHEMA_VERSION: u32 = 15;
+/// The tables of this version. Since the next one, plugins belong to organizations, and only
+/// [`finish_upgrade`] sets it.
+const TABLES_VERSION: u32 = 14;
 /// Plugin modules by SHA-256, so saving the state does not rewrite them.
 const WASM_MODULES: &str = "CREATE TABLE IF NOT EXISTS wasm_modules (
     sha256 TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL
@@ -557,6 +560,20 @@ fn fill_checksums(db: &mut Connection, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Saves the state that was adapted to this version, together with the version number. If this
+/// fails, the data stays as it was, and the older BillCraft can still open it.
+pub fn finish_upgrade(db: &mut Connection, state: &mut State, changed: bool) -> Result<()> {
+    let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if !changed && version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    save_state(&tx, state)?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Tables added after the first version. Each step is idempotent.
 fn migrate(db: &mut Connection) -> Result<()> {
     let version: u32 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -579,7 +596,8 @@ fn migrate(db: &mut Connection) -> Result<()> {
             status TEXT NOT NULL, result TEXT, error TEXT, updated_at TEXT NOT NULL,
             PRIMARY KEY (org_id, pdf_sha256, fingerprint)
          );
-         PRAGMA user_version = {SCHEMA_VERSION};"
+         PRAGMA user_version = {};",
+        version.max(TABLES_VERSION)
     ))?;
     crate::api_auth::migrate(&tx)?;
     tx.execute_batch(WASM_MODULES)?;

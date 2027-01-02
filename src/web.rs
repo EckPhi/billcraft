@@ -132,6 +132,19 @@ fn org_for_write(
     org_lookup(web, headers, true)
 }
 
+/// The organization whose plugins a request changes. Organizations often have a plugin with the same
+/// ID, so the first one is no good guess if the request names none.
+fn org_for_plugins(
+    web: &Web,
+    headers: &HeaderMap,
+) -> Result<Organization, (StatusCode, Json<Value>)> {
+    let named = headers.get("x-org").is_some_and(|id| !id.is_empty());
+    if !named && web.app.store.read(|s| s.organizations.len() > 1) {
+        return Err(err(StatusCode::BAD_REQUEST, "Choose an organization first"));
+    }
+    org_for_write(web, headers)
+}
+
 fn org_lookup(
     web: &Web,
     headers: &HeaderMap,
@@ -4368,7 +4381,7 @@ async fn plugin_install(
     headers: HeaderMap,
     Json(body): Json<crate::plugin_store::InstallRequest>,
 ) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     let plugin = crate::plugin_store::install_selected(&web.app.store, &org.id, body)
         .await
         .map_err(install_error)?;
@@ -4388,7 +4401,7 @@ async fn plugin_import(
     headers: HeaderMap,
     Json(body): Json<ImportBody>,
 ) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     let plugin =
         crate::plugin_store::import(&web.app.store, &org.id, &body.url, &body.confirmation)
             .await
@@ -4403,7 +4416,7 @@ struct PluginBody {
 }
 
 async fn plugin_save(State(web): S, headers: HeaderMap, Json(body): Json<PluginBody>) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     let plugin =
         crate::plugin_store::save(&web.app.store, &org.id, None, body.definition).map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
@@ -4415,7 +4428,7 @@ async fn plugin_edit(
     Path(id): Path<String>,
     Json(body): Json<PluginBody>,
 ) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     let plugin = crate::plugin_store::save(&web.app.store, &org.id, Some(&id), body.definition)
         .map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
@@ -4464,14 +4477,14 @@ async fn plugin_reset(
     Path(id): Path<String>,
     Query(query): Query<ResetQuery>,
 ) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     let plugin = crate::plugin_store::reset(&web.app.store, &org.id, &id, query.token.as_deref())
         .map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
 }
 
 async fn plugin_check(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     let checked = crate::plugin_store::check_for_updates(&web.app.store, &org.id, &id)
         .await
         .map_err(bad)?;
@@ -4497,7 +4510,7 @@ async fn plugin_update(
     Path(id): Path<String>,
     Json(body): Json<UpdateBody>,
 ) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     let plugin = crate::plugin_store::check(
         &web.app.store,
         &org.id,
@@ -4511,7 +4524,7 @@ async fn plugin_update(
 }
 
 async fn plugin_delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
-    let org = org_for_write(&web, &headers)?;
+    let org = org_for_plugins(&web, &headers)?;
     crate::plugin_store::delete(&web.app.store, &org.id, &id).map_err(bad)?;
     ok()
 }

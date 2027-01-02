@@ -78,9 +78,8 @@ impl Store {
         for org in &mut state.organizations {
             approved |= org.payment_ocr.approve_existing();
         }
-        if assigned || migrated || cleaned || approved {
-            database::save_state(&db, &mut state)?;
-        }
+        let changed = assigned || migrated || cleaned || approved;
+        database::finish_upgrade(&mut db, &mut state, changed)?;
         crate::secrets::secure(&mut db, dir, &mut state)?;
         Ok(Self {
             dir: dir.to_path_buf(),

@@ -669,6 +669,13 @@ async fn the_plugin_api_stays_in_the_selected_organization() -> anyhow::Result<(
         (own(&first), own(&second))
     };
     assert_eq!(counts().await, (1, 0), "A new organization has no plugins");
+    // A request that names no organization must not guess one.
+    for (method, path) in [("DELETE", path.as_str()), ("POST", "/api/plugins")] {
+        let (status, refused) = call("", method, path, definition.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(refused["error"], "Choose an organization first");
+    }
+    assert_eq!(counts().await, (1, 0));
     let integration = json!({"plugin_id": plugin["id"]});
     let refused = call(other, "POST", "/api/integrations", integration.clone()).await;
     assert_eq!(refused.0, StatusCode::BAD_REQUEST);
