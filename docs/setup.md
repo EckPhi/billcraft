@@ -126,10 +126,10 @@ The window of the desktop app needs no sign-in for its local data, unless its da
 
 ### Staying signed in
 
-With **Stay signed in** on the sign-in page, people stay signed in on that device, also after a restart of the browser or
+With **Stay signed in** on the sign-in page or in the desktop app, people stay signed in on that device, also after a restart of the browser or
 the server, until they have not used it for 90 days. After a year, they sign in again in any case. Without it, the browser
-forgets the sign-in when it closes, and the server ends it after a day without use. In the window of the desktop app it is
-already chosen.
+forgets the sign-in when it closes, and the server ends it after a day without use. The popup of the desktop app always
+stays signed in.
 
 **Your account → Signed-in devices** lists where a person is signed in, and signs out one device or all others. A new
 password and every removed passkey or changed code setting also sign out the person's other devices, and removing a person
@@ -189,12 +189,25 @@ launched headless server runs independently until stopped (Ctrl+C in a terminal)
 whether website integrations show their automation browser.
 
 Use the **Instances** button in the window toolbar to add, edit, or remove named
-servers and choose the default at startup. The selector switches between servers
+servers and choose the default at startup. **Add server** opens a popup that checks the address and
+signs you in, with a code if you use codes. The selector switches between servers
 and **Local**. Selecting Local starts local services on demand. An unavailable
 saved default falls back to Local and shows an error; select that server again to retry.
 An explicit `--instance` (or `BC_INSTANCE_URL`) override never starts local services
-unless you select Local. Use **Reload** to retry an unavailable override. Sign in through the server's usual login page in the window,
-where you [stay signed in](#staying-signed-in) unless you choose otherwise. The sign-in stays in the embedded browser; downloads ask where to save files. On Windows, they go to the Downloads folder.
+unless you select Local. Use **Reload** to retry an unavailable override.
+
+If a sign-in ends, for example because you signed the app out on another device, the same popup asks for it again. It
+keeps the sign-in and not your password, in the embedded browser. To use the sign-in page of the server instead, for
+example for a passkey, which the window may not offer, choose **Use the server’s own page** for a new server, or close
+the popup for a saved one. Servers before 2.18.0 always show their own page.
+
+**Locking the app:** on a Mac with a password and on Windows with Windows Hello, the popup also offers to ask who is
+there at each start: Touch ID or the Mac password, or your face, finger or PIN. Change it later under **Instances**. A
+locked app connects to no server, and with **Local** it collects nothing until you unlock it. The lock keeps other people
+at your computer out. It does not encrypt the data and the sign-in, which programs of your computer account can read.
+Linux has no lock.
+
+Downloads ask where to save files. On Windows, they go to the Downloads folder.
 Servers behind a path prefix are supported when the reverse proxy strips that prefix
 before forwarding requests (for example `https://example.com/billcraft/`).
 
