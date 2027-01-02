@@ -7518,8 +7518,7 @@ function pendingSections(shows) {
 }
 
 // Installs a package, first asking to confirm its service terms if the server requires it.
-async function installPlugin(path, body, installed, opener) {
-  const org = currentOrg;
+async function installPlugin(path, body, installed, opener, org = currentOrg) {
   let plugin;
   try {
     plugin = await api("POST", path, body, org);
@@ -7633,15 +7632,15 @@ function pluginActions() {
       pluginUpdateCheck?.running ? tr("Checking for updates…") : tr("Check for updates")),
     pluginButton(tr("Manage sources"), managePluginSources),
     pluginButton(tr("Add from URL"), (opener) => {
-      const url = inp("", { placeholder: "https://…" });
+      const org = currentOrg, url = inp("", { placeholder: "https://…" });
       modal(tr("Add plugin from URL"), field(tr("Plugin JSON or ZIP URL"), url), [{ label: tr("Add"), class: "primary", onclick: () => installPlugin("/api/plugins/import", { url: url.value }, async (installed) => {
         const view = parts()[2];
         const type = pluginType(installed, isInvoiceCollector);
         if (view && view !== type) location.hash = `#/settings/plugins/${type}`;
         await refreshPlugins(tr("Plugin added"));
-      }, opener) }]);
+      }, opener, org) }]);
     }),
-    pluginButton(tr("New collector"), async () => editPlugin(await api("GET", "/api/plugins/example"))));
+    pluginButton(tr("New collector"), async () => { const org = currentOrg; editPlugin(await api("GET", "/api/plugins/example"), null, org); }));
 }
 
 function pluginsSettings(type = "", focus = "") {
@@ -7900,8 +7899,7 @@ async function managePluginSources() {
   } }]);
 }
 
-function editPlugin(def, plugin) {
-  const org = currentOrg;
+function editPlugin(def, plugin, org = currentOrg) {
   const ta = h("textarea", { class: "mono", style: "min-height:55vh", spellcheck: "false" }, JSON.stringify(def, null, 2));
   modal(plugin ? tr`Edit ${plugin.name}` : tr("New plugin"), ta, [{ label: tr("Save plugin"), class: "primary", onclick: async () => {
     await api(plugin ? "PUT" : "POST", plugin ? pluginPath(plugin) : "/api/plugins", { definition: ta.value }, org);

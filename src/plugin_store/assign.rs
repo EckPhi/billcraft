@@ -37,6 +37,27 @@ pub fn assign(state: &mut State, db: &Connection) -> Result<bool> {
     Ok(true)
 }
 
+/// The ERP plugins of a backup, whose connections are restored only after the plugins are assigned.
+/// `used` has the organizations and packages of these connections.
+pub fn assign_erp(state: &mut State, used: &[(&str, &str)]) {
+    let mut assigned = Vec::new();
+    for entry in std::mem::take(state.plugins.every_mut()) {
+        let id = entry.definition["id"].as_str().unwrap_or_default();
+        let orgs = state.organizations.iter().map(|org| org.id.as_str());
+        let orgs: Vec<_> = orgs.filter(|org| used.contains(&(*org, id))).collect();
+        let erp = entry.definition["kind"] == package::FINANCIAL_INTEGRATION;
+        if !erp || !entry.org_id.is_empty() || orgs.is_empty() {
+            assigned.push(entry);
+            continue;
+        }
+        assigned.extend(orgs.into_iter().map(|org| PluginEntry {
+            org_id: org.into(),
+            ..entry.clone()
+        }));
+    }
+    *state.plugins.every_mut() = assigned;
+}
+
 /// Whether anything of the organization refers to the plugin, even if it is turned off now.
 fn uses(state: &State, db: &Connection, org: &str, entry: &PluginEntry) -> Result<bool> {
     let package = entry.definition["id"].as_str().unwrap_or_default();

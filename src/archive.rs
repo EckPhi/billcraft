@@ -438,6 +438,8 @@ pub(crate) fn restore_with(path: &Path, dir: &Path, keys: Keys) -> Result<()> {
         settings.paused = true;
     }
     manifest.state.settings.backup.pause();
+    let erp: Vec<_> = manifest.erp.iter().map(|entry| entry.used()).collect();
+    crate::plugin_store::assign::assign_erp(&mut manifest.state, &erp);
     let stage = tempfile::tempdir_in(parent(dir))?;
     let documents = stage.path().join("documents");
     fs::create_dir(&documents)?;
@@ -923,6 +925,12 @@ mod tests {
                 let plugin = serde_json::from_value(plugin).unwrap();
                 state.plugins.every_mut().push(plugin);
             }
+            let erp = json!({
+                "id": "erp", "name": "erp", "updated_at": "2026-12-01T00:00:00Z",
+                "definition": {"id": "erp", "kind": "financial-integration"},
+            });
+            let erp = serde_json::from_value(erp).unwrap();
+            state.plugins.every_mut().push(erp);
             state.integrations.push(
                 serde_json::from_value(json!({
                     "id": "portal", "org_id": "other", "name": "Portal", "kind": "plugin",
@@ -941,15 +949,27 @@ mod tests {
         let mut manifest = snapshot(&store, contents)?;
         assert_eq!(manifest.version, VERSION);
         manifest.version = 1;
+        manifest.erp.push(serde_json::from_value(json!({
+            "org": "other", "id": "connection", "package": "erp", "origin": "https://erp.test",
+            "company": "1", "companies": [], "transfers": [],
+        }))?);
         assert!(write_zip(&store, &mut File::create(&file)?, &manifest)?);
         let target = dir.path().join("restored");
         restore(&file, &target)?;
         Store::open(&target)?.read(|state| {
             let plugins = state.plugins.every().iter();
-            let owners: Vec<_> = plugins
+            let mut owners: Vec<_> = plugins
                 .map(|p| (p.id.as_str(), p.org_id.as_str()))
                 .collect();
-            let expected = [("used", "other"), ("unused", &first), ("unused", "other")];
+            let expected = [
+                ("erp", "other"),
+                ("unused", &first),
+                ("unused", "other"),
+                ("used", "other"),
+            ];
+            owners.sort_unstable();
+            let mut expected = expected.to_vec();
+            expected.sort_unstable();
             assert_eq!(owners, expected);
             let passwords: Vec<_> = state.integrations[0].secret_config.iter().collect();
             assert_eq!(passwords, ["code"]);

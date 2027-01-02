@@ -791,6 +791,13 @@ test('dialogs change the plugin of the organization in which they were opened', 
   await elsewhere(() => context.deletePlugin(plugin), () => action());
   await elsewhere(() => context.editPlugin({}, plugin), () => action());
   await elsewhere(() => context.installPlugin('/api/plugins/install', {}, async () => {}), () => confirmTerms(() => {}));
+  refuse = true;
+  vm.runInContext('let pluginUpdateCheck = null, pluginUpdating = null;', context);
+  Object.assign(context, { S: { plugins: [] }, pluginCheckable: () => false, can: () => true, inp: () => ({ value: 'https://plugin.test' }), field() {}, pluginButton: (label, open) => { if (label === 'Add from URL') context.addFromUrl = open; } });
+  vm.runInContext(cut('function pluginActions(', 'function pluginsSettings('), context);
+  context.pluginActions();
+  await elsewhere(() => context.addFromUrl(), () => action());
+  assert.deepEqual(calls.splice(4), [['POST', '/api/plugins/import', 'org']]);
   assert.deepEqual(calls, [
     ['DELETE', '/api/plugins/shop', 'org'], ['PUT', '/api/plugins/shop', 'org'],
     ['POST', '/api/plugins/install', 'org'], ['POST', '/api/plugins/install', 'org'],
