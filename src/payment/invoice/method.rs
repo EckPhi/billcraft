@@ -135,6 +135,20 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlungsmittel|payment\s+(?:method|type))\b(.{0,40})",
     ])
 });
+static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlungsmittel|payment\s+(?:method|type))\b",
+    ])
+});
+static TRANSFER_NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[r"\b(?:\w*überweisung|rechnung|vorkasse|vorauskasse|transfer|invoice)\b"])
+});
+/// "Zahlungsweise: monatlich" says when, not how.
+static INTERVAL: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"^(?:\w*monatlich|\w*jährlich|quartalsweise|einmalig|monthly|quarterly|yearly|annual\w*)\b",
+    ])
+});
 /// What a label calls a direct debit.
 static DEBIT_NAMES: LazyLock<Regex> =
     LazyLock::new(|| pattern(&[r"lastschrift|einzug|einzieh|abbuch|sepa.?mandat|direct\s+debit"]));
@@ -304,17 +318,30 @@ fn named_otherwise(usual: PaymentMethod, text: &str) -> Option<Against> {
         PaymentMethod::DirectDebit => &DEBIT_NAMES,
         PaymentMethod::Paid => &PAID_NAMES,
     };
-    let text = words(text);
-    let mut named = NAMED.captures_iter(&text);
-    let named = named.find(|named| !fitting.is_match(&named[1]))?;
-    let transfer = BY_TRANSFER.is_match(&named[1]);
-    Some(Against {
-        document: if transfer {
-            PaymentMethod::Transfer.key()
-        } else {
-            OTHER_WAY
-        },
-        words: named[0].trim().into(),
+    let lines: Vec<&str> = text.lines().collect();
+    lines.iter().enumerate().find_map(|(at, line)| {
+        let label = LABEL.find(line)?;
+        // The value is beside the label or below it. What comes after it is about something else.
+        let has_text = |text: &&str| text.chars().any(char::is_alphanumeric);
+        let beside = Some(&line[label.end()..]).filter(has_text);
+        let value = beside.or_else(|| lines[at + 1..].iter().copied().find(has_text))?;
+        let value = value.trim_matches(|c: char| !c.is_alphanumeric());
+        let value = value.split("  ").next()?;
+        if fitting.is_match(value) || INTERVAL.is_match(value) {
+            return None;
+        }
+        let transfer = TRANSFER_NAMES.is_match(value);
+        Some(Against {
+            document: if transfer {
+                PaymentMethod::Transfer.key()
+            } else {
+                OTHER_WAY
+            },
+            words: format!("{}: {value}", label.as_str())
+                .chars()
+                .take(80)
+                .collect(),
+        })
     })
 }
 
@@ -684,6 +711,11 @@ mod tests {
             ("Zahlungsart: Kreditkarte", Paid),
             ("Zahlungsart: Einzug", DirectDebit),
             (
+                "Zahlungsart\nEinzug\nRechnungsdatum: 01.12.2026",
+                DirectDebit,
+            ),
+            ("Zahlungsweise: monatlich", DirectDebit),
+            (
                 "Informationen zur alternativen Streitbeilegung",
                 DirectDebit,
             ),
@@ -768,6 +800,42 @@ mod tests {
                 "other",
             ),
             ("Zahlungsart: Bar", Data::Nothing, DirectDebit, "other"),
+            (
+                "Zahlungsart: Kreditkarte\nRechnungsdatum: 01.12.2026",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            (
+                "Payment method: Visa 1234\nInvoice date: 1 Dec 2026",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            (
+                "Zahlungsart: SEPA   Rechnung 12",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            (
+                "Zahlungsart: Rechnung\nKundenkarte: 12",
+                Data::Nothing,
+                Paid,
+                "transfer",
+            ),
+            (
+                "Zahlungsart: Rechnung\nEinzugsermächtigung: nein",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            (
+                "Zahlungsart:\n\nVorkasse",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
             (
                 "Payment method: Credit card",
                 Data::Nothing,

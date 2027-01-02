@@ -491,7 +491,7 @@ TRANSLATIONS.de = {
   "Not clear yet": "Noch nicht klar",
   "How a vendor is usually paid": "Wie ein Lieferant üblicherweise bezahlt wird",
   "Edit a vendor to choose it, for example direct debit. New invoices then start with it if they say nothing clear.": "Bearbeiten Sie einen Lieferanten, um das auszuwählen, zum Beispiel Lastschrift. Neue Rechnungen beginnen dann damit, wenn auf ihnen nichts Klares steht.",
-  "Vendor default": "Vorgabe des Lieferanten",
+  "Vendor default": "Beim Lieferanten hinterlegt",
   "“{0}”": "„{0}“",
   "Usual for {0}: {1}. BillCraft could not read all of this invoice, so check how it is paid.": "Üblich bei {0}: {1}. BillCraft konnte diese Rechnung nicht ganz lesen. Prüfen Sie daher, wie sie bezahlt wird.",
   "Usual for {0}: {1}. This invoice says something else: {2}. Check it and choose.": "Üblich bei {0}: {1}. Auf dieser Rechnung steht etwas anderes: {2}. Prüfen Sie sie und wählen Sie aus.",

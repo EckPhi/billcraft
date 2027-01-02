@@ -2476,7 +2476,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     const usual = latest?.usual;
     let content = [];
     if (!vendor || pointless("payment_method")) content = [];
-    else if (!value && usual?.method === vendor.usual_payment && ["differs", "unread"].includes(usual?.state)) {
+    else if (!value && ["differs", "unread"].includes(usual?.state)) {
       const method = PAYMENT_METHODS[usual.method], says = PAYMENT_METHODS[usual.document];
       content = [usual.state === "unread" ? tr`Usual for ${vendor.name}: ${method}. BillCraft could not read all of this invoice, so check how it is paid.`
         : says ? tr`Usual for ${vendor.name}: ${method}. This invoice says something else: ${says}. Check it and choose.`
@@ -2490,6 +2490,8 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
           try {
             if (currentOrg !== sourceOrg) throw new Error(tr("The organization changed. Open the invoice again."));
             await api("PATCH", `/api/vendors/${vendor.id}`, { usual_payment: value, expected: { usual_payment: before || "" } });
+            // The reason was about the earlier default.
+            if (latest) latest.usual = null;
             toast(tr`${vendor.name} updated`);
           } catch (error) { fail(error); }
           // After a conflict, the offer has to show the vendor as it is now.
