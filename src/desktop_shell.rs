@@ -213,6 +213,18 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_is_undecided_until_someone_chooses_and_stays_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let mut profiles = Profiles::new(store.clone());
+        assert_eq!(profiles.lock_on, None);
+        for on in [true, false] {
+            profiles.set_lock(on);
+            assert_eq!(Profiles::new(store.clone()).lock_on, Some(on));
+        }
+    }
+
+    #[test]
     fn migrates_legacy_default_and_persists_profile_changes() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path()).unwrap());

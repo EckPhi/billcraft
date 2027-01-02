@@ -206,7 +206,8 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let page = axum::Router::new().fallback(|| async { "Hello" });
         tokio::spawn(async move { axum::serve(listener, page).await });
-        assert!(check(&url).await.is_err());
+        let error = check(&url).await.err().unwrap();
+        assert_eq!(explain(&error), NO_BILLCRAFT);
         assert!(check("ftp://example.com").await.is_err());
     }
 }
