@@ -603,6 +603,7 @@ fn router_with_rescue(
         .route("/api/plugins/{id}/check", post(plugin_check))
         .route("/api/plugins/{id}/update", post(plugin_update))
         .route("/api/plugins/{id}/reset", post(plugin_reset))
+        .route("/api/plugins/{id}/copy", post(plugin_copy))
         .route(
             "/api/plugin-sources",
             get(plugin_sources).post(plugin_source_add),
@@ -4566,6 +4567,29 @@ async fn plugin_update(
     .await
     .map_err(bad)?;
     Ok(Json(plugin_response(plugin)))
+}
+
+#[derive(Deserialize)]
+struct CopyBody {
+    organization: String,
+    /// Confirms the differences to the plugin that the copy replaces.
+    token: Option<String>,
+}
+
+async fn plugin_copy(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<CopyBody>,
+) -> ApiResult {
+    let org = org_for_plugins(&web, &headers)?;
+    if !caller.sees(&body.organization) {
+        return Err(err(StatusCode::NOT_FOUND, "Unknown organization"));
+    }
+    let (store, to) = (&web.app.store, &body.organization);
+    let copied = crate::plugin_store::copy(store, &org.id, &id, to, body.token.as_deref());
+    Ok(Json(json!(copied.map_err(bad)?)))
 }
 
 async fn plugin_delete(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {

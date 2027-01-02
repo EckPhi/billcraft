@@ -419,7 +419,7 @@ impl Plugin {
         Ok(package)
     }
 
-    pub async fn download(&self, client: &Client, release: &Release) -> Result<SourcePackage> {
+    async fn download(&self, client: &Client, release: &Release) -> Result<SourcePackage> {
         let bytes = client.get(&release.download_url, MAX_DEFINITION).await?;
         let bundle = client
             .get(
@@ -578,6 +578,8 @@ pub(super) struct Snapshot {
 pub(crate) struct Official {
     refresh: tokio::sync::Mutex<Refresh>,
     previews: std::sync::Mutex<HashMap<String, Staged>>,
+    /// The last verified package, because several organizations often need the same update.
+    downloaded: std::sync::Mutex<Option<Downloaded>>,
     #[cfg(test)]
     fixture: Option<std::sync::Arc<TestSource>>,
 }
@@ -586,6 +588,13 @@ pub(crate) struct Official {
 struct Refresh {
     attempted: Option<Instant>,
     warning: Option<String>,
+}
+
+struct Downloaded {
+    url: String,
+    sha256: String,
+    package: SourcePackage,
+    created: Instant,
 }
 
 pub(super) struct Staged {
@@ -604,6 +613,30 @@ impl Official {
             ..client
         };
         Ok(client)
+    }
+
+    /// The package of a release. The digest from the verified catalog identifies its content.
+    pub(super) async fn package(
+        &self,
+        plugin: &Plugin,
+        release: &Release,
+    ) -> Result<SourcePackage> {
+        let known = || self.downloaded.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(last) = known().as_ref().filter(|last| {
+            last.url == release.download_url
+                && last.sha256 == release.sha256
+                && last.created.elapsed() < PREVIEW_TTL
+        }) {
+            return Ok(last.package.clone());
+        }
+        let package = plugin.download(&self.client()?, release).await?;
+        *known() = Some(Downloaded {
+            url: release.download_url.clone(),
+            sha256: release.sha256.clone(),
+            package: package.clone(),
+            created: Instant::now(),
+        });
+        Ok(package)
     }
 
     /// The last verified catalog, without asking for a newer one. A running refresh replaces the

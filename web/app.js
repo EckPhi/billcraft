@@ -7353,36 +7353,53 @@ function supplierDestinations(capability) {
 
 async function checkAllPluginUpdates() {
   if (pluginUpdateCheck?.running || pluginUpdating?.running) return;
-  const plugins = S.plugins.filter(pluginCheckable);
-  if (!plugins.length) return;
   // Another organization can be selected meanwhile, and its plugins can have the same IDs.
-  const org = currentOrg;
-  const status = pluginUpdateCheck = { org, running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
+  const org = currentOrg, here = S.orgs.find((known) => known.id === org);
+  const plugins = S.plugins.filter(pluginCheckable).map((plugin) => ({ ...plugin, organization: here }));
+  const others = S.ui.pluginUpdatesHere ? [] : S.orgs.filter((other) => other.id !== org);
+  if (!plugins.length && !others.length) return;
+  const status = pluginUpdateCheck = { org: others.length ? null : org, running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
   renderInPlace();
   const count = (plugin, update, blocked) => {
     if (update) status.updates++;
     else if (!blocked) status.current++;
-    if (blocked) status.blocked.push({ id: plugin.id, message: `${plugin.name}: ${blockedUpdate(blocked)}` });
+    if (blocked) status.blocked.push({ id: plugin.id, organization: plugin.organization, message: `${name(plugin)}: ${blockedUpdate(blocked)}` });
   };
+  const name = (plugin) => plugin.organization?.id === org ? plugin.name : tr`${plugin.name} in ${plugin.organization.name}`;
   try {
-    const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
-    const indexedResult = indexedSource && plugins.some((p) => p.source_category === indexedSource.id)
-      ? await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}&refresh=true`, undefined, org)
-        .then((catalog) => { pluginCatalogs.set(indexedSource.id, catalog); return catalog; }, (error) => ({ error }))
-      : null;
-    status.catalogWarning = indexedResult?.warning;
-    for (const plugin of plugins) {
+    for (const other of others) {
       try {
-        if (indexedResult && plugin.source_category === indexedSource.id) {
+        const found = await api("GET", "/api/plugins", undefined, other.id);
+        plugins.push(...found.filter(pluginCheckable).map((plugin) => ({ ...plugin, organization: other })));
+      } catch (error) { status.errors.push(`${other.name}: ${error.message || String(error)}`); }
+    }
+    status.total = plugins.length;
+    const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
+    // The catalog is refreshed once, and then says which updates each organization needs.
+    const catalogs = new Map();
+    const indexedCatalog = (id) => {
+      if (!catalogs.has(id)) catalogs.set(id, api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}${catalogs.size ? "" : "&refresh=true"}`, undefined, id)
+        .then((catalog) => {
+          status.catalogWarning ||= catalog.warning;
+          if (id === org) pluginCatalogs.set(indexedSource.id, catalog);
+          return catalog;
+        }, (error) => ({ error })));
+      return catalogs.get(id);
+    };
+    for (const plugin of plugins) {
+      const of = plugin.organization?.id ?? org;
+      try {
+        if (indexedSource && plugin.source_category === indexedSource.id) {
+          const indexedResult = await indexedCatalog(of);
           if (indexedResult.error) throw indexedResult.error;
           if (indexedResult.warning) status.unchecked++;
           else count(plugin, indexedResult.updates[plugin.id], indexedResult.blocked_updates?.[plugin.id]);
           continue;
         }
-        const result = await api("POST", pluginPath(plugin) + "/check", undefined, org);
+        const result = await api("POST", pluginPath(plugin) + "/check", undefined, of);
         count(plugin, result.latest_version, result.blocked_update);
       } catch (error) {
-        status.errors.push(`${plugin.name}: ${error.message || String(error)}`);
+        status.errors.push(`${name(plugin)}: ${error.message || String(error)}`);
       } finally {
         status.completed++;
         renderInPlace();
@@ -7423,9 +7440,23 @@ function pluginBadge() {
   return pluginBadgeNode;
 }
 const ofCurrentOrg = (entry) => entry.organization.id === currentOrg;
+// The page shows the updates of all organizations in which the person may manage plugins, unless the person chose only
+// the selected one.
+const updateInScope = (entry) => !S.ui.pluginUpdatesHere || ofCurrentOrg(entry);
+// Organizations often have the same plugin. One row installs the same update in all of them, except where it replaces edits.
+function groupUpdates(updates) {
+  const groups = new Map();
+  for (const update of updates) {
+    const key = JSON.stringify([update.id, update.name, update.source, update.installed, update.version, update.sha256, update.edited ? update.organization.id : ""]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(update);
+  }
+  return [...groups.values()].sort(([a], [b]) => a.name.localeCompare(b.name));
+}
+const organizationNames = (entries) => entries.map((entry) => entry.organization.name).join(", ");
 function drawPluginBadge() {
   if (!pluginBadgeNode) return;
-  const count = (pendingPlugins?.updates.filter(ofCurrentOrg).length ?? 0) + (pendingPlugins?.steps.length ?? 0);
+  const count = (pendingPlugins ? groupUpdates(pendingPlugins.updates.filter(updateInScope)).length : 0) + (pendingPlugins?.steps.length ?? 0);
   pluginBadgeNode.textContent = count || "";
   pluginBadgeNode.hidden = !count;
   pluginBadgeNode.title = count ? tr("Plugin updates, and approvals that updates wait for") : "";
@@ -7449,20 +7480,20 @@ let pluginUpdating = null;
 function drawPluginsPage() {
   if (["plugins", "provider-plugins", "exporter-plugins"].includes(parts()[1])) renderInPlace();
 }
-async function updatePlugins(updates) {
+// `reviewed` has the differences that the person saw for the first of them.
+async function updatePlugins(updates, reviewed) {
   if (pluginUpdating?.running || pluginUpdateCheck?.running) return;
   const run = pluginUpdating = { running: true, completed: 0, total: updates.length, updated: [], errors: [] };
   drawPluginsPage();
-  // Another organization can be selected while this runs.
-  const names = new Map(updates.map((update) => [update, S.plugins.find((p) => p.id === update.id)?.name || update.id]));
+  const several = new Set(pendingPlugins?.updates.map((update) => update.organization.id)).size > 1;
   for (const update of updates) {
-    const name = names.get(update);
+    const name = several ? tr`${update.name} in ${update.organization.name}` : update.name;
     try {
       const selection = update.sha256 ? `&version=${encodeURIComponent(update.version)}&sha256=${encodeURIComponent(update.sha256)}` : "";
       const path = `/api/plugins/${encodeURIComponent(update.id)}`;
       const preview = await api("GET", `${path}/preview?operation=update${selection}`, undefined, update.organization.id);
       if (preview.edited) throw new Error(tr("Somebody edited this plugin. Review the update first."));
-      if (preview.version !== update.version) throw new Error(tr("The available version changed. Check for updates again."));
+      if (preview.version !== update.version || (reviewed !== undefined && preview.diff !== reviewed)) throw new Error(tr("The available version changed. Check for updates again."));
       await api("POST", `${path}/update`, { version: preview.version, token: preview.token }, update.organization.id);
       run.updated.push(name);
     } catch (error) { run.errors.push({ id: update.id, organization: update.organization.id, message: `${name}: ${error.message || String(error)}` }); }
@@ -7481,10 +7512,14 @@ async function updatePlugins(updates) {
   if (run.updated.length) toast(run.updated.length === 1 ? tr`${run.updated[0]} updated` : tr`${run.updated.length} plugins updated`);
 }
 
-function updateEffect(update) {
-  if (!update.kind) return null;
-  if (update.kind === "exporter") return trn(update.destinations.length, "If it needs new access, confirm {0} destination again", "If it needs new access, confirm {0} destinations again", update.destinations.length);
-  return tr("Pauses until you approve it again");
+function updateEffect(updates) {
+  const used = updates.filter((update) => update.kind);
+  if (!used.length) return null;
+  if (used[0].kind === "exporter") {
+    const count = used.reduce((sum, update) => sum + update.destinations.length, 0);
+    return trn(count, "If it needs new access, confirm {0} destination again", "If it needs new access, confirm {0} destinations again", count);
+  }
+  return used.length < updates.length ? tr`Pauses in ${organizationNames(used)} until you approve it again` : tr("Pauses until you approve it again");
 }
 
 // Opens something that belongs to one organization, which may not be the selected one.
@@ -7549,8 +7584,14 @@ function pendingSections(shows) {
   if (!pendingPlugins) return [];
   const installed = (id) => S.plugins.find((p) => p.id === id);
   const steps = pendingPlugins.steps.filter((step) => shows((ofCurrentOrg(step) && installed(step.id)) || step));
-  const updates = pendingPlugins.updates.filter((update) => ofCurrentOrg(update) && installed(update.id) && shows(installed(update.id)));
-  const blocked = pendingPlugins.blocked.filter((entry) => ofCurrentOrg(entry) && installed(entry.id) && shows(installed(entry.id)));
+  // The kind and the name decide what the page shows, also for plugins of other organizations.
+  const shown = (entry) => shows((ofCurrentOrg(entry) && installed(entry.id)) || { ...entry, kind: entry.plugin_kind });
+  const listed = (entries) => entries.filter((entry) => updateInScope(entry) && shown(entry));
+  const everywhere = new Set([...pendingPlugins.updates, ...pendingPlugins.blocked].filter(shown).map((entry) => entry.organization.id));
+  // A choice stays visible while it limits the list and the check.
+  const choice = S.orgs.length > 1 && (!!S.ui.pluginUpdatesHere || [...everywhere].some((id) => id !== currentOrg));
+  const all = listed(pendingPlugins.updates), updates = groupUpdates(all);
+  const blocked = [...new Map(listed(pendingPlugins.blocked).map((entry) => [`${entry.name}: ${blockedUpdate(entry)}`, entry])).keys()];
   const running = !!pluginUpdating?.running;
   const busy = running || !!pluginUpdateCheck?.running;
   const heading = (title, count, note, action) => h("div", { class: "row plugin-pending-head" }, h("h2", {}, title), h("span", { class: "badge" }, String(count)), h("span", { class: "muted small" }, note), h("span", { class: "spacer" }), action);
@@ -7564,23 +7605,26 @@ function pendingSections(shows) {
     h("div", { class: "plugin-list" }, steps.map((step) => row(installed(step.id), step.name,
       [step.kind === "exporter" ? tr`Version ${displayVersion(step.version)} needs new access for the destination “${step.destination.name || step.name}”` : tr`Version ${displayVersion(step.version)} needs your approval`, " · ", h("b", {}, step.organization.name)],
       null, [h("span", { class: "pill warn" }, tr("Paused")), stepActions(step)])))));
-  if (updates.length || blocked.length || running) {
+  if (updates.length || blocked.length || running || choice) {
     // An update replaces the edits of a person, so it needs a look first.
-    const safe = updates.filter((update) => !installed(update.id).is_modified);
+    const safe = all.filter((update) => !update.edited);
+    const scope = choice ? h("nav", { class: "seg", "aria-label": tr("Organizations to update") }, [[true, S.orgs.find((org) => org.id === currentOrg)?.name ?? tr("This organization")], [false, tr("All organizations")]].map(([here, label]) =>
+      h("button", { class: !!S.ui.pluginUpdatesHere === here ? "on" : "", "aria-pressed": String(!!S.ui.pluginUpdatesHere === here), onclick: () => { S.ui.pluginUpdatesHere = here; drawPluginBadge(); drawPendingPlugins?.(); } }, label))) : null;
     sections.push(h("section", { class: "plugin-pending" },
       heading(tr("Updates"), updates.length, running ? tr`Updating ${Math.min(pluginUpdating.completed + 1, pluginUpdating.total)} of ${pluginUpdating.total}…` : pendingPlugins.verified_at ? tr`Catalog from ${fmtTime(pendingPlugins.verified_at)}` : "",
-        safe.length > 1 ? button(tr`Update all ${safe.length}`, () => updatePlugins(safe), "primary") : null),
-      updates.length ? h("div", { class: "plugin-list" }, updates.map((update) => {
-        const plugin = installed(update.id);
-        const review = () => previewPlugin(plugin, "update", update.sha256 ? update : null);
-        const edited = plugin.is_modified ? tr("You edited this plugin. The update replaces your changes.") : null;
-        return row(plugin, plugin.name, [pluginKindLabel(plugin.kind), " · ", displayVersion(plugin.version), " → ", h("b", {}, displayVersion(update.version))],
-          [edited, updateEffect(update)].filter(Boolean).join(" ") || null,
-          edited ? [button(tr("Review"), review)] : [button(tr("Changes"), review, "ghost"), button(tr("Update"), () => updatePlugins([update]))]);
-      })) : null,
-      blocked.map((entry) => h("p", { class: "muted small" }, `${installed(entry.id).name}: ${blockedUpdate(entry)}`))));
+        [scope, groupUpdates(safe).length > 1 ? button(tr`Update all ${groupUpdates(safe).length}`, () => updatePlugins(groupUpdates(safe).flat()), "primary") : null]),
+      updates.length ? h("div", { class: "plugin-list" }, updates.map((group) => {
+        const [update] = group;
+        const plugin = { id: update.id, name: update.name, homepage: update.homepage, is_modified: update.edited };
+        const review = () => previewPlugin(plugin, "update", update, group);
+        const edited = update.edited ? tr("You edited this plugin. The update replaces your changes.") : null;
+        return row(plugin, plugin.name, [pluginKindLabel(update.plugin_kind), " · ", displayVersion(update.installed), " → ", h("b", {}, displayVersion(update.version)), choice && !S.ui.pluginUpdatesHere ? [" · ", organizationNames(group)] : null],
+          [edited, updateEffect(group)].filter(Boolean).join(" ") || null,
+          edited ? [button(tr("Review"), review)] : [button(tr("Changes"), review, "ghost"), button(tr("Update"), () => updatePlugins(group))]);
+      })) : running || blocked.length ? null : h("p", { class: "muted" }, tr("No updates in this organization")),
+      blocked.map((message) => h("p", { class: "muted small" }, message))));
   }
-  const errors = running ? [] : (pluginUpdating?.errors ?? []).filter(({ id, organization }) => organization === currentOrg && pendingPlugins.updates.some((update) => update.id === id && ofCurrentOrg(update)));
+  const errors = running ? [] : (pluginUpdating?.errors ?? []).filter(({ id, organization }) => pendingPlugins.updates.some((update) => update.id === id && update.organization.id === organization && updateInScope(update)));
   if (errors.length) sections.push(h("div", { class: "notice", role: "alert" },
     h("p", {}, tr("Some plugins were not updated.")), h("ul", {}, errors.map(({ message }) => h("li", {}, message)))));
   return sections;
@@ -7697,7 +7741,7 @@ const pluginButton = (label, action, cls = "") => h("button", { class: `btn sm $
 
 function pluginActions() {
   return h("div", { class: "row" },
-    h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !!pluginUpdating?.running || !S.plugins.some(pluginCheckable), onclick: () => checkAllPluginUpdates().catch(fail) },
+    h("button", { class: "btn sm", disabled: !!pluginUpdateCheck?.running || !!pluginUpdating?.running || !(S.orgs.length > 1 || S.plugins.some(pluginCheckable)), onclick: () => checkAllPluginUpdates().catch(fail) },
       pluginUpdateCheck?.running ? tr("Checking for updates…") : tr("Check for updates")),
     pluginButton(tr("Manage sources"), managePluginSources),
     pluginButton(tr("Add from URL"), (opener) => {
@@ -7754,6 +7798,8 @@ function pluginsSettings(type = "", focus = "") {
         await refreshPlugins([message, blocked].filter(Boolean).join(" · "));
       }] : null,
       p.is_modified ? [tr("Reset"), () => previewPlugin(p, "reset")] : null,
+      // Other plugins have a source that every organization can install them from.
+      S.orgs.length > 1 && isInvoiceCollector(p) && (p.is_modified || !(p.source_file || (p.source_url && p.source_url !== "demo"))) ? [tr("Copy to another organization"), () => copyPlugin(p)] : null,
       [tr("Delete"), () => deletePlugin(p), "danger"],
     ].filter(Boolean);
     return h("button", { class: "icon-btn", title: tr("More actions"), "aria-label": tr`More actions for ${p.name}`, onclick: (event) => {
@@ -7872,9 +7918,9 @@ function pluginsSettings(type = "", focus = "") {
     drawInstalled();
     drawAvailable();
   });
-  // Its numbers are about the organization that was checked.
-  const checked = pluginUpdateCheck?.org === currentOrg ? pluginUpdateCheck : null;
-  const blockedElsewhere = (checked?.blocked ?? []).filter(({ id }) => !pendingPlugins?.blocked.some((entry) => entry.id === id && ofCurrentOrg(entry)));
+  // Its numbers are about the organization that was checked, unless all were.
+  const checked = pluginUpdateCheck && (pluginUpdateCheck.org ?? currentOrg) === currentOrg ? pluginUpdateCheck : null;
+  const blockedElsewhere = (checked?.blocked ?? []).filter(({ id, organization }) => !pendingPlugins?.blocked.some((entry) => entry.id === id && entry.organization.id === (organization?.id ?? currentOrg)));
   const wrap = h("div", { class: "content plugins-page" },
     h("div", { class: "row plugin-toolbar" },
       h("nav", { class: "seg", "aria-label": tr("Plugin type") }, [["", tr("All")], ...Object.entries(PLUGIN_TYPES)].map(([id, label]) =>
@@ -7905,26 +7951,45 @@ function pluginsSettings(type = "", focus = "") {
   return wrap;
 }
 
-async function previewPlugin(plugin, operation, selected) {
-  const path = pluginPath(plugin), org = currentOrg;
-  const selection = selected ? `&version=${encodeURIComponent(selected.version)}&sha256=${encodeURIComponent(selected.sha256)}` : "";
+function copyPlugin(plugin) {
+  const org = currentOrg, others = S.orgs.filter((other) => other.id !== org);
+  const target = sel(others[0].id, others.map((other) => [other.id, other.name]), { "aria-label": tr("Organization") });
+  const copy = (to, token) => api("POST", pluginPath(plugin) + "/copy", { organization: to.id, token }, org);
+  const done = async (to) => { await loadPendingPlugins({ changed: true }).catch(fail); toast(tr`${plugin.name} copied to ${to.name}`); };
+  modal(tr`Copy ${plugin.name}`, [field(tr("Organization"), target), h("p", { class: "muted small" }, tr("Integrations, keys and approvals are not copied."))], [{ label: tr("Copy"), class: "primary", onclick: async () => {
+    const to = others.find((other) => other.id === target.value);
+    const { replace } = await copy(to);
+    if (!replace) return done(to);
+    modal(tr`Replace ${plugin.name} in ${to.name}?`, [
+      h("p", { class: "muted" }, replace.edited ? tr("This organization already has the plugin and edited it. The copy replaces it with these changes.") : tr("This organization already has the plugin. The copy replaces it with these changes.")),
+      pluginDiff(replace.diff),
+    ], [{ label: tr("Replace"), class: "primary", onclick: async () => { await copy(to, replace.token); await done(to); } }], true);
+  } }]);
+}
+
+async function previewPlugin(plugin, operation, selected, group = []) {
+  const path = pluginPath(plugin), org = selected?.organization?.id ?? currentOrg;
+  const selection = selected?.sha256 ? `&version=${encodeURIComponent(selected.version)}&sha256=${encodeURIComponent(selected.sha256)}` : "";
   const preview = await api("GET", path + "/preview?operation=" + operation + selection, undefined, org);
   const updating = operation === "update";
   const title = updating ? tr`Update ${plugin.name} to ${displayVersion(preview.version)}` : tr`Reset ${plugin.name}`;
-  const diff = h("pre", { class: "log mono plugin-diff" }, preview.diff.split("\n").map((line) =>
-    h("span", { class: line.startsWith("+ ") ? "plugin-added" : line.startsWith("- ") ? "plugin-removed" : "" }, line + "\n")));
   modal(title, [
     h("p", { class: "muted" }, updating && !plugin.is_modified
       ? tr("Review the changes to the installed definition.")
       : tr("Applying this change replaces your local edits.")),
-    diff,
-  ], [{ label: updating ? tr("Update") : tr("Reset"), class: "primary", onclick: async () => {
+    updating && group.length && S.orgs.length > 1 ? h("p", {}, tr`Updates it in: ${organizationNames(group)}`) : null,
+    pluginDiff(preview.diff),
+  ].filter(Boolean), [{ label: updating ? tr("Update") : tr("Reset"), class: "primary", onclick: async () => {
+    if (group.length > 1) return updatePlugins(group, preview.diff);
     if (updating) {
       await api("POST", path + "/update", { version: preview.version, token: preview.token }, org);
     } else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token), undefined, org);
     await refreshPlugins(updating ? tr("Plugin updated") : tr("Plugin reset"));
   } }], true);
 }
+
+const pluginDiff = (diff) => h("pre", { class: "log mono plugin-diff" }, diff.split("\n").map((line) =>
+  h("span", { class: line.startsWith("+ ") ? "plugin-added" : line.startsWith("- ") ? "plugin-removed" : "" }, line + "\n")));
 
 async function managePluginSources() {
   // Sources may have changed in another tab or since the settings page loaded.

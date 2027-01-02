@@ -1034,9 +1034,8 @@ pub async fn install_selected(
             .compatible(&catalog_index::host_version())
             .context("No compatible official plugin release")?;
         release.ensure_selected(request.version.as_deref(), request.sha256.as_deref())?;
-        let client = store.official_plugins.client()?;
         (
-            plugin.download(&client, release).await?,
+            store.official_plugins.package(plugin, release).await?,
             release.location().to_owned(),
         )
     } else {
@@ -1219,6 +1218,73 @@ pub fn reset(store: &Store, org: &str, id: &str, token: Option<&str>) -> Result<
         reset.latest_version.clone_from(&current.latest_version);
         *current = reset.clone();
         Ok(reset)
+    })
+}
+
+/// The result of copying a plugin to another organization.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Copied {
+    Plugin(Box<PluginEntry>),
+    /// That organization has a plugin with this package ID. Nothing changes before a person has
+    /// seen the differences and confirmed them with the token.
+    Replace(Preview),
+}
+
+/// Copies a plugin that a person wrote or edited, because no source has it. Settings, keys and
+/// approvals stay behind.
+pub fn copy(store: &Store, org: &str, id: &str, to: &str, token: Option<&str>) -> Result<Copied> {
+    store.try_update(|state| {
+        ensure_installed(id)?;
+        ensure_organization(state, to)?;
+        anyhow::ensure!(org != to, "Choose another organization");
+        let plugin = state.plugins.get(org, id);
+        let plugin = plugin.context("Plugin no longer exists")?.clone();
+        let own = plugin.source_file.is_empty() && matches!(&*plugin.source_url, "" | "demo");
+        if !package::is_collector(&plugin.definition) || !(own || plugin.is_modified) {
+            bail!("Install this plugin from its source in the other organization");
+        }
+        let mut copy = PluginEntry {
+            org_id: to.into(),
+            updated_at: Utc::now(),
+            ..plugin
+        };
+        // Somebody can have a variant with the same package ID next to a plugin from a source.
+        let same = |entry: &&PluginEntry| entry.definition["id"] == copy.definition["id"];
+        let same: Vec<_> = state.plugins.of(to).filter(same).cloned().collect();
+        let twin = same.iter().find(|entry| entry.id == copy.id);
+        let existing = match (&same[..], twin) {
+            ([], _) => {
+                let copy = insert(&mut state.plugins, to, copy);
+                return Ok(Copied::Plugin(Box::new(copy)));
+            }
+            (_, Some(existing)) | ([existing], None) => existing,
+            _ => bail!("The other organization has several plugins with this ID. Edit or delete them there first"),
+        };
+        if package::is_wasm(&existing.definition) {
+            bail!("Install this plugin from its source in the other organization");
+        }
+        ensure_installed(&existing.id)?;
+        package::ensure_same_package(&existing.definition, &copy.definition)?;
+        if existing.definition == copy.definition {
+            bail!("The other organization already has this version of the plugin");
+        }
+        let Some(token) = token else {
+            let (before, after) = (Some(&existing.definition), Some(&copy.definition));
+            let mut diff = String::new();
+            append_diff("", before, after, &mut diff);
+            return Ok(Copied::Replace(Preview {
+                token: preview_token(existing, &copy.definition),
+                version: copy.version,
+                diff,
+                edited: existing.is_modified,
+            }));
+        };
+        verify_preview(existing, &copy.definition, Some(token))?;
+        crate::supplier::service::ensure_replaceable(store, existing)?;
+        copy.id.clone_from(&existing.id);
+        *find_mut(&mut state.plugins, to, &existing.id)? = copy.clone();
+        Ok(Copied::Plugin(Box::new(copy)))
     })
 }
 
@@ -1559,8 +1625,7 @@ async fn preview_official(
         .update(&installed.version)
         .context("There is no compatible update")?;
     release.ensure_selected(version, sha256)?;
-    let client = store.official_plugins.client()?;
-    let package = plugin.download(&client, release).await?;
+    let package = store.official_plugins.package(plugin, release).await?;
     let mut diff = String::new();
     append_diff(
         "",
