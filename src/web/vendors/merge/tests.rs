@@ -113,6 +113,7 @@ async fn everything_moves_and_the_inbox_stays() {
         b.domains = vec!["ACME.example".into(), "acme.test".into()];
         b.sender_addresses = vec!["bills@acme.test".into()];
         b.profile.vat_id = "ATU1".into();
+        b.auto_accept_declined = true;
         (b.other_names, b.acceptance) = (vec!["Acme Old".into()], Acceptance::AutoAccepted);
         b.mail_decisions = vec![Decision {
             id: "d".into(),

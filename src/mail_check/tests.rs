@@ -1,6 +1,6 @@
 use super::*;
 
-fn read(text: &str) -> Extraction {
+pub(crate) fn read(text: &str) -> Extraction {
     Extraction {
         status: TextStatus::Extracted,
         text: text.replace("=== page ===\n", "\u{c}"),
@@ -412,7 +412,7 @@ fn a_dated_title_above_an_invoice_is_no_letterhead() {
     }
 }
 
-mod intake {
+pub(crate) mod intake {
     use super::*;
     use crate::model::{Integration, Vendor};
     use crate::runner::{App, ExportJob};
@@ -421,20 +421,21 @@ mod intake {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    const INVOICE: &str = "Rechnung\nRechnungsnummer: 12\nGesamtbetrag 5,00 EUR\n";
+    pub(crate) const INVOICE: &str =
+        "Rechnung\nRechnungsnummer: 12\nRechnungsdatum: 01.12.2026\nGesamtbetrag 5,00 EUR\n";
     const TERMS: &str = "Allgemeine Geschäftsbedingungen\n1. Geltungsbereich\n";
     const CONFIRMATION: &str = "Auftragsbestätigung\nGesamtbetrag 5,00 EUR\n";
 
-    struct Mail {
-        app: Arc<App>,
+    pub(crate) struct Mail {
+        pub app: Arc<App>,
         jobs: tokio::sync::mpsc::UnboundedReceiver<ExportJob>,
-        integration: Integration,
+        pub integration: Integration,
         _directory: tempfile::TempDir,
     }
 
     impl Mail {
         /// A mailbox with a vendor whose emails are treated as `acceptance` says.
-        fn new(acceptance: Acceptance) -> Self {
+        pub(crate) fn new(acceptance: Acceptance) -> Self {
             let directory = tempfile::tempdir().unwrap();
             let store = Arc::new(crate::store::Store::open(directory.path()).unwrap());
             let (app, jobs) = App::new(store.clone(), true);
@@ -443,6 +444,8 @@ mod intake {
                 state.vendors.push(Vendor {
                     id: "acme".into(),
                     domains: vec!["example.com".into()],
+                    sender_addresses: vec!["billing@example.com".into()],
+                    usual_payment: Some(crate::invoice_details::PaymentMethod::Transfer),
                     acceptance,
                     ..Vendor::new(&org, "Acme")
                 });
@@ -461,7 +464,7 @@ mod intake {
         }
 
         /// One email with these attachments. The PDFs hold the name, so each one is different.
-        fn receive(&self, names: &[&str]) {
+        pub(crate) fn receive(&self, names: &[&str]) {
             let parts: String = names
                 .iter()
                 .map(|name| {
@@ -511,18 +514,18 @@ mod intake {
             self.app.store.xml_path(&self.doc(name).pdf_file).is_file()
         }
 
-        fn doc(&self, name: &str) -> Document {
+        pub(crate) fn doc(&self, name: &str) -> Document {
             self.app.store.read(|state| {
                 let mut docs = state.documents.iter();
                 docs.find(|doc| doc.file_name() == name).unwrap().clone()
             })
         }
 
-        fn check(&self, name: &str) -> MailCheck {
+        pub(crate) fn check(&self, name: &str) -> MailCheck {
             self.doc(name).email.unwrap().check.unwrap()
         }
 
-        fn save(&self, name: &str, text: Extraction) {
+        pub(crate) fn save(&self, name: &str, text: Extraction) {
             let doc = self.doc(name);
             let store = &self.app.store;
             store
@@ -531,11 +534,16 @@ mod intake {
             settle_now(&self.app);
         }
 
-        fn exports(&mut self) -> usize {
+        pub(crate) fn exports(&mut self) -> usize {
             std::iter::from_fn(|| self.jobs.try_recv().ok()).count()
         }
 
-        async fn ask(&self, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+        pub(crate) async fn ask(
+            &self,
+            method: &str,
+            uri: &str,
+            body: Value,
+        ) -> (StatusCode, Value) {
             let request = Request::builder()
                 .method(method)
                 .uri(uri)
@@ -586,40 +594,40 @@ mod intake {
             crate::type_check::open(&doc),
             Some(crate::type_check::Open::Question)
         );
-        assert_eq!(doc.status, DocStatus::Accepted);
-        // What the export worker does with the job of Auto Accept.
-        assert_eq!(mail.exports(), 1);
-        crate::type_check::export_waits(&mail.app.store, &doc.id);
+        assert_eq!(doc.status, DocStatus::Pending);
+        assert!(!mail.check("a.pdf").hold.is_empty());
         let path = format!("/api/documents/{}/type", doc.id);
         let (status, _) = mail.ask("POST", &path, json!({"type": "refund"})).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(mail.exports(), 1, "It is sent after the answer");
+        assert_eq!(mail.doc("a.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.exports(), 0, "A person accepts it");
     }
 
     #[tokio::test]
     async fn an_invoice_with_another_iban_waits_for_a_person() {
         const SAVED: &str = "AT61 1904 3002 3457 3201";
         const OTHER: &str = "DE89 3704 0044 0532 0130 00";
-        let numbered = |number: &str| INVOICE.replace("12", number);
+        let numbered = |number: &str| INVOICE.replace("nummer: 12", &format!("nummer: {number}"));
         let with =
             |number: &str, ibans: &str| read(&format!("{}\nIBAN: {ibans}\n", numbered(number)));
         let mut mail = Mail::new(Acceptance::AutoAccepted);
         mail.receive(&["first.pdf", "same.pdf", "other.pdf", "both.pdf", "none.pdf"]);
-        // Without a saved IBAN, there is nothing to compare.
+        // Without a saved IBAN, nobody knows whether this one is right.
         mail.save("first.pdf", with("21", OTHER));
-        assert_eq!(mail.doc("first.pdf").status, DocStatus::Accepted);
         mail.ask("PATCH", "/api/vendors/acme", json!({"iban": SAVED}))
             .await;
         mail.save("same.pdf", with("22", SAVED));
         mail.save("other.pdf", with("23", OTHER));
         mail.save("both.pdf", with("24", &format!("{OTHER}\nIBAN: {SAVED}")));
         mail.save("none.pdf", read(&numbered("25")));
-        for name in ["same.pdf", "both.pdf", "none.pdf"] {
+        for name in ["same.pdf", "none.pdf"] {
             assert_eq!(mail.doc(name).status, DocStatus::Accepted, "{name}");
         }
-        assert_eq!(mail.doc("other.pdf").status, DocStatus::Pending);
-        assert_eq!(mail.check("other.pdf").verdict, Verdict::Invoice);
-        assert_eq!(mail.exports(), 4);
+        for name in ["first.pdf", "other.pdf", "both.pdf"] {
+            assert_eq!(mail.doc(name).status, DocStatus::Pending, "{name}");
+            assert_eq!(mail.check(name).verdict, Verdict::Invoice);
+        }
+        assert_eq!(mail.exports(), 2);
 
         // Turning Auto Accept on again does not take it either, also after an older check.
         let auto = json!({"acceptance": "auto_accepted"});
@@ -634,7 +642,7 @@ mod intake {
             let (_, body) = mail.ask("PATCH", "/api/vendors/acme", auto.clone()).await;
             assert_eq!(
                 (&body["accepted"], &body["other_iban"]),
-                (&json!(0), &json!(1))
+                (&json!(0), &json!(3))
             );
         }
         assert_eq!(mail.exports(), 0);
@@ -647,8 +655,8 @@ mod intake {
         let (status, _) = mail.ask("PATCH", "/api/vendors/acme", update(&saved)).await;
         assert_eq!(status, StatusCode::OK);
         let (_, body) = mail.ask("PATCH", "/api/vendors/acme", auto).await;
-        assert_eq!(body["accepted"], 1);
-        assert_eq!(mail.exports(), 1);
+        assert_eq!(body["accepted"], 3);
+        assert_eq!(mail.exports(), 3);
     }
 
     #[tokio::test]
@@ -679,8 +687,14 @@ mod intake {
         assert_eq!(body["accepted"], 0);
         assert_eq!(body["other_iban"], 1, "only the scan, not the terms");
         assert_eq!(body["waiting"], 3);
-        mail.save("later.pdf", read(&other.replace("12", "13")));
-        mail.save("same.pdf", read(&INVOICE.replace("12", "14")));
+        mail.save(
+            "later.pdf",
+            read(&other.replace("nummer: 12", "nummer: 13")),
+        );
+        mail.save(
+            "same.pdf",
+            read(&INVOICE.replace("nummer: 12", "nummer: 14")),
+        );
         assert_eq!(mail.doc("later.pdf").status, DocStatus::Pending);
         assert!(mail.check("later.pdf").by_person);
         assert_eq!(mail.doc("same.pdf").status, DocStatus::Accepted);
@@ -692,7 +706,7 @@ mod intake {
         let mut mail = Mail::new(Acceptance::AutoAccepted);
         mail.receive(&["a.pdf", "b.pdf"]);
         mail.save("a.pdf", read(INVOICE));
-        mail.save("b.pdf", read(&INVOICE.replace("12", "13")));
+        mail.save("b.pdf", read(&INVOICE.replace("nummer: 12", "nummer: 13")));
         assert_eq!(mail.exports(), 2);
     }
 
@@ -754,13 +768,16 @@ mod intake {
         for name in ["terms.pdf", "letter.pdf", "later.pdf"] {
             assert_eq!(mail.doc(name).status, DocStatus::Pending, "{name}");
         }
-        mail.save("later.pdf", read(&INVOICE.replace("12", "13")));
+        mail.save(
+            "later.pdf",
+            read(&INVOICE.replace("nummer: 12", "nummer: 13")),
+        );
         assert_eq!(mail.doc("later.pdf").status, DocStatus::Accepted);
         assert_eq!(mail.exports(), 1);
     }
 
     #[tokio::test]
-    async fn auto_accept_can_wait_for_much_higher_invoices() {
+    async fn auto_accept_waits_for_much_higher_invoices() {
         let mut mail = Mail::new(Acceptance::AutoAccepted);
         let read = |month: u32, total: &str| {
             read(&format!(
@@ -774,27 +791,14 @@ mod intake {
             mail.save(&name, read(month, "50,00"));
             assert_eq!(mail.doc(&name).status, DocStatus::Accepted);
         }
-        // Without the setting, it is only a notice.
         mail.receive(&["6.pdf"]);
         mail.save("6.pdf", read(6, "90,00"));
-        assert_eq!(mail.doc("6.pdf").status, DocStatus::Accepted);
-
-        let path = format!("/api/orgs/{}", mail.integration.org_id);
-        let (status, _) = mail
-            .ask("PATCH", &path, json!({"price_notice_percent": 3}))
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        let holds = json!({"price_notice_holds": true, "price_notice_percent": 50});
-        let (status, _) = mail.ask("PATCH", &path, holds).await;
-        assert_eq!(status, StatusCode::OK);
-        mail.receive(&["7.pdf"]);
-        mail.save("7.pdf", read(7, "140,00"));
-        assert_eq!(mail.doc("7.pdf").status, DocStatus::Pending);
-        assert_eq!(mail.exports(), 6);
+        assert_eq!(mail.doc("6.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.exports(), 5);
         let (_, docs) = mail.ask("GET", "/api/documents", Value::Null).await;
         let mut docs = docs.as_array().unwrap().iter();
         let doc = docs.find(|doc| doc["status"] == "pending").unwrap();
-        assert_eq!(doc["price_notice"]["percent"], 180, "{doc}");
+        assert_eq!(doc["price_notice"]["percent"], 80, "{doc}");
 
         // Turning Auto Accept on again does not take it either.
         let auto = json!({"acceptance": "auto_accepted"});
@@ -804,7 +808,7 @@ mod intake {
             (&json!(0), &json!(1))
         );
         settle_now(&mail.app);
-        assert_eq!(mail.doc("7.pdf").status, DocStatus::Pending);
+        assert_eq!(mail.doc("6.pdf").status, DocStatus::Pending);
         // While a person corrects it, it is not accepted.
         mail.receive(&["8.pdf"]);
         mail.save("8.pdf", read(8, "500,00"));
@@ -817,8 +821,8 @@ mod intake {
         let off = json!({"price_notice": "off"});
         mail.ask("PATCH", "/api/vendors/acme", off).await;
         settle_now(&mail.app);
-        assert_eq!(mail.doc("7.pdf").status, DocStatus::Accepted);
-        assert!(!mail.doc("7.pdf").accepted_by_person);
+        assert_eq!(mail.doc("6.pdf").status, DocStatus::Accepted);
+        assert!(!mail.doc("6.pdf").accepted_by_person);
     }
 
     #[tokio::test]
@@ -847,7 +851,7 @@ mod intake {
     }
 
     const CONFIRMED: &str =
-        "Muster GmbH\n\nAuftragsbestätigung\n\nRechnungsnummer: 4711\nGesamtbetrag   119,00 EUR\n";
+        "Muster GmbH\n\nAuftragsbestätigung\n\nRechnungsnummer: 4711\nRechnungsdatum: 01.12.2026\nGesamtbetrag   119,00 EUR\n";
     const REMINDER: &str =
         "Muster GmbH\n\nMahnung\n\nRechnungsnummer: 4711\nGesamtbetrag   119,00 EUR\n";
 
@@ -1171,8 +1175,11 @@ mod intake {
             ("two.pdf", "application/pdf", b"%PDF-1.7 two"),
             ("three.xml", "text/xml", &xml[..]),
         ];
-        for (text, exported) in [("Rechnung INV-77\nSumme 120,00", false), ("Hinweise", true)] {
+        for (text, exported) in [("Rechnung\nRechnungsnummer: INV-77\nRechnungsdatum: 01.12.2026\nGesamtbetrag 120,00 EUR", false), ("Hinweise", true)] {
             let mut mail = Mail::new(Acceptance::AutoAccepted);
+            mail.app.store.update(|state| {
+                state.vendors[0].profile.iban = "AT611904300234573201".into();
+            });
             mail.receive_files(&files);
             mail.save("three.xml", with_data("INV-77 120.00"));
             // The PDFs are not read yet.
@@ -1182,7 +1189,8 @@ mod intake {
             let check = mail.check("three.xml");
             assert_eq!(check.verdict == Verdict::Invoice, exported, "{check:?}");
             // Either the PDF or the XML, and never both.
-            assert_eq!(mail.exports(), 1);
+            let other = mail.check("two.pdf");
+            assert_eq!(mail.exports(), 1, "{check:?} {other:?}");
         }
     }
 

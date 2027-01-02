@@ -33,7 +33,7 @@ mod keys;
 mod mcp_tests;
 mod missing_totals;
 mod notifications;
-mod payment;
+pub(crate) mod payment;
 mod payment_reminders;
 #[cfg(test)]
 mod payment_tests;
@@ -555,6 +555,7 @@ fn router_with_rescue(
             "/api/vendors/{id}",
             patch(vendors::edit).delete(vendors::remove),
         )
+        .route("/api/vendors/{id}/auto-accept-offer", get(vendors::offer))
         .route(
             "/api/vendors/{id}/merge/{duplicate}",
             get(vendors::merge::review).post(vendors::merge::merge),
@@ -1534,7 +1535,6 @@ fn organization_view(org: &Organization, caller: &Caller) -> Value {
                 "timezone",
                 "overdue_after_days",
                 "price_notice_percent",
-                "price_notice_holds",
                 "created_at",
             ],
         ),
@@ -1642,9 +1642,6 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
             .filter(|percent| *percent == 0 || (5..=1000).contains(percent))
             .ok_or("Enter 0 or a number from 5 to 1000 percent")?;
     }
-    if let Some(holds) = v.get("price_notice_holds").and_then(Value::as_bool) {
-        o.price_notice_holds = holds;
-    }
     if let Some(p) = v.get("export_pattern") {
         o.export_pattern = serde_json::from_value(p.clone()).map_err(|e| e.to_string())?;
     }
@@ -1684,7 +1681,6 @@ async fn org_create(State(web): S, sender: Organizer, Json(v): Json<Value>) -> A
         timezone: String::new(),
         overdue_after_days: 0,
         price_notice_percent: crate::price_notice::PERCENT,
-        price_notice_holds: false,
         export_pattern: ExportPattern::default(),
         created_at: Utc::now(),
     };
@@ -2154,6 +2150,7 @@ async fn docs_status(
                     || (d.status == DocStatus::Accepted && d.accepted_by_person);
                 d.status = b.status.clone();
                 d.accepted_by_person = by_person && b.status == DocStatus::Accepted;
+                d.auto_accepted = false;
                 crate::mail_check::stop_auto_accept(d);
                 crate::same_invoice::stop_accept(d);
             }
@@ -2700,7 +2697,7 @@ async fn doc_patch(
         .flatten()
         .any(|source| source.page().is_some() || *source == FieldSource::Vendor)
     {
-        payment::review_data(&web, &current)?
+        payment::review_data(&web.app.store, &current).map_err(storage_failure)?
     } else {
         Value::Null
     };
@@ -3443,6 +3440,7 @@ async fn upload(
             type_check: None,
             same_invoice: None,
             accepted_by_person: false,
+            auto_accepted: false,
         };
         match web.app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(_) => added += 1,
@@ -5211,6 +5209,7 @@ async fn export_preview(
         type_check: None,
         same_invoice: None,
         accepted_by_person: false,
+        auto_accepted: false,
     });
     let classification = web
         .app

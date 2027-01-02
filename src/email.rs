@@ -590,6 +590,42 @@ pub(crate) fn vendor_of<'a>(
     }
 }
 
+/// Whether a mail server on the way reported that the sender address is probably forged. SPF alone
+/// says little, because it also fails for forwarded emails. A passed check is no proof, because
+/// anyone can write this header.
+fn reported_forged(msg: &mail_parser::Message) -> bool {
+    let raw = msg.headers_raw();
+    let mut reports = raw.filter(|(name, _)| name.eq_ignore_ascii_case("Authentication-Results"));
+    reports.any(|(_, value)| {
+        let value = value.to_ascii_lowercase();
+        // "dkim=fail (reason)"; the first part is the name of the server.
+        let results = |method: &str| -> Vec<String> {
+            let parts = value.split(';').skip(1).filter_map(|part| {
+                let (name, result) = part.split_once('=')?;
+                let word = result
+                    .trim_start()
+                    .split(|c: char| !c.is_ascii_alphabetic());
+                (name.trim() == method).then(|| word.into_iter().next().unwrap_or("").to_owned())
+            });
+            parts.collect()
+        };
+        let dmarc = results("dmarc");
+        if dmarc
+            .iter()
+            .any(|result| ["pass", "fail"].contains(&result.as_str()))
+        {
+            return dmarc.iter().any(|result| result == "fail");
+        }
+        let (dkim, spf) = (results("dkim"), results("spf"));
+        // One valid signature is enough.
+        !dkim.is_empty()
+            && dkim.iter().all(|result| result == "fail")
+            && spf
+                .iter()
+                .any(|result| ["fail", "softfail"].contains(&result.as_str()))
+    })
+}
+
 pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
     let Some(email) = &doc.email else {
         return;
@@ -605,7 +641,9 @@ pub(crate) fn assign_vendor(state: &State, doc: &mut Document) {
             };
             if vendor.acceptance == Acceptance::AutoAccepted {
                 // Accepted once the PDF text shows that it is an invoice, and its IBAN is compared.
-                crate::mail_check::auto_accept(doc, crate::iban_check::Comparison::Unknown, false);
+                if let Some(email) = &mut doc.email {
+                    email.check.get_or_insert_default().auto_accept = true;
+                }
             }
         }
         Err(()) => {
@@ -683,6 +721,7 @@ pub(crate) fn save_message(
         .unwrap_or("")
         .to_string();
     let subject = msg.subject().unwrap_or("").to_string();
+    let forged = reported_forged(&msg);
     let message_id = msg.message_id().unwrap_or("").to_string();
     let date = msg
         .date()
@@ -781,6 +820,7 @@ pub(crate) fn save_message(
                 subject: subject.clone(),
                 message_id: message_id.clone(),
                 forwarded_by: None,
+                forged,
                 check: Some(Default::default()),
             }),
             metadata: file_metadata(&name),
@@ -790,6 +830,7 @@ pub(crate) fn save_message(
             type_check: None,
             same_invoice: None,
             accepted_by_person: false,
+            auto_accepted: false,
         };
         let line = match app.store.store_with_xml(doc, &pdf, xml.as_deref()) {
             Ok(doc) => {
@@ -984,5 +1025,40 @@ mod tests {
             skipped("", &doc),
             "Skipped an attachment: the same file is already saved as R-7 (2026-12-01, ID a1), in the trash"
         );
+    }
+
+    #[test]
+    fn a_reported_failure_marks_the_sender_as_forged() {
+        for (header, forged) in [
+            ("", false),
+            (
+                "Authentication-Results: mx.test; dmarc=fail (p=NONE) header.from=a.test\r\n",
+                true,
+            ),
+            (
+                "Authentication-Results: mx.test;\r\n dkim=pass; spf=fail; dmarc=pass\r\n",
+                false,
+            ),
+            // Forwarded emails fail SPF, and their signature can still be valid.
+            (
+                "Authentication-Results: mx.test; spf=fail; dkim=pass\r\n",
+                false,
+            ),
+            (
+                "Authentication-Results: mx.test; spf=softfail; dkim=none\r\n",
+                false,
+            ),
+            (
+                "authentication-results: mx.test; dkim=FAIL (bad); spf=softfail\r\n",
+                true,
+            ),
+            ("X-Note: dmarc=fail\r\n", false),
+        ] {
+            let raw = format!("{header}From: a@a.test\r\nSubject: Hi\r\n\r\nText\r\n");
+            let msg = mail_parser::MessageParser::default()
+                .parse(raw.as_bytes())
+                .unwrap();
+            assert_eq!(reported_forged(&msg), forged, "{header}");
+        }
     }
 }

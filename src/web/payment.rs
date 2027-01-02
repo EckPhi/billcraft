@@ -414,17 +414,37 @@ pub(super) async fn template_schema(
 
 pub(super) async fn get(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
     let doc = document(&web, &headers, &id)?;
-    Ok(Json(review_data(&web, &doc)?))
+    let data = review_data(&web.app.store, &doc);
+    Ok(Json(data.map_err(storage_failure)?))
 }
 
-pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCode, Json<Value>)> {
-    let setup = config(web, &doc.org_id)?;
+/// Everything that the review of a document shows and suggests. Auto Accept saves the same values.
+pub(crate) fn review_data(store: &crate::store::Store, doc: &Document) -> anyhow::Result<Value> {
+    review_data_with(store, doc, usual_payment(store, doc))
+}
+
+/// How the vendor of the document is usually paid.
+pub(crate) fn usual_payment(
+    store: &crate::store::Store,
+    doc: &Document,
+) -> Option<crate::invoice_details::PaymentMethod> {
+    store.read(|state| {
+        let mut vendors = state.vendors.iter();
+        let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id))?;
+        vendor.usual_payment
+    })
+}
+
+/// The same for a vendor that is usually paid like this.
+pub(crate) fn review_data_with(
+    store: &crate::store::Store,
+    doc: &Document,
+    usual: Option<crate::invoice_details::PaymentMethod>,
+) -> anyhow::Result<Value> {
+    let setup = store.ocr_setup(&doc.org_id)?;
+    let setup = setup.ok_or_else(|| anyhow::anyhow!("Unknown organization"))?;
     let fingerprint = setup.settings.fingerprint();
-    let job = web
-        .app
-        .store
-        .payment_job(&doc.org_id, &doc.pdf_sha256, &fingerprint)
-        .map_err(storage_failure)?;
+    let job = store.payment_job(&doc.org_id, &doc.pdf_sha256, &fingerprint)?;
     let mut job = job.unwrap_or_else(|| Job {
         status: if !setup.settings.enabled {
             "disabled"
@@ -448,7 +468,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         }
         .into();
     }
-    let local_text = web.app.store.pdf_text(doc);
+    let local_text = store.pdf_text(doc);
     if let Ok(crate::pdf_text::PdfText::Read(text)) = &local_text {
         crate::payment::invoice::include_local_payments(&mut job.analysis, text);
     }
@@ -481,7 +501,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
             }
         }
     }
-    let own = web.app.store.org(&doc.org_id).name;
+    let own = store.org(&doc.org_id).name;
     let read = match &local_text {
         Ok(crate::pdf_text::PdfText::Read(text)) => Some(text),
         _ => None,
@@ -518,11 +538,6 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
         let ocr = |page| scanned.contains(&page);
         crate::payment::invoice::suggest_method(found, text, ocr, method.clone());
     }
-    let usual = web.app.store.read(|state| {
-        let mut vendors = state.vendors.iter();
-        let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id))?;
-        vendor.usual_payment
-    });
     // What a person saved stays. Before the text is read, nobody knows whether the document says
     // something else.
     let text_pending = matches!(local_text, Ok(crate::pdf_text::PdfText::Pending));

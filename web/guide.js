@@ -47,6 +47,8 @@ const newStops = () => [
     text: tr("Edit a vendor to choose it, for example direct debit. New invoices then start with it if they say nothing clear.") },
   { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".inbox-list .vendor-block", ".inbox-body .card"), title: tr("Missing fields are marked"),
     text: tr("An open invoice shows which required fields are empty. You can accept it once they are set, including how it is paid.") },
+  { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".auto-accept-offer", ".page-head"), title: tr("Less to click for known vendors"),
+    text: tr("After three invoices of a vendor without a correction, BillCraft offers here to accept the next ones by itself. Anything unusual still waits for you, and says why.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */

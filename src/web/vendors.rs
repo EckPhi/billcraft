@@ -1,8 +1,8 @@
 use super::*;
+use crate::auto_accept::{self, Hold, Outcome};
 use crate::financial::MAX_OTHER_ACCOUNTS;
-use crate::iban_check::Comparison;
 use crate::invoice_details::PaymentMethod;
-use crate::mail_check::{remembered::check_again, Verdict};
+use crate::mail_check::remembered::check_again;
 use crate::missing_invoices::Rhythm;
 use crate::model::{BankAccount, RegisterSource};
 use crate::price_notice::PriceNotice;
@@ -26,11 +26,22 @@ pub(super) async fn list(
 ) -> ApiResult {
     let org = org_of(&web, &headers)?;
     Ok(Json(web.app.store.read(|s| {
+        // Programs can't turn Auto Accept on, so they get no offer.
+        let offers = match &credential {
+            Some(_) => Default::default(),
+            None => auto_accept::offer::offers(s, &org.id),
+        };
         json!(s
             .vendors
             .iter()
             .filter(|vendor| vendor.org_id == org.id)
-            .map(|vendor| view_for(&credential, vendor))
+            .map(|vendor| {
+                let mut value = view_for(&credential, vendor);
+                if offers.contains_key(vendor.id.as_str()) {
+                    value["auto_accept_offer"] = true.into();
+                }
+                value
+            })
             .collect::<Vec<_>>())
     })))
 }
@@ -53,6 +64,8 @@ pub(super) struct VendorInput {
     price_notice: Option<PriceNotice>,
     /// Empty for none.
     usual_payment: Option<String>,
+    /// "Not now" in the offer to turn on Auto Accept.
+    auto_accept_declined: Option<bool>,
 }
 
 impl VendorInput {
@@ -156,6 +169,9 @@ impl VendorInput {
                 }
             };
         }
+        if let Some(declined) = self.auto_accept_declined {
+            vendor.auto_accept_declined = declined;
+        }
         vendor.settle_register_source();
         Ok(())
     }
@@ -193,6 +209,7 @@ fn automation_may(
         || input.sender_addresses.is_some()
         || input.rhythm.is_some()
         || input.price_notice.is_some()
+        || input.auto_accept_declined.is_some()
     {
         return Err(people_only("how invoices of a vendor are checked"));
     }
@@ -272,6 +289,51 @@ pub(super) struct VendorEdit {
     remove_register_source: bool,
 }
 
+/// What Auto Accept did with the invoices that waited in the Inbox when it was turned on.
+#[derive(Default)]
+struct Taken {
+    accepted: Vec<String>,
+    waiting: usize,
+    other_iban: usize,
+    same_invoice: usize,
+    higher_price: usize,
+    /// Anything else unusual, such as a missing value.
+    held: usize,
+}
+
+impl Taken {
+    fn add(&mut self, id: String, outcome: Outcome) {
+        let has = |holds: &[Hold], wanted: &[Hold]| holds.iter().any(|h| wanted.contains(h));
+        let count = match &outcome {
+            Outcome::Accepted => return self.accepted.push(id),
+            Outcome::Waits => &mut self.waiting,
+            Outcome::SameInvoice => &mut self.same_invoice,
+            Outcome::Held(holds) if has(holds, &[Hold::Iban]) => &mut self.other_iban,
+            Outcome::Held(holds) if has(holds, &[Hold::MuchHigher, Hold::HigherThanAll]) => {
+                &mut self.higher_price
+            }
+            Outcome::Held(_) => &mut self.held,
+        };
+        *count += 1;
+    }
+}
+
+/// What a person sees before they turn on Auto Accept for a vendor that gets the offer.
+pub(super) async fn offer(State(web): S, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    let org = org_for_write(&web, &headers)?;
+    let store = web.app.store.clone();
+    let read = move || auto_accept::offer::of(&store, &org.id, &id);
+    let offer = tokio::task::spawn_blocking(read).await.map_err(bad)?;
+    let offer = offer.map_err(storage_failure)?;
+    let offer = offer.ok_or_else(|| {
+        err(
+            StatusCode::NOT_FOUND,
+            "The invoices of this vendor changed. Check them in the Inbox",
+        )
+    })?;
+    Ok(Json(json!(offer)))
+}
+
 pub(super) async fn edit(
     State(web): S,
     headers: HeaderMap,
@@ -294,27 +356,52 @@ pub(super) async fn edit(
         return Err(people_only("how invoices of a vendor are accepted"));
     }
     // Read before the change, because reading texts would hold up everyone else.
-    let ibans: std::collections::HashMap<String, Option<Vec<String>>> =
+    let found: std::collections::HashMap<String, auto_accept::Found> =
         if input.acceptance == Some(Acceptance::AutoAccepted) {
-            let pending: Vec<_> = web.app.store.read(|state| {
-                let docs = state.documents.iter().filter(|doc| {
-                    doc.org_id == org.id
-                        && doc.vendor_id.as_deref() == Some(id.as_str())
-                        && doc.status == DocStatus::Pending
+            let store = web.app.store.clone();
+            let (org, id) = (org.id.clone(), id.clone());
+            // The same change can save how the vendor is paid.
+            let usual = input
+                .profile
+                .usual_payment
+                .as_deref()
+                .map(PaymentMethod::of);
+            let read = move || {
+                let pending: Vec<Document> = store.read(|state| {
+                    let docs = state.documents.iter().filter(|doc| {
+                        doc.org_id == org
+                            && doc.vendor_id.as_deref() == Some(id.as_str())
+                            && doc.status == DocStatus::Pending
+                            && doc.deleted_at.is_none()
+                    });
+                    docs.cloned().collect()
                 });
-                docs.cloned().collect()
-            });
-            let read = |doc: Document| {
-                let ibans = crate::iban_check::of_document(&web.app.store, &doc);
-                (doc.id, ibans)
+                let read = |doc: Document| match usual.map_or_else(
+                    || auto_accept::read(&store, &doc),
+                    |usual| auto_accept::read_with(&store, &doc, usual),
+                ) {
+                    Ok(found) => Some((doc.id, found?)),
+                    Err(error) => {
+                        eprintln!("Could not read the values for Auto Accept: {error:#}");
+                        None
+                    }
+                };
+                pending.into_iter().filter_map(read).collect()
             };
-            pending.into_iter().map(read).collect()
+            tokio::task::spawn_blocking(read).await.map_err(bad)?
         } else {
             Default::default()
         };
     // Auto Accept can wait because of the price.
     let price_changed = input.profile.price_notice.is_some();
-    let (accepted, waiting, other_iban, same_invoice, higher_price) = web
+    let Taken {
+        accepted,
+        waiting,
+        other_iban,
+        same_invoice,
+        higher_price,
+        held,
+    } = web
         .app
         .store
         .update_documents(|state| {
@@ -348,62 +435,32 @@ pub(super) async fn edit(
             if let Some(acceptance) = &input.acceptance {
                 vendor.acceptance = acceptance.clone();
             }
-            let (mut accepted, mut waiting, mut other_iban) = (Vec::new(), 0, 0);
-            let (mut same_invoice, mut higher_price) = (0, 0);
-            let held = if input.acceptance == Some(Acceptance::AutoAccepted)
-                && vendor.price_notice == PriceNotice::On
-            {
-                let mine = |doc: &Document| doc.vendor_id.as_deref() == Some(id.as_str());
-                crate::price_notice::held(state, mine)
-            } else {
-                Default::default()
-            };
+            state.vendors[index] = vendor.clone();
+            let mut taken = Taken::default();
             if name_changed || input.acceptance.is_some() {
-                for doc in state.documents.iter_mut().filter(|doc| {
-                    doc.org_id == org.id && doc.vendor_id.as_deref() == Some(id.as_str())
-                }) {
+                for index in 0..state.documents.len() {
+                    let doc = &mut state.documents[index];
+                    if doc.org_id != org.id || doc.vendor_id.as_deref() != Some(id.as_str()) {
+                        continue;
+                    }
                     if name_changed {
                         doc.vendor.clone_from(&vendor.name);
                     }
-                    if doc.status == DocStatus::Pending {
-                        match input.acceptance {
-                            Some(Acceptance::AutoAccepted) => {
-                                let found = ibans.get(&doc.id).and_then(Option::as_deref);
-                                let iban = crate::iban_check::compare(&vendor.profile, found);
-                                let check = doc.email.as_ref().and_then(|e| e.check.as_ref());
-                                let invoice = doc.email.is_none()
-                                    || check.is_some_and(|c| c.verdict == Verdict::Invoice);
-                                let held = held.contains(&doc.id);
-                                if crate::mail_check::auto_accept(doc, iban, held) {
-                                    accepted.push(doc.id.clone());
-                                } else if doc.deleted_at.is_none()
-                                    && invoice
-                                    && iban == Comparison::Differs
-                                {
-                                    other_iban += 1;
-                                } else if doc.deleted_at.is_none()
-                                    && invoice
-                                    && iban == Comparison::Fine
-                                    && held
-                                {
-                                    higher_price += 1;
-                                } else if doc.deleted_at.is_none()
-                                    && invoice
-                                    && crate::same_invoice::open(doc)
-                                {
-                                    same_invoice += 1;
-                                } else if doc.deleted_at.is_none() {
-                                    waiting += 1;
-                                }
-                            }
-                            Some(Acceptance::Ignored) => doc.status = DocStatus::Ignored,
-                            _ => {}
+                    if doc.status != DocStatus::Pending {
+                        continue;
+                    }
+                    match input.acceptance {
+                        Some(Acceptance::AutoAccepted) if doc.deleted_at.is_none() => {
+                            let doc = doc.id.clone();
+                            let outcome = auto_accept::take(state, index, found.get(&doc));
+                            taken.add(doc, outcome);
                         }
+                        Some(Acceptance::Ignored) => doc.status = DocStatus::Ignored,
+                        _ => {}
                     }
                 }
             }
-            state.vendors[index] = vendor;
-            Ok((accepted, waiting, other_iban, same_invoice, higher_price))
+            Ok(taken)
         })
         .map_err(storage_failure)??;
     let count = accepted.len();
@@ -414,7 +471,7 @@ pub(super) async fn edit(
         web.app.store.rules_wanted.notify_one();
     }
     Ok(Json(
-        json!({"ok": true, "accepted": count, "waiting": waiting, "other_iban": other_iban, "same_invoice": same_invoice, "higher_price": higher_price}),
+        json!({"ok": true, "accepted": count, "waiting": waiting, "other_iban": other_iban, "same_invoice": same_invoice, "higher_price": higher_price, "held": held}),
     ))
 }
 

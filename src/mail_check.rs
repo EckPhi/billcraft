@@ -1,7 +1,6 @@
 //! Whether a PDF from an email is an invoice. An email can also bring terms and conditions, an
 //! order confirmation or a reminder. The printed text decides; the file name and the subject only
 //! add to it. Without readable text the answer is always "uncertain".
-use crate::iban_check::{compare, Comparison};
 use crate::model::{Acceptance, DocStatus, Document, State};
 use crate::payment_reminder::{self, Reminder};
 use crate::pdf_text::{Extraction, PdfText, TextStatus};
@@ -31,6 +30,9 @@ pub struct MailCheck {
     /// The vendor's Auto Accept waits for this check. Only an invoice is accepted.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto_accept: bool,
+    /// Why Auto Accept leaves the invoice to a person, in sentences.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hold: Vec<String>,
     /// A person decided, so the check leaves it alone.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub by_person: bool,
@@ -892,6 +894,7 @@ fn quoted(title: &str) -> String {
 pub fn stop_auto_accept(doc: &mut Document) {
     if let Some(check) = doc.email.as_mut().and_then(|email| email.check.as_mut()) {
         check.auto_accept = false;
+        check.hold.clear();
     }
     crate::same_invoice::stop_auto_accept(doc);
 }
@@ -900,30 +903,11 @@ pub fn stop_auto_accept(doc: &mut Document) {
 /// Then a corrected value must not accept it before they are done.
 pub fn keep_for_person(doc: &mut Document) {
     let check = doc.email.as_ref().and_then(|email| email.check.as_ref());
-    if check.is_some_and(|check| check.verdict == Verdict::Invoice && check.auto_accept) {
+    if check.is_some_and(|check| {
+        check.verdict == Verdict::Invoice && (check.auto_accept || !check.hold.is_empty())
+    }) {
         stop_auto_accept(doc);
     }
-}
-
-/// The vendor's Auto Accept reaches a document in the Inbox. Returns whether it is accepted now.
-/// An email attachment has to be an invoice; one that is not checked yet waits for its text.
-/// With another IBAN than the vendor's, or if it is `held` for its price, a person has to look at it.
-pub fn auto_accept(doc: &mut Document, iban: Comparison, held: bool) -> bool {
-    if let Some(email) = &mut doc.email {
-        let check = email.check.get_or_insert_default();
-        // The price is compared again with every check, for example once the service period is read.
-        let price = held && iban == Comparison::Fine;
-        if check.verdict != Verdict::Invoice || iban == Comparison::Unknown || price {
-            check.auto_accept = true;
-            return false;
-        }
-        check.auto_accept = false;
-    }
-    if iban != Comparison::Fine || held || crate::same_invoice::accept_later(doc) {
-        return false;
-    }
-    doc.status = DocStatus::Accepted;
-    true
 }
 
 /// Checked before BillCraft read what reminders say.
@@ -1005,7 +989,20 @@ pub fn settle_now(app: &crate::runner::App) {
             Verdict::NotInvoice | Verdict::Uncertain => reminder(&doc, text),
             Verdict::Invoice | Verdict::Waiting => None,
         };
+        let waits = known.is_some_and(|check| check.auto_accept);
+        let values = if waits && verdict != Verdict::NotInvoice {
+            match crate::auto_accept::read(store, &doc) {
+                Ok(values) => values,
+                Err(error) => {
+                    eprintln!("Could not read the values for Auto Accept: {error:#}");
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         let result = Checked {
+            values,
             reminder,
             verdict,
             reason,
@@ -1076,14 +1073,16 @@ struct Checked {
     ibans: Vec<String>,
     kind: remembered::Traits,
     reminder: Option<Reminder>,
+    /// What Auto Accept needs, if it waits.
+    values: Option<crate::auto_accept::Found>,
 }
 type Checks = std::collections::HashMap<String, Checked>;
 
 /// Returns the documents that are accepted now.
 fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
     let mut accepted = Vec::new();
-    let held = crate::price_notice::held(state, |doc| checks.contains_key(&doc.id));
-    for doc in &mut state.documents {
+    for index in 0..state.documents.len() {
+        let doc = &mut state.documents[index];
         // A person may have decided in the meantime.
         if !unsettled(doc) {
             continue;
@@ -1109,14 +1108,15 @@ fn settle(state: &mut State, mut checks: Checks) -> Vec<String> {
             let found = found.reminder;
             check.reminder = found.map(|found| found.with_decisions(earlier));
         }
-        let ibans = found.ibans;
-        let vendor = vendor.filter(|vendor| vendor.acceptance == Acceptance::AutoAccepted);
+        check.ibans = Some(found.ibans);
         let wanted = check.auto_accept && doc.deleted_at.is_none();
-        let iban = vendor.map(|vendor| compare(&vendor.profile, Some(&ibans)));
-        check.ibans = Some(ibans);
-        let held = held.contains(&doc.id);
-        if wanted && iban.is_some_and(|iban| auto_accept(doc, iban, held)) {
-            accepted.push(doc.id.clone());
+        let auto = vendor.is_some_and(|vendor| vendor.acceptance == Acceptance::AutoAccepted);
+        if wanted && auto {
+            use crate::auto_accept::{take, Outcome};
+            let id = doc.id.clone();
+            if take(state, index, found.values.as_ref()) == Outcome::Accepted {
+                accepted.push(id);
+            }
         }
     }
     accepted
@@ -1143,4 +1143,4 @@ pub fn confirm_invoice(doc: &mut Document) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

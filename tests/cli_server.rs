@@ -533,11 +533,11 @@ async fn organizations_and_backups_are_managed_without_the_web_page() {
     let listed = cli.json(&["organizations", "list"], 0);
     assert_eq!(listed["organizations"][0]["id"], org.as_str());
     let options = ["--timezone", "Europe/Vienna", "--overdue-after", "0"];
-    let more = ["--name", "Mine", "--price-notice-holds", "yes"];
+    let more = ["--name", "Mine", "--price-notice", "40"];
     let set = [&["organizations", "set", &org][..], &options, &more].concat();
     let saved = cli.json(&set, 0);
     assert_eq!(saved["organization"]["timezone"], "Europe/Vienna");
-    assert_eq!(saved["organization"]["price_notice_holds"], true);
+    assert_eq!(saved["organization"]["price_notice_percent"], 40);
     let empty = ["organizations", "set", "mine", "--timezone", " "];
     assert!(cli.json(&empty, 0)["organization"]["timezone"].is_null());
     cli.fails(&["organizations", "set", "mine"], 2, "usage");

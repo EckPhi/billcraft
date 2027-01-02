@@ -368,6 +368,8 @@ pub struct InvoiceQuery {
     pub missing: String,
     /// Invoices without any effective tag.
     pub untagged: bool,
+    /// Only invoices that Auto Accept took.
+    pub auto_accepted: bool,
     /// Only these invoices: a comma-separated list or an array.
     #[serde(deserialize_with = "optional_list")]
     pub ids: Option<Vec<String>>,
@@ -384,6 +386,7 @@ impl InvoiceQuery {
             missing_group: Some(self.missing.clone()).filter(|g| !g.is_empty()),
             untagged: self.untagged,
             ids: self.ids.clone(),
+            auto_accepted: self.auto_accepted,
         }
     }
 }

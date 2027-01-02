@@ -20,16 +20,16 @@ const catalog = {
   vendors: [{ id: 'v1' }],
   integrations: [{ id: 'i1' }],
 };
-const plain = { search: '', period: 'all', group: 'date', vendor: '', integration: '', tagFilter: [], tagMode: 'all', missing: '' };
+const plain = { search: '', period: 'all', group: 'date', vendor: '', integration: '', tagFilter: [], tagMode: 'all', missing: '', autoAccepted: false };
 // Objects from the vm context have another realm's prototypes, so compare their values.
 const json = (value) => JSON.parse(JSON.stringify(value));
 const nothingDropped = { tags: 0, groups: 0, vendors: 0, integrations: 0, period: 0 };
 
 test('every filter round-trips through the hash', () => {
   const c = codec();
-  const filters = { search: 'acme hosting', period: '2026-10', group: 'date', vendor: 'v1', integration: 'i1', tagFilter: ['t1', 't2'], tagMode: 'any', missing: 'group:g1' };
+  const filters = { search: 'acme hosting', period: '2026-10', group: 'date', vendor: 'v1', integration: 'i1', tagFilter: ['t1', 't2'], tagMode: 'any', missing: 'group:g1', autoAccepted: true };
   const hash = c.hashFromFilters(filters);
-  assert.equal(hash, '#/invoices?q=acme%20hosting&period=2026-10&vendor=v1&integration=i1&tags=t1%2Ct2&tag_mode=any&missing=g1');
+  assert.equal(hash, '#/invoices?q=acme%20hosting&period=2026-10&vendor=v1&integration=i1&tags=t1%2Ct2&tag_mode=any&missing=g1&accepted=auto');
   assert.deepEqual(json(c.filtersFromHash(hash, catalog).filters), filters);
 });
 

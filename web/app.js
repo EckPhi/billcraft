@@ -592,7 +592,7 @@ function showOpened(section, list, solved) {
 // The filters live in the hash, so a reload, a copied link and the Back button restore the same
 // list. The export check's invoice ids stay in memory: they are too long for a URL and only
 // meaningful right after an export.
-const FILTER_KEYS = ["q", "period", "view", "vendor", "integration", "tags", "tag_mode", "missing", "untagged"];
+const FILTER_KEYS = ["q", "period", "view", "vendor", "integration", "tags", "tag_mode", "missing", "untagged", "accepted"];
 const decode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 
 function parseFilterQuery(hash) {
@@ -632,6 +632,7 @@ function filtersFromHash(hash, catalog) {
       search: p.q || "", period, group: p.view === "session" ? "session" : "date",
       vendor, integration, tagFilter: tags, tagMode: p.tag_mode === "any" ? "any" : "all",
       missing: group ? "group:" + group : (p.untagged === "1" ? "untagged" : ""),
+      autoAccepted: p.accepted === "auto",
     },
     dropped,
   };
@@ -649,6 +650,7 @@ function hashFromFilters(f) {
   add("tag_mode", f.tagFilter.length > 1 && f.tagMode === "any" ? "any" : "");
   add("missing", f.missing.startsWith("group:") ? f.missing.slice(6) : "");
   add("untagged", f.missing === "untagged" ? "1" : "");
+  add("accepted", f.autoAccepted ? "auto" : "");
   return "#/invoices" + (query.length ? "?" + query.join("&") : "");
 }
 
@@ -665,7 +667,7 @@ function droppedNote(dropped) {
 // ---------- invoice filters in the app ----------
 function currentFilters() {
   const u = S.ui;
-  return { search: u.search, period: u.period, group: u.group, vendor: u.vendor, integration: u.integration, tagFilter: u.tagFilter, tagMode: u.tagMode, missing: u.missing };
+  return { search: u.search, period: u.period, group: u.group, vendor: u.vendor, integration: u.integration, tagFilter: u.tagFilter, tagMode: u.tagMode, missing: u.missing, autoAccepted: !!u.autoAccepted };
 }
 function filterCatalog() {
   return { tags: S.tags.tags, groups: S.tags.groups, vendors: S.vendors || [], integrations: S.integrations || [] };
@@ -673,7 +675,7 @@ function filterCatalog() {
 function applyFilters(f) {
   const u = S.ui;
   u.search = f.search; u.period = f.period; u.group = f.group; u.vendor = f.vendor;
-  u.integration = f.integration; u.tagFilter = f.tagFilter; u.tagMode = f.tagMode; u.missing = f.missing;
+  u.integration = f.integration; u.tagFilter = f.tagFilter; u.tagMode = f.tagMode; u.missing = f.missing; u.autoAccepted = !!f.autoAccepted;
 }
 // Adopt the filters in the hash; a reload, a shared link and the Back button all land here.
 function applyHash() {
@@ -701,7 +703,7 @@ function setFilters(patch, opts = {}) {
 }
 // Open the invoice list on a whole new set of filters, for example an integration's invoices.
 function goToInvoices(filters) {
-  applyFilters({ ...currentFilters(), ...filters });
+  applyFilters({ ...currentFilters(), autoAccepted: false, ...filters });
   S.ui.invoiceOffset = 0; S.ui.checked.clear(); S.ui.dropped = null;
   const target = hashFromFilters(S.ui);
   if (location.hash === target) render(); else location.hash = target;
@@ -944,7 +946,7 @@ function invoiceQuery() {
     search: u.search, period: u.period === "all" ? "" : u.period,
     vendors: (u.vendor || "").split(",").filter(Boolean), integrations: (u.integration || "").split(",").filter(Boolean), session: u.group === "session",
     offset: u.invoiceOffset || 0,
-    tags: f.tags, tag_mode: u.tagMode, missing: f.group?.id || "", untagged: f.untagged,
+    tags: f.tags, tag_mode: u.tagMode, missing: f.group?.id || "", untagged: f.untagged, auto_accepted: !!u.autoAccepted,
     ids: f.scope ? f.scope.ids : null,
   };
 }
@@ -1130,7 +1132,9 @@ function invoicesView() {
     h("div", { class: "col-tools" }, allBox,
       h("label", { class: "invoice-search" }, h("span", { class: "ico", "aria-hidden": "true" }, icon("search")), search),
       sel(u.period, [["all", tr("All")], ...periods.map((p) => [p, periodLabel(p)])], { title: tr("Period"), disabled: !request.data, onchange: (e) => setFilters({ period: e.target.value }) }),
-      sel(u.group, [["session", tr("By Session")], ["date", tr("By Date")]], { title: tr("View Mode"), onchange: (e) => setFilters({ group: e.target.value }) })),
+      sel(u.group, [["session", tr("By Session")], ["date", tr("By Date")]], { title: tr("View Mode"), onchange: (e) => setFilters({ group: e.target.value }) }),
+      u.autoAccepted || S.vendors.some((v) => v.acceptance === "auto_accepted") ? sel(u.autoAccepted ? "auto" : "", [["", tr("Accepted by anyone")], ["auto", tr("Accepted automatically")]],
+        { title: tr("How it was accepted"), onchange: (e) => setFilters({ autoAccepted: e.target.value === "auto" }) }) : null),
     checkedIds.length ? h("div", { class: "col-tools", style: "background:var(--muted)" }, h("b", { class: "small" }, tr`${checkedIds.length} selected`), h("span", { class: "spacer" }),
       h("button", { class: "btn sm", onclick: () => downloadInvoices(checkedIds).catch(fail) }, tr("ZIP")),
       only("editor", h("button", { class: "btn sm", onclick: () => bulkTagDialog(checkedIds) }, icon("tag"), tr("Tags"))),
@@ -1934,7 +1938,7 @@ function invoicePane(d) {
     h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: tr("Invoice viewer") }),
     h("div", { class: "meta" }, facts, code, editable(
       field(tr("Tags"), tagEditor(d)), remindersLine(d.id), creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)),
-      h("div", { class: "muted small invoice-origin" }, h("div", {}, tr`Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? tr` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || tr("No subject")}` : ""),
+      h("div", { class: "muted small invoice-origin" }, h("div", {}, tr`Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.auto_accepted ? ` · ${tr("Accepted automatically")}` : "", d.email ? tr` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || tr("No subject")}` : ""),
         pdfTextLine(d))));
 }
 
@@ -2261,6 +2265,7 @@ function docPane(d, extra, review, sourceLabel) {
     toast(assignment.action === "clear" ? tr("Vendor assignment cleared") : tr("Vendor assigned"));
     await reload("docs", "vendors");
     render();
+    if (d.auto_accepted) askToStopAutoAccept(d);
   }, () => {
     const details = Object.fromEntries(Object.entries(INVOICE_VENDOR_FIELDS).map(([fieldName, source]) => [fieldName, f[source].value]));
     return { fields: { ...details, name: suggestedVendor || d.vendor || d.email?.from_name || "" },
@@ -2320,6 +2325,7 @@ function docPane(d, extra, review, sourceLabel) {
     picks.saved();
     saveError.hidden = true;
     const patch = draft();
+    const touched = changedFields().map(([name]) => name);
     detailEditor.submit(true);
     try {
       try {
@@ -2331,6 +2337,7 @@ function docPane(d, extra, review, sourceLabel) {
         throw error;
       }
       const unchanged = JSON.stringify(draft()) === JSON.stringify(patch);
+      const corrected = d.auto_accepted && (Object.keys(patch.invoice_details).length > 0 || touched.some((name) => name !== "note"));
       if (unchanged) S.ui.inboxInvoiceDrafts.delete(draftKey);
       if (accepting) {
         // If the invoice stays in the Inbox after all, it must open with the saved values.
@@ -2344,6 +2351,7 @@ function docPane(d, extra, review, sourceLabel) {
         extra?.saved?.();
         render();
       }
+      if (corrected) askToStopAutoAccept(d);
       return true;
     } catch (e) {
       saveError.textContent = e.message;
@@ -4021,6 +4029,83 @@ function reminderState(d) {
   return ["not_invoice", "uncertain"].includes(check.verdict) && d.status === "pending" ? "question" : null;
 }
 
+/** Why Auto Accept left an invoice in the Inbox. */
+function autoAcceptHold(d) {
+  const reasons = d.status === "pending" ? d.email?.check?.hold || [] : [];
+  return reasons.length ? tr`Not accepted automatically. ${reasons.map(serverText).join(" ")}` : null;
+}
+
+/** Offers Auto Accept for a vendor whose last invoices needed no correction. */
+function autoAcceptOffer() {
+  const vendor = can("editor") && S.vendors.find((known) => known.auto_accept_offer);
+  if (!vendor) return null;
+  return h("div", { class: "card auto-accept-offer", role: "group", "aria-label": tr("Accept automatically?") },
+    h("p", {}, h("b", {}, tr`Accept invoices of ${vendor.name} automatically?`), " ", tr("You accepted the last three without a correction.")),
+    h("div", { class: "row" },
+      h("button", { type: "button", class: "btn sm primary", onclick: () => autoAcceptDialog(vendor).catch(fail) }, tr("See what changes")),
+      h("button", { type: "button", class: "btn sm", title: tr("You can still turn it on under Vendors."), onclick: async () => {
+        await api("PATCH", `/api/vendors/${vendor.id}`, { auto_accept_declined: true });
+        await reload("vendors");
+        render();
+      } }, tr("Not now"))));
+}
+
+/** What an offer changes. Nothing is turned on before the person confirms it here. */
+async function autoAcceptDialog(vendor) {
+  const org = currentOrg;
+  const offer = await api("GET", `/api/vendors/${vendor.id}/auto-accept-offer`);
+  if (org !== currentOrg) return;
+  const ibans = offer.new_ibans.map((iban) => ({ iban, tick: h("input", { type: "checkbox", "aria-label": tr`Save ${iban}` }) }));
+  const known = vendorIbans(vendor);
+  const targets = [...offer.destinations, ...(offer.erp ? [tr("ERP (as a draft)")] : [])].join(", ");
+  modal(tr`Accept invoices of ${vendor.name} automatically`, [
+    h("p", {}, tr("These three needed no correction:")),
+    h("ul", {}, offer.invoices.map((invoice) => h("li", {}, [invoice.number, fmtDate(invoice.date), money({ amount: invoice.total, currency: invoice.currency })].join(" · ")))),
+    h("p", {}, tr("From now on, BillCraft accepts new invoices of this vendor from emails and saves what it reads in them, also those that wait in the Inbox now. Nothing is paid by this."),
+      targets ? ` ${tr`They go on by themselves to: ${targets}.`}` : null),
+    h("p", {}, tr("An invoice still waits for you if something is missing or unclear, if it is much higher than usual, if it shows another IBAN, currency or VAT ID, or if its sender is new.")),
+    offer.payment ? h("p", {}, tr`BillCraft also remembers how this vendor is usually paid: ${PAYMENT_METHODS[offer.payment]}.`) : null,
+    known.length ? h("p", {}, tr`Known IBANs: ${known.join(", ")}`) : null,
+    ibans.length ? h("div", { class: "notice" },
+      h("p", {}, tr("These invoices show an IBAN that is not saved for the vendor. Compare it with a source that you trust, then tick it. Invoices with an IBAN that is not saved wait for you.")),
+      ibans.map(({ iban, tick }) => h("label", { class: "row" }, tick, h("span", { class: "mono" }, iban)))) : null,
+  ], [{ label: tr("Turn on"), class: "primary", onclick: async () => {
+    if (org !== currentOrg) throw new Error(tr("The organization changed. Open the vendor again."));
+    const added = ibans.filter(({ tick }) => tick.checked).map(({ iban }) => ({ iban, bic: "" }));
+    const change = { acceptance: "auto_accepted", expected: { acceptance: "manual_review" } };
+    if (added.length) {
+      change.other_accounts = [...(vendor.other_accounts || []), ...added];
+      Object.assign(change.expected, { iban: vendor.iban || "", other_accounts: vendor.other_accounts || [] });
+    }
+    if (offer.payment) change.usual_payment = offer.payment;
+    try { autoAcceptTaken(vendor.name, await api("PATCH", `/api/vendors/${vendor.id}`, change)); }
+    finally { await reload("docs", "vendors", "state"); render(); }
+  } }]);
+}
+
+/** Says what Auto Accept did with the invoices that already waited. */
+function autoAcceptTaken(name, result) {
+  const waiting = !result?.waiting ? "" : trn(result.waiting, ". 1 PDF stays in the Inbox, because it is not clear that it is an invoice", ". {0} PDFs stay in the Inbox, because it is not clear that they are invoices", result.waiting);
+  const iban = !result?.other_iban ? "" : trn(result.other_iban, ". 1 invoice stays in the Inbox, because its IBAN is not saved for the vendor", ". {0} invoices stay in the Inbox, because their IBAN is not saved for the vendor", result.other_iban);
+  const twice = !result?.same_invoice ? "" : trn(result.same_invoice, ". 1 invoice stays in the Inbox, because it may have arrived twice", ". {0} invoices stay in the Inbox, because they may have arrived twice", result.same_invoice);
+  const dear = !result?.higher_price ? "" : trn(result.higher_price, ". 1 invoice stays in the Inbox, because it is much higher than usual", ". {0} invoices stay in the Inbox, because they are much higher than usual", result.higher_price);
+  const held = !result?.held ? "" : trn(result.held, ". 1 invoice stays in the Inbox, and says there why", ". {0} invoices stay in the Inbox, and say there why", result.held);
+  toast(tr`${name}: invoices are accepted automatically from now on${waiting}${iban}${twice}${dear}${held}`);
+}
+
+/** After a person corrected an invoice that nobody looked at before. */
+function askToStopAutoAccept(d) {
+  const vendor = S.vendors.find((known) => known.id === d.vendor_id);
+  if (vendor?.acceptance !== "auto_accepted") return;
+  modal(tr`Keep accepting invoices of ${vendor.name} automatically?`, h("p", {}, tr("BillCraft accepted this invoice by itself, and you corrected it now. If that happens again, it is safer to review the invoices of this vendor in the Inbox.")), [
+    { label: tr("Review them in the Inbox"), class: "primary", onclick: async () => {
+      await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: "manual_review" });
+      toast(tr`New invoices of ${vendor.name} wait in the Inbox again`);
+      await reload("vendors");
+      render();
+    } }]);
+}
+
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
 function mailCheckNote(d) {
   const check = d.email?.check;
@@ -4032,6 +4117,8 @@ function mailCheckNote(d) {
   if (check?.verdict === "uncertain") return h("span", { class: "small" }, trParts`Not sure if it is an invoice. ${serverText(check.reason)}`, check.remembered ? ` ${serverText(check.remembered)}` : null);
   if (notAnInvoice(d)) return h("span", { class: "small" }, serverText(check.reason));
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);
+  const held = autoAcceptHold(d);
+  if (held) return h("span", { class: "small" }, held, check.remembered ? ` ${serverText(check.remembered)}` : null);
   const iban = otherIban(vendor, check?.ibans) ? vendorIbans(vendor).length > 1 ? tr`Shows another IBAN than those saved for ${vendor.name}.` : tr`Shows another IBAN than the one saved for ${vendor.name}.` : null;
   return iban || check?.remembered ? h("span", { class: "small" }, [serverText(check?.remembered), iban].filter(Boolean).join(" ")) : null;
 }
@@ -4156,7 +4243,7 @@ function inboxPage() {
     only("editor", h("button", { class: "btn", disabled: S.state.running, onclick: () => { const ids = S.integrations.filter((i) => i.kind === "email").map((i) => i.id); if (!ids.length) { toast(tr("Connect an email integration first"), true); return; } startRun("force", ids); } }, tr("Run email integrations"))));
   $("h1", heading).tabIndex = -1;
   main.append(heading);
-  const body = h("div", { class: "page-body inbox-body" });
+  const body = h("div", { class: "page-body inbox-body" }, autoAcceptOffer());
   main.append(body);
   const missed = reviewing ? null : missedMailList();
   if (missed) body.append(missed);
@@ -4221,18 +4308,15 @@ function inboxPage() {
       const apply = async () => {
         if (currentOrg !== org) return;
         const result = await api("PATCH", `/api/vendors/${vendor.id}`, { acceptance: mode });
-        const waiting = !result?.waiting ? "" : trn(result.waiting, ". 1 PDF stays in the Inbox, because it is not clear that it is an invoice", ". {0} PDFs stay in the Inbox, because it is not clear that they are invoices", result.waiting);
-        const held = !result?.other_iban ? "" : trn(result.other_iban, ". 1 invoice stays in the Inbox, because its IBAN is not saved for the vendor", ". {0} invoices stay in the Inbox, because their IBAN is not saved for the vendor", result.other_iban);
-        const twice = !result?.same_invoice ? "" : trn(result.same_invoice, ". 1 invoice stays in the Inbox, because it may have arrived twice", ". {0} invoices stay in the Inbox, because they may have arrived twice", result.same_invoice);
-        const dear = !result?.higher_price ? "" : trn(result.higher_price, ". 1 invoice stays in the Inbox, because it is much higher than usual", ". {0} invoices stay in the Inbox, because they are much higher than usual", result.higher_price);
-        toast(autoAccept ? tr`${name}: invoices are accepted automatically from now on${waiting}${held}${twice}${dear}` : tr`${name} will be ignored`);
+        if (autoAccept) autoAcceptTaken(name, result);
+        else toast(tr`${name} will be ignored`);
         await reload("docs", "vendors", "state");
         render();
       };
       const hidden = pending.some((d) => d.vendor_id === vendor.id && !visible.includes(d));
       if (inboxView.sourceKey === "all" && !hidden) return apply();
       const scope = autoAccept
-        ? tr`This will accept all pending invoices for ${name}, including those not shown here. PDFs from emails that BillCraft is not sure about stay in the Inbox, and so do invoices with another IBAN than the saved one. Future email invoices from ${name} will be accepted automatically.`
+        ? tr`This will accept all pending invoices for ${name}, including those not shown here. PDFs from emails that BillCraft is not sure about stay in the Inbox, and so do invoices with something missing or unusual, such as an IBAN that is not saved. Future email invoices from ${name} will be accepted automatically.`
         : tr`This will ignore all pending documents for ${name}, including those not shown here. Future emails from ${name} will be ignored.`;
       confirmBox(label, scope + (autoAccept ? ` ${tr("Accepted invoices are queued for automatic export where configured.")}` : ""), label, apply);
     };
@@ -4253,6 +4337,7 @@ function inboxPage() {
           vendor || !d.email?.subject ? null : h("span", { class: "small" }, d.email.subject),
           h("span", { class: "small muted" }, [number, fmtDate(d.date), sources.get(d.id).label, !vendor && d.email?.from_address].filter(Boolean).join(" · ")),
           sameInvoiceIds(d).length ? h("span", { class: "small" }, tr("May be the same invoice as another document.")) : null,
+          autoAcceptHold(d) ? h("span", { class: "small" }, autoAcceptHold(d)) : null,
           priceNote(d) ? h("span", { class: "small" }, priceNote(d)) : null,
           mailCheckNote(d)),
         d === docs[0] ? vendorActions : null,
@@ -4417,8 +4502,14 @@ async function fillTotals(saved) {
     entry.currency = inp(row.currency || "", { "aria-label": tr`Currency of ${name}`, maxlength: 3, placeholder: tr("EUR"), style: "width:64px", oninput: typed });
     entry.tick = h("input", { type: "checkbox", "aria-label": tr`Save the total of ${name}`, checked: Boolean(entry.valid()) });
     const source = row.evidence;
+    // Auto Accept of earlier versions saved no number, and the date is the day of the email.
+    if (row.printed) {
+      entry.number = inp(row.printed.number, { "aria-label": tr`Number of ${name}`, style: "width:140px", oninput: typed });
+      entry.date = h("input", { type: "date", value: row.printed.date, "aria-label": tr`Date of ${name}`, oninput: typed });
+    }
     entry.element = h("tr", {}, h("td", {}, entry.tick),
-      h("td", {}, h("b", {}, row.vendor || tr("Unknown Vendor")), h("div", { class: "small" }, [row.number, fmtDate(row.date), row.type === "refund" ? tr("Credit note") : null].filter(Boolean).join(" · "))),
+      h("td", {}, h("b", {}, row.vendor || tr("Unknown Vendor")), h("div", { class: "small" }, [row.number, fmtDate(row.date), row.type === "refund" ? tr("Credit note") : null].filter(Boolean).join(" · ")),
+        row.printed ? h("div", { class: "row" }, entry.number, entry.date) : null),
       h("td", {}, h("div", { class: "row" }, entry.total, entry.currency), row.problem ? h("div", { class: "small" }, serverText(row.problem)) : null),
       h("td", {}, source ? h("div", { class: "muted small payment-quote" }, source.quote.replace(/\s+/g, " ")) : null,
         row.ocr ? h("div", { class: "small" }, tr("Read from a scan")) : null,
@@ -4427,7 +4518,7 @@ async function fillTotals(saved) {
     return entry;
   });
   modal(tr("Fill in totals"), [
-    h("p", {}, tr("This is what BillCraft read in the PDFs. Compare each total with its line and correct or untick what is wrong. Only ticked invoices are saved.")),
+    h("p", {}, tr("This is what BillCraft read in the PDFs. Compare each total with its line and correct or untick what is wrong. Where the number was missing, BillCraft also shows the number and the date. Only ticked invoices are saved.")),
     list.count > entries.length ? h("p", { class: "muted small" }, tr`The first ${entries.length} of ${list.count} invoices. Open this list again for the rest.`) : null,
     h("div", { class: "payment-table-scroll" }, h("table", { class: "payment-table totals-table" },
       h("thead", {}, h("tr", {}, h("th", {}, tr("Save")), h("th", {}, tr("Invoice")), h("th", {}, tr("Total")), h("th", {}, tr("In the PDF")))),
@@ -4437,7 +4528,8 @@ async function fillTotals(saved) {
     if (!ticked.length) throw new Error(tr("Tick the invoices to save"));
     const wrong = ticked.find((entry) => !entry.valid());
     if (wrong) throw new Error(tr`${wrong.name} needs a total such as 12.50 and a currency such as EUR`);
-    const totals = ticked.map((entry) => ({ id: entry.id, total: entry.amount(), currency: entry.currency.value.trim().toUpperCase() }));
+    const totals = ticked.map((entry) => ({ id: entry.id, total: entry.amount(), currency: entry.currency.value.trim().toUpperCase(),
+      ...(entry.number ? { number: entry.number.value.trim(), date: entry.date.value } : {}) }));
     const done = await api("POST", "/api/documents/missing-totals", { totals });
     toast(trn(done.saved, "{0} total saved", "{0} totals saved", done.saved));
     await reload("docs");
@@ -6572,8 +6664,6 @@ function generalSettings() {
   const zone = inp(org.timezone, { placeholder: tr("Time zone of the server"), list: "time-zones" });
   const grace = h("input", { type: "number", min: 0, max: 365, value: org.overdue_after_days || 0 });
   const higher = h("input", { type: "number", min: 0, max: 1000, value: org.price_notice_percent ?? 30 });
-  const holds = h("input", { type: "checkbox", role: "switch", checked: !!org.price_notice_holds, "aria-label": tr("Auto Accept waits for much higher invoices"),
-    onchange: (e) => saveOrg("price_notice_holds", e.target.checked) });
   const theme = sel(S.settings.theme, [["system", tr("System")], ["light", tr("Light")], ["dark", tr("Dark")]], { onchange: async (e) => { try { await api("PUT", "/api/settings", { theme: e.target.value }); await reload("settings"); } catch (error) { fail(error); } } });
   const vendorFilters = h("input", { type: "checkbox", role: "switch", checked: S.settings.show_vendor_filters !== false, "aria-label": tr("Show vendor invoice filters"),
     onchange: async (e) => {
@@ -6591,8 +6681,7 @@ function generalSettings() {
     h("div", { class: "section-title" }, icon("building"), tr("Organization")),
     h("div", { class: "rows" }, rowItem(tr("Name"), null, name), rowItem(tr("VAT Number"), tr("It is used to detect if an invoice includes your VAT number."), vat),
       rowItem(tr("Days until overdue"), tr("An unpaid invoice counts as overdue this many days after its due date."), grace),
-      rowItem(tr("Point out higher invoices"), tr("From how many percent above the usual amount of a vendor. 0 turns it off."), higher),
-      rowItem(tr("Auto Accept waits for much higher invoices"), tr("They stay in the Inbox until somebody accepts them. Applies to invoices from emails."), holds),
+      rowItem(tr("Point out higher invoices"), tr("From how many percent above the usual amount of a vendor. Auto Accept leaves these to you. 0 turns it off."), higher),
       rowItem(tr("Time zone"), tr("It decides when a scheduled month ends. For example Europe/Vienna."), h("div", {}, zone, h("datalist", { id: "time-zones" }, (Intl.supportedValuesOf?.("timeZone") || []).map((value) => h("option", { value })))))),
     h("div", { class: "section-title" }, icon("download"), tr("Download Settings")),
     h("div", { class: "rows" }, rowItem(tr("Skip documents before this date"), tr("Documents older than this date will not be downloaded"), skip))),
@@ -9377,7 +9466,7 @@ function vendorsPage() {
       if (!list.length) continue;
       tb.append(h("tr", {}, h("td", { colspan: 5, class: "small muted", style: "text-transform:uppercase;letter-spacing:.04em;font-weight:600" }, title)));
       for (const { vendor: v, count, channels } of list) {
-        const acc = channels.includes("email") ? sel(v.acceptance, [["manual_review", tr("Manual review")], ["auto_accepted", tr("Auto accepted")], ["ignored", tr("Ignored")]], { disabled: !can("editor"), onchange: async (e) => { await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); toast(tr("Vendor updated")); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
+        const acc = channels.includes("email") ? sel(v.acceptance, [["manual_review", tr("Manual review")], ["auto_accepted", tr("Auto accepted")], ["ignored", tr("Ignored")]], { disabled: !can("editor"), onchange: async (e) => { const result = await api("PATCH", `/api/vendors/${v.id}`, { acceptance: e.target.value }); if (e.target.value === "auto_accepted") autoAcceptTaken(v.name, result); else toast(tr("Vendor updated")); await reload("vendors", "docs", "state"); } }) : h("span", { class: "muted" }, "—");
         tb.append(h("tr", {}, h("td", {}, h("div", { class: "row" }, avatar(v.name, undefined, vendorWebsite(v)), h("div", {}, h("b", {}, v.name), h("div", { class: "small muted" }, [...(v.sender_addresses || []), ...(v.domains || [])].join(", ")), registerSummary(v)))),
           h("td", {}, channels.length ? h("div", { class: "row" }, channels.map((channel) => h("span", { class: "pill" }, channel === "email" ? tr("Email") : tr("Integration")))) : h("span", { class: "muted" }, "—")), h("td", {}, acc), h("td", { class: "num" }, count),
           h("td", {}, h("div", { class: "row", style: "justify-content:flex-end;flex-wrap:nowrap" },
