@@ -2592,7 +2592,7 @@ async fn doc_patch(
     let evidence = if field_sources
         .values()
         .flatten()
-        .any(|source| source.page().is_some())
+        .any(|source| source.page().is_some() || *source == FieldSource::Vendor)
     {
         payment::review_data(&web, &current)?
     } else {

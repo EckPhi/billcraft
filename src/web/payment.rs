@@ -1,5 +1,7 @@
 //! Narrow payment endpoints: do not call the general document patch/export pathways.
 use super::*;
+use crate::invoice_details::Field;
+use crate::payment::invoice::UsualState;
 use crate::payment::key::{self, SavedKey};
 use crate::payment::{plugin, storage::Job, Settings as OcrSettings, Setup};
 use sha2::{Digest, Sha256};
@@ -511,7 +513,38 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     if let Some(found) = &mut detail_suggestions {
         let (text, scanned) = read.map_or(("", &[][..]), |read| (&read.text, &read.ocr_text_pages));
         let ocr = |page| scanned.contains(&page);
-        crate::payment::invoice::suggest_method(found, text, ocr, method);
+        crate::payment::invoice::suggest_method(found, text, ocr, method.clone());
+    }
+    let usual = web.app.store.read(|state| {
+        let mut vendors = state.vendors.iter();
+        let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id))?;
+        vendor.usual_payment
+    });
+    // What a person saved stays. Before the text is read, nobody knows whether the document says
+    // something else.
+    let saved = doc.invoice_details.fields.get(&Field::PaymentMethod);
+    let open = doc.status == DocStatus::Pending
+        && !matches!(saved, Some(Some(_)))
+        && !matches!(local_text, Ok(crate::pdf_text::PdfText::Pending));
+    let usual = usual.filter(|_| open).and_then(|usual| {
+        let mut found = detail_suggestions.clone().unwrap_or_default();
+        let text = read.map_or("", |read| &read.text);
+        let usual = crate::payment::invoice::weigh_usual(&mut found, text, &method, usual)?;
+        // So does an empty choice. It can still say why it is open.
+        if saved.is_some() && usual.state == UsualState::Used {
+            return None;
+        }
+        detail_suggestions = Some(found);
+        Some(usual)
+    });
+    let mut detail_suggestions = json!(detail_suggestions);
+    if let Some(usual) = usual
+        .as_ref()
+        .filter(|usual| usual.state == UsualState::Used)
+    {
+        // No page shows it, so it has no evidence.
+        detail_suggestions["details"]["fields"]["payment_method"] =
+            json!({"value": usual.method, "vendor": true});
     }
     let comparisons: BTreeMap<_, _> = job
         .analysis
@@ -535,7 +568,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     );
     let template = setup.settings.template.as_ref().filter(|_| recognizes);
     Ok(
-        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"found_ibans":ibans,"collection":collection,"invoice_detail_suggestions":detail_suggestions,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"found_ibans":ibans,"collection":collection,"invoice_detail_suggestions":detail_suggestions,"usual_payment":usual,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
     )
 }
 pub(super) async fn analyze(

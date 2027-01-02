@@ -737,7 +737,11 @@ impl EInvoice {
             Some(Some(first)) if methods.all(|other| other == Some(first)) => {
                 PaymentData::Says(self.suggestion(first.key()))
             }
-            Some(_) => PaymentData::Unclear,
+            // These codes only say that nothing is defined.
+            Some(_) if self.means.iter().all(|code| code == "1" || code == "ZZZ") => {
+                PaymentData::Unclear
+            }
+            Some(_) => PaymentData::Several,
         }
     }
 

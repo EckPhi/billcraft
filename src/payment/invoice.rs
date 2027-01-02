@@ -13,7 +13,9 @@ pub(super) use details::scalar_from_quote;
 pub(crate) use details::{
     details_from_layout, is_detail_label, is_table_header, DetailedSuggestions,
 };
-pub(crate) use method::{suggest as suggest_method, Data as PaymentData};
+pub(crate) use method::{
+    suggest as suggest_method, weigh_usual, Data as PaymentData, State as UsualState,
+};
 /// Whether the text is the heading of a credit note.
 pub(crate) fn credit_note_heading(text: &str) -> bool {
     credit::heading(text)
@@ -1154,9 +1156,17 @@ pub(crate) const FIELD_SOURCES: &str = "invoice_field_sources";
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum FieldSource {
     Manual,
-    Ocr { page: u32 },
-    PdfText { page: u32 },
-    EInvoice { page: u32 },
+    Ocr {
+        page: u32,
+    },
+    PdfText {
+        page: u32,
+    },
+    EInvoice {
+        page: u32,
+    },
+    /// What a person saved for the vendor, such as how it is usually paid.
+    Vendor,
 }
 
 impl FieldSource {
@@ -1167,13 +1177,14 @@ impl FieldSource {
             Self::Ocr { .. } => "ocr",
             Self::PdfText { .. } => "pdf_text",
             Self::EInvoice { .. } => "e_invoice",
+            Self::Vendor => "vendor",
         }
     }
 
     pub(crate) fn page(&self) -> Option<u32> {
         match self {
             Self::Ocr { page } | Self::PdfText { page } | Self::EInvoice { page } => Some(*page),
-            Self::Manual => None,
+            Self::Manual | Self::Vendor => None,
         }
     }
 }
@@ -1318,6 +1329,22 @@ pub(crate) fn record_field_sources(
     });
     for (path, source) in requested {
         match source {
+            // The person confirmed what the form showed, even if the vendor has something else now.
+            Some(FieldSource::Vendor) if current.contains_key(&path) => {
+                let candidate = path
+                    .strip_prefix("fields.")
+                    .map(|field| &details["fields"][field]);
+                let same = candidate.is_some_and(|candidate| {
+                    candidate["vendor"] == true
+                        && candidate["value"].as_str() == current.get(&path).map(String::as_str)
+                });
+                let source = if same {
+                    FieldSource::Vendor
+                } else {
+                    FieldSource::Manual
+                };
+                next.insert(path, source);
+            }
             Some(FieldSource::Manual) if current.contains_key(&path) => {
                 next.insert(path, FieldSource::Manual);
             }

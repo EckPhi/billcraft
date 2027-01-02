@@ -667,6 +667,9 @@ impl Painter<'_, '_> {
         if doc["not_invoice"] == true {
             lines.push(warn("▲ Probably not an invoice".into(), t.amber));
         }
+        if shown["usual_payment"]["state"] == "differs" && doc["type"] != "refund" {
+            lines.push(warn("▲ Paid another way than usual?".into(), t.amber));
+        }
         if doc["type_question"] == true {
             lines.push(warn("? Invoice or credit note? Press ?".into(), t.blue));
         }

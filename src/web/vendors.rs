@@ -1,6 +1,7 @@
 use super::*;
 use crate::financial::MAX_OTHER_ACCOUNTS;
 use crate::iban_check::Comparison;
+use crate::invoice_details::PaymentMethod;
 use crate::mail_check::{remembered::check_again, Verdict};
 use crate::missing_invoices::Rhythm;
 use crate::model::{BankAccount, RegisterSource};
@@ -50,6 +51,8 @@ pub(super) struct VendorInput {
     sender_addresses: Option<Vec<String>>,
     rhythm: Option<Rhythm>,
     price_notice: Option<PriceNotice>,
+    /// Empty for none.
+    usual_payment: Option<String>,
 }
 
 impl VendorInput {
@@ -144,6 +147,14 @@ impl VendorInput {
         }
         if let Some(notice) = self.price_notice {
             vendor.price_notice = notice;
+        }
+        if let Some(usual) = self.usual_payment {
+            vendor.usual_payment = match usual.trim() {
+                "" => None,
+                usual => {
+                    Some(PaymentMethod::of(usual).ok_or_else(|| bad("Unknown payment method"))?)
+                }
+            };
         }
         vendor.settle_register_source();
         Ok(())
