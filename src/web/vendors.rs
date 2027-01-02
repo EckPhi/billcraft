@@ -392,6 +392,7 @@ pub(super) async fn edit(
         } else {
             Default::default()
         };
+    let mut rechecked = false;
     // Auto Accept can wait because of the price.
     let price_changed = input.profile.price_notice.is_some();
     let Taken {
@@ -430,14 +431,22 @@ pub(super) async fn edit(
             if input.remove_register_source {
                 vendor.register_source = None;
             }
+            let automatic = vendor.acceptance == Acceptance::AutoAccepted;
+            let usual = vendor.usual_payment;
             input.profile.apply(&mut vendor, &state.vendors)?;
+            // IBANs are only compared for transfers.
+            if credential.is_some() && automatic && vendor.usual_payment != usual {
+                return Err(people_only("how a vendor with Auto Accept is paid"));
+            }
             let name_changed = vendor.name != state.vendors[index].name;
             if let Some(acceptance) = &input.acceptance {
                 vendor.acceptance = acceptance.clone();
             }
             state.vendors[index] = vendor.clone();
             let mut taken = Taken::default();
-            if name_changed || input.acceptance.is_some() {
+            // A change of the vendor can end the reason why Auto Accept left an invoice alone.
+            let again = input.acceptance.is_none() && automatic;
+            if name_changed || input.acceptance.is_some() || again {
                 for index in 0..state.documents.len() {
                     let doc = &mut state.documents[index];
                     if doc.org_id != org.id || doc.vendor_id.as_deref() != Some(id.as_str()) {
@@ -449,8 +458,19 @@ pub(super) async fn edit(
                     if doc.status != DocStatus::Pending {
                         continue;
                     }
+                    let check = doc.email.as_mut().and_then(|email| email.check.as_mut());
+                    if let Some(check) = check.filter(|check| !check.hold.is_empty()) {
+                        if again {
+                            check.auto_accept = true;
+                            rechecked = true;
+                        } else {
+                            check.hold.clear();
+                        }
+                    }
                     match input.acceptance {
-                        Some(Acceptance::AutoAccepted) if doc.deleted_at.is_none() => {
+                        Some(Acceptance::AutoAccepted)
+                            if doc.deleted_at.is_none() && doc.email.is_some() =>
+                        {
                             let doc = doc.id.clone();
                             let outcome = auto_accept::take(state, index, found.get(&doc));
                             taken.add(doc, outcome);
@@ -467,7 +487,7 @@ pub(super) async fn edit(
     for id in accepted {
         web.app.auto_export(id);
     }
-    if waiting > 0 || price_changed {
+    if waiting > 0 || price_changed || rechecked {
         web.app.store.rules_wanted.notify_one();
     }
     Ok(Json(

@@ -2823,6 +2823,13 @@ async fn doc_patch(
                     format!("The extraction source for {field} changed. Refresh evidence and choose a current suggestion, or edit the field to save it as Manual."),
                 )
             })?;
+            if v["invoice_details"].is_object()
+                && !evidence.is_null()
+                && crate::auto_accept::removed_rows(&s.documents[index], &draft, &evidence)
+            {
+                let key = crate::auto_accept::ROWS_REMOVED.to_owned();
+                draft.metadata.insert(key, true.into());
+            }
             s.documents[index] = draft;
             crate::mail_check::keep_for_person(&mut s.documents[index]);
             if vendor_changed && !chooses_payment {

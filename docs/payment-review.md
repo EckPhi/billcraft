@@ -68,7 +68,8 @@ note counts as an invoice here, unless its e-invoice data says that it is a cred
 
 With Auto Accept, BillCraft accepts the invoices that a vendor sends by email. It saves the number, the date, the total and
 the other values that the review would fill in, with their source. Then the invoice goes to your export destinations and, if
-you turned that on, as a draft to the ERP. Nothing is paid by it. Uploads and scans that arrive later wait for you as before.
+you turned that on, as a draft to the ERP. Nothing is paid by it. Uploads and scans always
+wait for you.
 
 **The offer.** After you accepted three invoices of a vendor in a row without correcting a value, the Inbox offers to accept
 the next ones automatically. You see the three invoices, where new ones go, and IBANs to save. How the vendor is paid may
@@ -80,10 +81,10 @@ starts the count again. Tags and notes are no correction. Invoices that a progra
 
 - the number, date, total, currency or the way it is paid is missing or not clear, or a page could not be read
 - it shows an IBAN that is not saved for the vendor, also next to a known one, in e-invoice data, or in a QR
-  code if text recognition is on. This includes vendors without a saved IBAN. It does not matter for a direct debit or an invoice that is already paid
+  code if text recognition is on. If the QR codes could not be read, the invoice waits too. This includes vendors without a saved IBAN. It does not matter for a direct debit or an invoice that is already paid
 - it is [much higher than usual](#invoices-that-are-much-higher-than-usual). If that can't be told,
   because there are too few earlier invoices or their totals vary a lot, it is higher than every invoice that a person
-  accepted
+  accepted, or than every accepted one if a person accepted none
 - its currency is another one than before, or its VAT ID is not the one saved for the vendor
 - its date is more than a week after the email or more than a year before it
 - it can be a credit note, a payment reminder or the same invoice as another document
@@ -92,7 +93,7 @@ starts the count again. Tags and notes are no correction. Invoices that a progra
   and SPF checks. Without such a report, BillCraft can't tell
 
 Until the text recognition is done, BillCraft waits with its decision. Once you change such an invoice, it waits for you to
-accept it.
+accept it. Once you change the vendor, for example to save an IBAN, BillCraft checks its waiting invoices again.
 
 **Afterwards.** All Invoices can show only invoices that were accepted automatically. If you correct one of them, BillCraft
 asks whether to turn Auto Accept off for the vendor. Versions before 2.18.0 saved no values with Auto Accept. To add

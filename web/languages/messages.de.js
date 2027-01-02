@@ -248,6 +248,7 @@ MESSAGES.de = {
   "{0} from the same email shows the same invoice. Keep only one of them.": "{0} aus derselben E-Mail zeigt dieselbe Rechnung. Behalten Sie nur eine davon.",
   "You said that it is an invoice.": "Sie haben gesagt, dass es eine Rechnung ist.",
   "A page could not be read completely.": "Eine Seite war nicht vollständig lesbar.",
+  "The QR codes of this PDF could not be read.": "Die QR-Codes dieser PDF waren nicht lesbar.",
   "BillCraft found no invoice number.": "BillCraft hat keine Rechnungsnummer gefunden.",
   "BillCraft found no invoice date.": "BillCraft hat kein Rechnungsdatum gefunden.",
   "BillCraft found no clear total.": "BillCraft hat keinen eindeutigen Gesamtbetrag gefunden.",

@@ -598,9 +598,9 @@ fn reported_forged(msg: &mail_parser::Message) -> bool {
     let mut reports = raw.filter(|(name, _)| name.eq_ignore_ascii_case("Authentication-Results"));
     reports.any(|(_, value)| {
         let value = value.to_ascii_lowercase();
-        // "dkim=fail (reason)"; the first part is the name of the server.
+        // "dkim=fail (reason)". The name of the server comes first, without a result.
         let results = |method: &str| -> Vec<String> {
-            let parts = value.split(';').skip(1).filter_map(|part| {
+            let parts = value.split(';').filter_map(|part| {
                 let (name, result) = part.split_once('=')?;
                 let word = result
                     .trim_start()
@@ -1050,6 +1050,10 @@ mod tests {
             ),
             (
                 "authentication-results: mx.test; dkim=FAIL (bad); spf=softfail\r\n",
+                true,
+            ),
+            (
+                "Authentication-Results: spf=fail; dkim=fail; dmarc=none\r\n",
                 true,
             ),
             ("X-Note: dmarc=fail\r\n", false),

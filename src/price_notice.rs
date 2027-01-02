@@ -356,8 +356,14 @@ pub fn stands_out(state: &State, vendor: &Vendor, doc: &Document) -> Option<Stan
         Compared::Unclear => {
             // An older invoice can arrive later, so the date does not matter here.
             let same = |other: &&Price| other.entry.currency == price.entry.currency;
-            let seen = known.iter().filter(|other| other.by_person).filter(same);
-            let highest = seen.map(|other| other.amount).max_by(f64::total_cmp)?;
+            let highest = |by_person: bool| {
+                let seen = known.iter().filter(same);
+                let seen = seen.filter(|other| other.by_person || !by_person);
+                seen.map(|other| other.amount).max_by(f64::total_cmp)
+            };
+            // Without an invoice that a person accepted, the others are the limit, so that a higher
+            // one reaches a person. Only the very first invoice has none.
+            let highest = highest(true).or_else(|| highest(false))?;
             (price.amount > highest + 0.005).then_some(StandsOut::HigherThanAll)
         }
     }

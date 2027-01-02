@@ -177,6 +177,16 @@ fn a_qr_code_with_another_iban_waits() {
         .unwrap();
     crate::mail_check::settle_now(&mail.app);
     assert_eq!(mail.check("a.pdf").hold, [Hold::Iban.reason()]);
+
+    // A scan that failed says nothing about the codes.
+    let mut partial = analysis.clone();
+    partial.instructions.clear();
+    partial.warnings = vec!["QR scan timed out on page 1.".into()];
+    store
+        .save_payment_analysis(&doc.org_id, &doc.pdf_sha256, &fingerprint, &partial)
+        .unwrap();
+    let found = read(store, &mail.doc("a.pdf")).unwrap().unwrap();
+    assert!(found.codes_unread && !found.reading);
 }
 
 #[test]
@@ -402,4 +412,73 @@ async fn the_offer_saves_the_iban_and_how_it_is_paid() {
         .ask("GET", "/api/invoices?auto_accepted=true", Value::Null)
         .await;
     assert_eq!(page["total"], 2, "{page}");
+}
+
+#[test]
+fn only_the_first_invoice_has_no_limit_if_no_person_accepted_one() {
+    let mail = Mail::new(Acceptance::AutoAccepted);
+    let total = |total: &str| format!("Gesamtbetrag {total} EUR");
+    let (doc, _) = arrives(
+        &mail,
+        "a.pdf",
+        &invoice("1", &total("40,00")).replace("30.11", "30.10"),
+    );
+    assert_eq!(doc.status, DocStatus::Accepted);
+    let (_, hold) = arrives(&mail, "b.pdf", &invoice("2", &total("50000,00")));
+    assert_eq!(hold, [Hold::HigherThanAll.reason()]);
+}
+
+#[tokio::test]
+async fn a_changed_vendor_is_checked_again_and_manual_review_forgets_the_reason() {
+    let mail = Mail::new(Acceptance::AutoAccepted);
+    for (name, number, iban) in [
+        ("a.pdf", "1", OTHER),
+        ("b.pdf", "2", "AT48 3200 0000 1234 5864"),
+    ] {
+        let body = invoice(number, &format!("{TOTAL}\nIBAN: {iban}"));
+        let (_, hold) = arrives(&mail, name, &body);
+        assert_eq!(hold, [Hold::Iban.reason()]);
+    }
+    mail.ask("PATCH", "/api/vendors/acme", json!({"iban": OTHER}))
+        .await;
+    crate::mail_check::settle_now(&mail.app);
+    assert_eq!(mail.doc("a.pdf").status, DocStatus::Accepted);
+    assert_eq!(mail.check("b.pdf").hold, [Hold::Iban.reason()]);
+    let manual = json!({"acceptance": "manual_review"});
+    mail.ask("PATCH", "/api/vendors/acme", manual).await;
+    assert!(mail.check("b.pdf").hold.is_empty());
+}
+
+#[tokio::test]
+async fn a_removed_row_is_a_correction() {
+    let mail = Mail::new(Acceptance::ManualReview);
+    let body = |number: u32| invoice(&number.to_string(), &format!("{TOTAL}\nIBAN: {SAVED}"));
+    for number in 1..=3 {
+        let name = format!("{number}.pdf");
+        arrives(&mail, &name, &body(number));
+        let doc = mail.doc(&name);
+        let found = read(&mail.app.store, &doc).unwrap().unwrap();
+        let shown = json!(filled(&doc, &found.data).unwrap().invoice_details);
+        assert_eq!(shown["accounts"].as_array().unwrap().len(), 1, "{shown}");
+        let kept = if number == 2 {
+            json!([])
+        } else {
+            shown["accounts"].clone()
+        };
+        let sources = if number == 2 {
+            json!({"accounts.0.iban": null})
+        } else {
+            json!({})
+        };
+        let change =
+            json!({"invoice_details": {"accounts": kept}, "invoice_field_sources": sources});
+        accept(&mail, &name, change).await;
+    }
+    assert!(!offered(&mail).await);
+    for number in 4..=5 {
+        let name = format!("{number}.pdf");
+        arrives(&mail, &name, &body(number));
+        accept(&mail, &name, json!({})).await;
+    }
+    assert!(offered(&mail).await);
 }

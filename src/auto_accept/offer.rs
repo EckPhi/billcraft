@@ -26,6 +26,7 @@ fn unchanged(doc: &Document) -> bool {
     read && typed.next().is_none()
         && doc.doc_type == "invoice"
         && !doc.metadata.contains_key("invoice_ocr_reviewed")
+        && !doc.metadata.contains_key(super::ROWS_REMOVED)
         && check.is_none_or(|check| !check.by_person)
         && crate::required::missing(doc).is_empty()
 }

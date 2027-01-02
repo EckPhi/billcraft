@@ -19,6 +19,8 @@ pub mod offer;
 pub enum Hold {
     /// A page could not be read, so it can say something else.
     Unread,
+    /// Text recognition is on, but the QR codes were not read.
+    Codes,
     Number,
     Date,
     Total,
@@ -43,6 +45,7 @@ impl Hold {
     pub fn reason(self) -> &'static str {
         match self {
             Self::Unread => "A page could not be read completely.",
+            Self::Codes => "The QR codes of this PDF could not be read.",
             Self::Number => "BillCraft found no invoice number.",
             Self::Date => "BillCraft found no invoice date.",
             Self::Total => "BillCraft found no clear total.",
@@ -66,9 +69,9 @@ impl Hold {
     }
 
     /// The price is compared again later, for example once the service period is known or a person
-    /// accepted other invoices.
+    /// accepted other invoices. The QR codes can be read later too.
     fn passes(self) -> bool {
-        matches!(self, Self::MuchHigher | Self::HigherThanAll)
+        matches!(self, Self::MuchHigher | Self::HigherThanAll | Self::Codes)
     }
 }
 
@@ -79,6 +82,7 @@ pub struct Found {
     /// The text recognition is not done yet.
     reading: bool,
     unread: bool,
+    codes_unread: bool,
     ibans: BTreeSet<String>,
 }
 
@@ -112,7 +116,18 @@ pub fn read_with(
         let value = account["iban"]["value"].as_str();
         ibans.extend(value.and_then(|iban| crate::payment::normalize("iban", iban)));
     }
+    let mut warnings = data["analysis"]["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let codes_unread = data["enabled"] == true
+        && (data["status"] != "completed"
+            || warnings.any(|text| {
+                text.as_str()
+                    .is_some_and(crate::payment::worker::codes_unread)
+            }));
     Ok(Some(Found {
+        codes_unread,
         reading: matches!(data["status"].as_str(), Some("queued" | "processing")),
         unread: text.unread_pages > 0 || text.status != TextStatus::Extracted,
         ibans,
@@ -276,6 +291,20 @@ fn filled(doc: &Document, data: &Value) -> Result<Document, Hold> {
     Ok(result)
 }
 
+/// Whether a person removed a row that the review shows. `before` is the document without the change.
+pub fn removed_rows(before: &Document, after: &Document, data: &Value) -> bool {
+    let Ok(shown) = filled(before, data) else {
+        return false;
+    };
+    let (shown, kept) = (json!(shown.invoice_details), json!(after.invoice_details));
+    let rows = |details: &Value, group: &str| details[group].as_array().map_or(0, Vec::len);
+    let mut groups = ["items", "tax_breakdown", "accounts"].into_iter();
+    groups.any(|group| rows(&kept, group) < rows(&shown, group))
+}
+
+/// Marks a document where a person removed something that BillCraft read.
+pub const ROWS_REMOVED: &str = "invoice_rows_removed";
+
 fn missing(doc: &Document) -> impl Iterator<Item = Hold> {
     let missing = crate::required::missing(doc).into_iter();
     missing.filter_map(|name| {
@@ -335,6 +364,8 @@ fn holds(
     let negative = new.amount.is_some_and(|amount| amount < 0.0);
     let credit = new.doc_type == "invoice" && !settled && (heading || negative);
     check(question || credit, Hold::CreditNote);
+    let transfer = new.invoice_details.payment_method() == Some(PaymentMethod::Transfer);
+    check(found.codes_unread && transfer, Hold::Codes);
     check(!unsaved_ibans(vendor, new, found).is_empty(), Hold::Iban);
     let price = crate::price_notice::stands_out(state, vendor, new);
     check(price == Some(StandsOut::MuchHigher), Hold::MuchHigher);
@@ -403,14 +434,16 @@ pub fn take(state: &mut State, index: usize, found: Option<&Found>) -> Outcome {
     if doc.status != DocStatus::Pending || doc.deleted_at.is_some() {
         return Outcome::Waits;
     }
+    // A person looks at everything that they upload or scan.
+    let Some(email) = &mut doc.email else {
+        return Outcome::Waits;
+    };
     // An email attachment has to be an invoice. The check goes on once that is known.
-    if let Some(email) = &mut doc.email {
-        let check = email.check.get_or_insert_default();
-        check.auto_accept = true;
-        check.hold.clear();
-        if check.verdict != Verdict::Invoice {
-            return Outcome::Waits;
-        }
+    let check = email.check.get_or_insert_default();
+    check.auto_accept = true;
+    check.hold.clear();
+    if check.verdict != Verdict::Invoice {
+        return Outcome::Waits;
     }
     let Some(found) = found.filter(|found| !found.reading) else {
         return Outcome::Waits;
