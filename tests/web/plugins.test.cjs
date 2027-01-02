@@ -893,14 +893,18 @@ test('a check for updates covers the organizations of the list', async () => {
   const app = harness('all', catalogs);
   const second = { id: 'second', name: 'Second Company' };
   app.context.S.orgs.push(second);
+  app.context.S.pluginSources = [...sources, { id: 'index', name: 'BillCraft Plugins', source_type: 'index' }];
   const checks = [];
   app.context.api = async (method, path, body, org) => {
     if (path.endsWith('/check')) { checks.push([path, org]); if (org === 'second') throw new Error('No connection'); return {}; }
-    if (path === '/api/plugins') return [{ id: 'theirs', name: 'Theirs', source_category: 'git', source_file: 'theirs.json' }, { id: 'own', name: 'Own', source_category: 'local' }];
+    if (path.startsWith('/api/plugins/catalog?source=index')) { checks.push([path, org]); return { plugins: [], updates: { official: '2' } }; }
+    if (path === '/api/plugins') return [{ id: 'official', name: 'Official', source_category: 'index', source_file: 'official.zip' }, { id: 'theirs', name: 'Theirs', source_category: 'git', source_file: 'theirs.json' }, { id: 'own', name: 'Own', source_category: 'local' }];
     return { updates: [], steps: [], blocked: [], plugins: [] };
   };
   await app.context.checkAllPluginUpdates();
-  assert.deepEqual(checks, [['/api/plugins/installed/check', 'org'], ['/api/plugins/theirs/check', 'second']]);
+  assert.deepEqual(checks, [['/api/plugins/installed/check', 'org'], ['/api/plugins/catalog?source=index&refresh=true', 'second'], ['/api/plugins/theirs/check', 'second']]);
+  assert.match(text(app.context.pluginsPage()), /Updates for 3 plugins: 1 updates available, 1 up to date, 1 failed/);
+  checks.splice(0);
   assert.match(text(app.context.pluginsPage()), /Theirs in Second Company: No connection/);
   checks.length = 0;
   app.context.S.ui.pluginUpdatesHere = true;

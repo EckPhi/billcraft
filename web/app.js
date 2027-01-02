@@ -7289,8 +7289,6 @@ async function checkAllPluginUpdates() {
   const plugins = S.plugins.filter(pluginCheckable).map((plugin) => ({ ...plugin, organization: here }));
   const others = S.ui.pluginUpdatesHere ? [] : S.orgs.filter((other) => other.id !== org);
   if (!plugins.length && !others.length) return;
-  // The server finds the updates of the official catalog for every organization. Other sources count only when they are
-  // checked for the organization that has the plugin.
   const status = pluginUpdateCheck = { org: others.length ? null : org, running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
   renderInPlace();
   const count = (plugin, update, blocked) => {
@@ -7300,28 +7298,36 @@ async function checkAllPluginUpdates() {
   };
   const name = (plugin) => plugin.organization?.id === org ? plugin.name : tr`${plugin.name} in ${plugin.organization.name}`;
   try {
-    const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
-    const indexedResult = indexedSource && plugins.some((p) => p.source_category === indexedSource.id)
-      ? await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}&refresh=true`, undefined, org)
-        .then((catalog) => { pluginCatalogs.set(indexedSource.id, catalog); return catalog; }, (error) => ({ error }))
-      : null;
-    status.catalogWarning = indexedResult?.warning;
     for (const other of others) {
       try {
         const found = await api("GET", "/api/plugins", undefined, other.id);
-        plugins.push(...found.filter((p) => pluginCheckable(p) && p.source_category !== indexedSource?.id).map((plugin) => ({ ...plugin, organization: other })));
+        plugins.push(...found.filter(pluginCheckable).map((plugin) => ({ ...plugin, organization: other })));
       } catch (error) { status.errors.push(`${other.name}: ${error.message || String(error)}`); }
     }
     status.total = plugins.length;
+    const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
+    // The catalog is refreshed once, and then says which updates each organization needs.
+    const catalogs = new Map();
+    const indexedCatalog = (id) => {
+      if (!catalogs.has(id)) catalogs.set(id, api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}${catalogs.size ? "" : "&refresh=true"}`, undefined, id)
+        .then((catalog) => {
+          status.catalogWarning ||= catalog.warning;
+          if (id === org) pluginCatalogs.set(indexedSource.id, catalog);
+          return catalog;
+        }, (error) => ({ error })));
+      return catalogs.get(id);
+    };
     for (const plugin of plugins) {
+      const of = plugin.organization?.id ?? org;
       try {
-        if (indexedResult && plugin.source_category === indexedSource.id) {
+        if (indexedSource && plugin.source_category === indexedSource.id) {
+          const indexedResult = await indexedCatalog(of);
           if (indexedResult.error) throw indexedResult.error;
           if (indexedResult.warning) status.unchecked++;
           else count(plugin, indexedResult.updates[plugin.id], indexedResult.blocked_updates?.[plugin.id]);
           continue;
         }
-        const result = await api("POST", pluginPath(plugin) + "/check", undefined, plugin.organization?.id ?? org);
+        const result = await api("POST", pluginPath(plugin) + "/check", undefined, of);
         count(plugin, result.latest_version, result.blocked_update);
       } catch (error) {
         status.errors.push(`${name(plugin)}: ${error.message || String(error)}`);
@@ -7513,7 +7519,8 @@ function pendingSections(shows) {
   const shown = (entry) => shows((ofCurrentOrg(entry) && installed(entry.id)) || { ...entry, kind: entry.plugin_kind });
   const listed = (entries) => entries.filter((entry) => updateInScope(entry) && shown(entry));
   const everywhere = new Set([...pendingPlugins.updates, ...pendingPlugins.blocked].filter(shown).map((entry) => entry.organization.id));
-  const choice = S.orgs.length > 1 && [...everywhere].some((id) => id !== currentOrg);
+  // A choice stays visible while it limits the list and the check.
+  const choice = S.orgs.length > 1 && (!!S.ui.pluginUpdatesHere || [...everywhere].some((id) => id !== currentOrg));
   const all = listed(pendingPlugins.updates), updates = groupUpdates(all);
   const blocked = [...new Map(listed(pendingPlugins.blocked).map((entry) => [`${entry.name}: ${blockedUpdate(entry)}`, entry])).keys()];
   const running = !!pluginUpdating?.running;
