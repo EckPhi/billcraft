@@ -84,7 +84,11 @@ fn the_next_invoice_has_every_value_also_with_more_rows() {
 
 #[test]
 fn nothing_of_an_invoice_is_kept() {
-    let saved = serde_json::to_string(&first()).unwrap();
+    let mut layouts = first();
+    // A random id and the time can have any digits.
+    layouts[0].id.clear();
+    layouts[0].created_at = Default::default();
+    let saved = serde_json::to_string(&layouts).unwrap();
     for value in ["1001", "03.11", "2026-11-03", "119"] {
         assert!(!saved.contains(value), "{value}: {saved}");
     }
@@ -366,4 +370,45 @@ fn an_amount_above_all_others_is_never_proven() {
     let found = suggest(&layouts, &read(&text(two, "60")));
     assert!(found.values().all(|(_, proven)| !proven));
     assert_eq!(suggest(&layouts, &read(&text(two, "60,00"))).len(), 0);
+}
+
+#[test]
+fn a_subtotal_is_only_sure_with_its_tax() {
+    let text = |above: &str, rows: &str, tax: &str, total: &str| {
+        read(&format!("Muster Betrieb\n{above}\nTätigkeit                     Preis\n{rows}20% USt                       {tax}\nGesamtbetrag                  {total} EUR\nVielen Dank\nGruß\n"))
+    };
+    let (one, two) = (
+        "Hosting                       50,00\n",
+        "Domain                        10,00\n",
+    );
+    for above in [
+        "Zeitraum 01.12. - 31.12.",
+        "Mo-Fr 08.00 - 17.00 Uhr",
+        "Guthaben 0,00",
+        "Zu zahlen 60,00",
+    ] {
+        let mut layouts = Vec::new();
+        let facts = typed(&[(Name::Subtotal, "50")]);
+        for id in ["a", "b", "c"] {
+            learn(
+                &mut layouts,
+                &text(above, one, "10,00", "60,00"),
+                (id, "a.pdf"),
+                &facts,
+            );
+        }
+        let sure = |found: BTreeMap<Name, (Suggestion, bool)>| {
+            found.get(&Name::Subtotal).map(|found| found.1)
+        };
+        assert_eq!(
+            sure(suggest(&layouts, &text(above, one, "10,00", "60,00"))),
+            Some(true)
+        );
+        let rows = format!("{one}{two}");
+        assert_ne!(
+            sure(suggest(&layouts, &text(above, &rows, "12,00", "72,00"))),
+            Some(true),
+            "{above}"
+        );
+    }
 }

@@ -253,7 +253,7 @@ MESSAGES.de = {
   "It prints no invoice heading, no invoice number and no total.": "Es hat keine Überschrift einer Rechnung, keine Rechnungsnummer und keinen Gesamtbetrag.",
   "{0} from the same email shows the same invoice. Keep only one of them.": "{0} aus derselben E-Mail zeigt dieselbe Rechnung. Behalten Sie nur eine davon.",
   "You said that it is an invoice.": "Sie haben gesagt, dass es eine Rechnung ist.",
-  "It has a value from a remembered place that you have not confirmed on two more invoices yet.": "Ein Wert kommt von einer gemerkten Stelle, die Sie noch nicht auf zwei weiteren Rechnungen bestätigt haben.",
+  "It has a value from a remembered place that is not certain enough yet.": "Ein Wert kommt von einer gemerkten Stelle, die noch nicht sicher genug ist.",
   "It shows a value at another place than earlier invoices of this vendor.": "Ein Wert steht an einer anderen Stelle als auf früheren Rechnungen dieses Lieferanten.",
   "A page could not be read completely.": "Eine Seite war nicht vollständig lesbar.",
   "The QR codes of this PDF could not be read.": "Die QR-Codes dieser PDF waren nicht lesbar.",

@@ -59,7 +59,7 @@ impl Hold {
                 "It shows a value at another place than earlier invoices of this vendor."
             }
             Self::Unproven => {
-                "It has a value from a remembered place that you have not confirmed on two more invoices yet."
+                "It has a value from a remembered place that is not certain enough yet."
             }
             Self::Values => "BillCraft could not save the values that it read.",
             Self::CreditNote => "It may be a credit note.",

@@ -365,11 +365,32 @@ fn first_money(lines: &[Line]) -> Option<usize> {
     lines.iter().position(has_money)
 }
 
-fn largest(lines: &[Line]) -> Option<f64> {
+fn amounts(lines: &[Line]) -> Vec<f64> {
     let cells = lines.iter().flat_map(|line| &line.cells);
     let amounts = cells.flat_map(|cell| values(Kind::Money, &words(cell.text), 1));
-    let amounts = amounts.filter_map(|amount| amount?.parse::<f64>().ok());
-    amounts.reduce(f64::max)
+    let amounts = amounts.filter_map(|amount| amount?.parse().ok());
+    amounts.collect()
+}
+
+fn largest(lines: &[Line]) -> Option<f64> {
+    amounts(lines).into_iter().reduce(f64::max)
+}
+
+/// Whether the other amounts confirm this one. Otherwise it can be the price of a single service.
+fn confirmed(lines: &[Line], name: Name, value: &str, line: usize) -> bool {
+    let (Ok(value), Some(total)) = (value.parse::<f64>(), largest(lines)) else {
+        return name.kind() != Kind::Money;
+    };
+    let same = |a: f64, b: f64| (a - b).abs() < 0.005;
+    match name {
+        Name::Amount => same(value, total) && first_money(lines) != Some(line),
+        // With a printed tax, it makes the total.
+        Name::Subtotal => {
+            let mut others = amounts(lines).into_iter();
+            others.any(|tax| tax > 0.0 && same(value + tax, total))
+        }
+        _ => true,
+    }
 }
 
 /// Whether the amount in this cell can be only the end of one, like the second part of "1  240,50".
@@ -663,7 +684,7 @@ pub fn suggest(layouts: &[Layout], text: &Extraction) -> BTreeMap<Name, (Suggest
     };
     let found = layouts[index].rules.iter().filter_map(|rule| {
         let (value, line) = rule.apply(&lines)?;
-        let sure = rule.field.kind() != Kind::Money || first_money(&lines) != Some(line);
+        let sure = confirmed(&lines, rule.field, &value, line);
         let line = &lines[line];
         let evidence = Evidence {
             page: line.page,

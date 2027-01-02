@@ -307,8 +307,9 @@ same vendor. The field shows **Learned** and the page.
   E-invoice data always comes first.
 - **Wrong places.** After two corrections in a row, BillCraft forgets a place. You can also remove it under **Vendors →
   Edit → Remembered places**.
-- **Auto Accept** uses these values too, once you accepted two more invoices with them unchanged. An
-  amount that stands above all others always waits, because it can be the price of a service. And if an email attachment has neither an invoice number nor a total with a label that
+- **Auto Accept** uses these values too, once you accepted two more invoices with them unchanged. The
+  other amounts must fit too, because a value can be the price of a single service: the total is the largest amount and not the first one, and
+  the subtotal and a printed tax make the total. And if an email attachment has neither an invoice number nor a total with a label that
   BillCraft knows, it stays **Not sure** and waits for you.
 
 To try it, add [Test invoices](setup.md#test-invoices) with a monthly series. Some suppliers have such a layout.

@@ -72,7 +72,15 @@ async fn the_next_invoice_is_filled_in_and_says_where_from() {
 
 #[tokio::test]
 async fn no_account_is_ever_remembered() {
-    let saved = json!(layouts(&taught().await)).to_string();
+    let mut saved = json!(layouts(&taught().await));
+    // Random ids and times can have any digits.
+    for name in ["id", "created_at"] {
+        saved[0][name].take();
+    }
+    for rule in saved[0]["rules"].as_array_mut().unwrap() {
+        rule["counted"].take();
+    }
+    let saved = saved.to_string();
     for text in ["AT61", "1904", "iban", "1001", "119"] {
         assert!(
             !saved.to_lowercase().contains(&text.to_lowercase()),
