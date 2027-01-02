@@ -43,6 +43,8 @@ const newStops = () => [
     text: tr("You can now stay signed in after you close BillCraft. Here you see all your devices, and sign out one that you no longer use.") },
   { version: "2.18.0", when: can("editor"), path: "#/vendors", mark: () => firstShown(".page-body table tr:nth-child(2)", ".page-head"), title: tr("How a vendor is usually paid"),
     text: tr("Edit a vendor to choose it, for example direct debit. New invoices then start with it if they say nothing clear.") },
+  { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".inbox-list .vendor-block", ".inbox-body .card"), title: tr("Missing fields are marked"),
+    text: tr("An open invoice shows which required fields are empty. You can accept it once they are set, including how it is paid.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */

@@ -138,6 +138,16 @@ impl Form {
             Some(total) => total.to_owned(),
             None => doc["amount"].as_f64().map(amount_text).unwrap_or_default(),
         };
+        let missing = |name: &str| {
+            let mut missing = shown["missing"].as_array().into_iter().flatten();
+            missing.any(|one| one == name)
+        };
+        // A deleted vendor leaves only its name.
+        let vendor = text_of(&doc["vendor"]);
+        let (vendor, vendor_found) = match missing("vendor") && !vendor.is_empty() {
+            true => (String::new(), vendor),
+            false => (vendor, read(&found["vendor"])),
+        };
         let field = |name, label, saved: String, found: String, hint| {
             let use_found = saved.is_empty() && !found.is_empty();
             Field {
@@ -161,13 +171,7 @@ impl Form {
         let detail = |name: &str| text_of(&details["fields"][name]);
         let suggested = |name: &str| read(&more["fields"][name]);
         let fields = vec![
-            field(
-                "vendor",
-                "Vendor",
-                text_of(&doc["vendor"]),
-                read(&found["vendor"]),
-                "name",
-            ),
+            field("vendor", "Vendor", vendor, vendor_found, "name"),
             field(
                 "number",
                 "Number",
@@ -234,11 +238,13 @@ impl Form {
             field("note", "Note", text_of(&doc["note"]), none(), ""),
         ];
         // The first value that somebody has to enter.
-        let first = fields.iter().take(5);
-        let at = first
-            .clone()
-            .position(|field| field.input.text.is_empty())
-            .unwrap_or(0);
+        let needed = ["vendor", "number", "date", "total", "currency"];
+        let pays = missing("payment");
+        let at = fields.iter().position(|field| {
+            let needed = needed.contains(&field.name) || (field.name == "payment" && pays);
+            needed && field.input.text.is_empty()
+        });
+        let at = at.unwrap_or(0);
         Self {
             id: id.into(),
             fields,
@@ -404,5 +410,19 @@ mod tests {
         };
         assert!(payment("invoice").usual);
         assert!(!payment("refund").changed());
+    }
+
+    #[test]
+    fn the_form_starts_at_what_is_missing() {
+        let mut shown = json!({"invoice": {"id": "a", "type": "invoice", "vendor": "Acme", "invoice_id": "1",
+            "date": "2026-12-01", "amount": 5.0, "currency": "EUR"}, "missing": ["payment"]});
+        assert_eq!(Form::new("a", &shown).field().name, "payment");
+        shown["missing"] = json!([]);
+        assert_eq!(Form::new("a", &shown).field().name, "vendor");
+        // The record of this vendor was deleted. Only its name is left, so it has to be saved again.
+        assert!(!Form::new("a", &shown).fields[0].changed());
+        shown["missing"] = json!(["vendor"]);
+        let vendor = &Form::new("a", &shown).fields[0];
+        assert!(vendor.changed() && vendor.found && vendor.input.text == "Acme");
     }
 }

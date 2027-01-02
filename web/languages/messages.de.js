@@ -671,6 +671,7 @@ MESSAGES.de = {
   "The document is ignored.": "Das Dokument wird ignoriert.",
   "The vendor collects the amount by direct debit.": "Der Lieferant zieht den Betrag per Lastschrift ein.",
   "The invoice is already paid.": "Die Rechnung ist schon bezahlt.",
+  "{0} cannot be accepted yet. Missing: {1}": "{0} kann noch nicht angenommen werden. Es fehlt: {1}",
   "{0} shows another IBAN than those saved for its vendor. Only a person can do this, in the web interface": "{0} zeigt eine andere IBAN als die, die für den Lieferanten gespeichert sind. Das kann nur eine Person in der Weboberfläche tun",
   "The text of {0} is not read yet, so its IBAN is not checked. Try again later": "Der Text von {0} ist noch nicht gelesen. Deshalb ist die IBAN nicht geprüft. Versuchen Sie es später erneut",
 
