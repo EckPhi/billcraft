@@ -192,6 +192,13 @@ pub(super) async fn put_settings(
     });
     let mut settings: OcrSettings = serde_json::from_value(payload)
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
+    let outdated = |revision: &Value| *revision != revision_of(&org.payment_ocr);
+    if revision.as_ref().is_some_and(outdated) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Somebody else changed these settings meanwhile. Reload the page",
+        ));
+    }
     check_variable(&caller, &org.payment_ocr, &settings)?;
     settings.approved_address.clear();
     settings.key_removed = false;

@@ -1593,14 +1593,30 @@ fn sites(value: &Value, found: &mut std::collections::BTreeSet<String>) {
     }
 }
 
+/// Adds what a setting stands for in a host, such as in "https://{{config.domain}}/", if an
+/// integration does not say anything else.
+fn default_sites(definition: &Value, found: &mut std::collections::BTreeSet<String>) {
+    for (key, field) in definition["configSchema"].as_object().into_iter().flatten() {
+        let name = format!("config.{key}").to_lowercase();
+        if let Some(default) = field["default"].as_str() {
+            let start = default.find("://").map_or(0, |at| at + 3);
+            if found.iter().any(|site| site.contains(&name)) {
+                found.insert(host(&default[start..]));
+            }
+        }
+    }
+}
+
 /// The websites of an updated collector that the installed one does not use.
 fn new_sites(installed: &Value, updated: &Value) -> Vec<String> {
     if !package::is_collector(installed) && !package::is_collector(updated) {
         return Vec::new();
     }
     let (mut before, mut after) = Default::default();
-    sites(installed, &mut before);
-    sites(updated, &mut after);
+    for (definition, found) in [(installed, &mut before), (updated, &mut after)] {
+        sites(definition, found);
+        default_sites(definition, found);
+    }
     after.difference(&before).cloned().collect()
 }
 
@@ -1834,6 +1850,14 @@ mod tests {
             "https://{{ config.tenant || 'x y' }}.evil.example/login",
         );
         assert_eq!(other, ["{{config.tenant||'xy'}}.evil.example"]);
+        let with_default = |domain: &str| {
+            let mut definition = definition("https://{{ config.Domain }}/login");
+            definition["configSchema"] =
+                json!({"Domain": {"default": domain}, "user": {"default": domain}});
+            definition
+        };
+        let default = new_sites(&with_default("a.example"), &with_default("d.example"));
+        assert_eq!(default, ["d.example"]);
         let code = new("a", "fetch('https://b.example:8443', `http://c.example`)");
         assert_eq!(code, ["b.example:8443", "c.example"]);
     }
