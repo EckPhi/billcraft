@@ -1941,7 +1941,8 @@ async fn field_sources_survive_review_and_acceptance() -> anyhow::Result<()> {
     let org = store.org("").id;
     let doc = store.add_document(
         serde_json::from_value(json!({
-            "id": "sources-inbox", "org_id": org, "type": "invoice", "date": "",
+            "id": "sources-inbox", "org_id": org, "type": "invoice", "date": "2026-12-01", "vendor": "Acme",
+            "vendor_id": "acme", "amount": 12.3, "currency": "EUR",
             "provider": "scan", "pdf_file": "", "status": "pending", "created_at": "2026-12-01T00:00:00Z",
         }))?,
         include_bytes!("../../tests/fixtures/payment-slips/conflict.pdf"),
@@ -2070,7 +2071,20 @@ async fn field_sources_survive_review_and_acceptance() -> anyhow::Result<()> {
     browser.eval("button('Save').click()").await?;
     wait("S.docs.find(doc => doc.id === 'sources-inbox')?.invoice_id === '007' && source('Invoice ID') === 'Manual'").await?;
 
+    // Nobody said yet how it is paid, so Accept does nothing but say so.
     browser.eval("button('Accept').click()").await?;
+    wait(r#"document.querySelector('.required-note').textContent === 'Missing: How it is paid'"#)
+        .await?;
+    browser
+        .eval(
+            r#"(() => {
+            const method = document.querySelector('.is-missing select');
+            method.value = 'transfer';
+            method.dispatchEvent(new Event('input', { bubbles: true }));
+            button('Accept').click();
+        })()"#,
+        )
+        .await?;
     wait("S.docs.some(doc => doc.id === 'sources-inbox' && doc.status === 'accepted')").await?;
     browser.eval("location.hash = '#/invoices'").await?;
     wait("!!document.querySelector('.inv-row .v')").await?;

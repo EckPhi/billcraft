@@ -62,6 +62,7 @@ mod plugin;
 mod plugin_store;
 mod price_notice;
 mod releases;
+mod required;
 mod rules;
 mod runner;
 mod same_invoice;

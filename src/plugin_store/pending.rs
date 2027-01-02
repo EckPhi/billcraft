@@ -13,6 +13,14 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub struct Update {
     pub id: String,
+    pub name: String,
+    pub homepage: String,
+    /// What the manifest says, such as an exporter. The page shows the kind and filters by it.
+    pub plugin_kind: Option<String>,
+    pub source: String,
+    pub installed: String,
+    /// An update replaces the changes of a person.
+    pub edited: bool,
     pub organization: Use,
     /// Set if the organization uses the plugin, so that the update asks for an approval afterwards.
     /// An exporter asks only if its access changes.
@@ -27,6 +35,8 @@ pub struct Update {
 #[derive(Debug, Serialize)]
 pub struct Blocked {
     pub id: String,
+    pub name: String,
+    pub plugin_kind: Option<String>,
     pub organization: Use,
     #[serde(flatten)]
     pub update: package::Blocked,
@@ -52,6 +62,10 @@ pub struct Pending {
     pub blocked: Vec<Blocked>,
     pub steps: Vec<Step>,
     pub verified_at: Option<DateTime<Utc>>,
+}
+
+fn kind(entry: &PluginEntry) -> Option<String> {
+    package::catalog_kind(&entry.definition, false).map(str::to_owned)
 }
 
 fn organization(org: &Organization) -> Use {
@@ -150,6 +164,8 @@ pub async fn pending(store: &Store, sees: impl Fn(&str) -> bool, fetch: bool) ->
                     let update = indexed.and_then(|p| p.blocked_update(&entry.version, &host));
                     blocked.extend(update.map(|update| Blocked {
                         id: entry.id.clone(),
+                        name: entry.name.clone(),
+                        plugin_kind: kind(entry),
                         organization: organization(org),
                         update,
                     }));
@@ -165,6 +181,12 @@ pub async fn pending(store: &Store, sees: impl Fn(&str) -> bool, fetch: bool) ->
                         .peekable();
                     updates.push(Update {
                         id: entry.id.clone(),
+                        name: entry.name.clone(),
+                        homepage: entry.homepage.clone(),
+                        plugin_kind: kind(entry),
+                        source: entry.source_category.clone(),
+                        installed: entry.version.clone(),
+                        edited: entry.is_modified,
                         organization: organization(org),
                         kind: uses.peek().map(|used| used.step.kind),
                         version,
