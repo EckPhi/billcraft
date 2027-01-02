@@ -329,6 +329,9 @@ fn discount(
             terms.push((Some(line[2].to_owned()), until.map(|day| day.to_string())));
         }
     }
+    // "0.00" stands for the time without a discount.
+    let none = |percent: &str| !percent.bytes().any(|digit| matches!(digit, b'1'..=b'9'));
+    terms.retain(|(percent, _)| !percent.as_deref().is_some_and(none));
     let found = match &terms[..] {
         [(Some(percent), Some(until))] => {
             crate::invoice_details::Discount::of(&format!("{percent}%"))

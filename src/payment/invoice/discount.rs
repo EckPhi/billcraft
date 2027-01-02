@@ -40,10 +40,10 @@ pattern!(
     PART,
     r"(?i)netto(?:betrag|preis|summe|waren)|(?:vom|auf|aus) (?:den |dem )?netto|warenwert|waren|skontier|skontof|skontob|material|lohn|liefer|eingang|delivery|receipt of goods|net amount|\bnet of\b"
 );
-// A period that is not read here, or a discount that is already in the total.
+// A period that is not read here, a discount that is already in the total, or the rate of a tax.
 pattern!(
     OTHER,
-    r"(?i)werktag|arbeitstag|woche|monat|sofort|umgehend|(?:working|business|banking) day|\bweeks?\b|\bmonths?\b|immediate|bereits|abgezogen|berücksichtigt|already|deducted|included"
+    r"(?i)werktag|arbeitstag|woche|monat|sofort|umgehend|(?:working|business|banking) day|\bweeks?\b|\bmonths?\b|immediate|bereits|abgezogen|berücksichtigt|already|deducted|included|\b(?:ust|mwst|vat|tax)\b|umsatzst|mehrwertst"
 );
 // The day is then the one for the full amount.
 pattern!(
@@ -62,6 +62,7 @@ pattern!(
     r"(?i)^\s*(?:(?:bis|bei|innerhalb|binnen|in|innert|until|within|if|when|by)\b|\d{1,2}(?:[.,]\d{1,3})?\s*%)"
 );
 // Two columns in one line.
+pattern!(NEXT_COLUMN, r"(?i)\s{3,}zahlung");
 pattern!(COLUMN, r"\s{3,}\d{1,2}(?:[.,]\d{1,3})?\s*%");
 pattern!(
     PERCENT,
@@ -146,7 +147,7 @@ fn whole(text: &str, issued: Option<NaiveDate>) -> Reading {
         let due = PAYABLE.find(part).is_some_and(|payable| {
             payable.start() > word || COLUMN.is_match(&part[payable.start()..])
         });
-        if due || FULL_AMOUNT.is_match(part) {
+        if due || NEXT_COLUMN.is_match(&part[word..]) || FULL_AMOUNT.is_match(part) {
             return None;
         }
         last_day(part, issued).or_else(|| {
@@ -247,6 +248,8 @@ mod tests {
             "10 Werktage 3 % Skonto, 30 Tage netto",
             "3 % Skonto innerhalb einer Woche, 30 Tage netto",
             "2% cash discount within one week, net 30 days",
+            "3 % Skonto      Zahlung bis: 31.12.2026",
+            "Zahlbar bis 12.12.2026 mit Skonto 97,00 EUR inkl. 10 % USt",
             "3 % Skonto bereits abgezogen, zahlbar bis 31.12.2026",
         ] {
             assert_eq!(line(text), "unclear", "{text}");
@@ -265,6 +268,12 @@ mod tests {
     #[test]
     fn a_sentence_can_go_on_in_the_next_line() {
         let issued = Some("2026-12-01".parse().unwrap());
+        for (line, next) in [
+            ("Skonto bis 12.12.2026: 3,60 EUR", "10 % USt von 100,00 EUR"),
+            ("Skonto bei Zahlung bis 12.12.2026", "7 % MwSt 7,00"),
+        ] {
+            assert_eq!(read(line, next, issued), Reading::Unclear, "{next}");
+        }
         let found = read("Bei Zahlung mit 3 % Skonto", "bis zum 12.12.2026.", issued);
         let until = "2026-12-12".parse().unwrap();
         assert_eq!(found, Reading::Found(Discount::Percent(3_000), until));
