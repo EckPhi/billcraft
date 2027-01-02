@@ -192,6 +192,26 @@ window always needs its server. `--no-local-web`, `BC_NO_LOCAL_WEB=1`, and the o
 native `--screenshot` flag now return an explanatory error. Use `--instance` for a
 remote-only window and browser screenshot tools for captures.
 
+### BillCraft in the terminal
+
+The desktop app is also the [command line tool](automation.md#automation-cli-profiles-and-credentials). To use it as
+`billcraft` in a terminal, choose **>_** in the window bar.
+
+- **macOS and Linux:** **Add command** makes a link to the app, `/usr/local/bin/billcraft` on macOS and
+  `~/.local/bin/billcraft` on Linux. macOS asks for an administrator's password if the folder needs it. Some Linux
+  systems do not search `~/.local/bin`; add it to the `PATH` of your shell then.
+  - The link stays valid if an update replaces the app in the same place. If the app is somewhere else, open the panel
+    again and choose **Use this app**.
+  - BillCraft never replaces a program with that name. If there is a link to something else, the panel shows where it
+    leads before you replace it.
+  - Choose **Remove command** before you delete the app.
+- **Windows:** the panel shows the folder of BillCraft and opens the window of Windows for environment variables. Under
+  the user variables, choose **Path → Edit → New** and paste the folder. Then open a new terminal. Remove the
+  folder there again if you uninstall BillCraft.
+
+`billcraft` without a command opens the window. To work with the invoices of the desktop app or a server, create a key
+and [add a profile](automation.md#automation-cli-profiles-and-credentials) first.
+
 ### New versions
 
 BillCraft looks on GitHub for a new stable release shortly after it starts and then once a day. The desktop
@@ -221,7 +241,7 @@ To update, run the installer of the new version. It offers to close BillCraft fi
   [Poppler and Tesseract](tagging.md#pdf-text-for-tagging-rules-and-search).
 
 The commands in this guide also work in a terminal, with
-`%LOCALAPPDATA%\Programs\BillCraft\billcraft.exe`. A terminal does not wait for BillCraft, because it is an app
+`%LOCALAPPDATA%\Programs\BillCraft\billcraft.exe`, or as `billcraft` after [adding the folder](#billcraft-in-the-terminal). A terminal does not wait for BillCraft, because it is an app
 with a window, and closing the terminal does not close the window. In PowerShell, add `| Out-Host` to wait for a command. `--credential-file` works only on
 macOS and Linux; use an environment variable for the API token.
 

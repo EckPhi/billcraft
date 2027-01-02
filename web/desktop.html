@@ -17,8 +17,12 @@ button:hover { border-color: #34a86e; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #34a86e; outline-offset: 2px; }
 select { max-width: 220px; }
 #status { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1; min-width: 0; }
-#manage, #release { padding: 16px; height: 312px; overflow: auto; }
-#manage[hidden], #release[hidden], #release-toggle[hidden], #download[hidden] { display: none; }
+#manage, #release, #terminal { padding: 16px; height: 312px; overflow: auto; }
+[hidden] { display: none !important; }
+#terminal p { margin: 0 0 12px; line-height: 1.5; max-width: 720px; }
+#terminal-toggle { font-family: ui-monospace,Menlo,Consolas,monospace; }
+#terminal-folder { flex: 1; max-width: 560px; }
+#terminal-problem { color: #b91c1c; }
 #notes { white-space: pre-wrap; margin: 0 0 14px; max-height: 165px; overflow: auto; line-height: 1.5; }
 .primary { background: #207a4c; border-color: #207a4c; color: #fff; }
 h1 { font-size: 16px; margin: 0 0 12px; }
@@ -28,7 +32,7 @@ form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr)
 .list { max-height: 105px; overflow: auto; }
 .url { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .hint { color: var(--muted); margin: 8px 0; }
-@media (prefers-color-scheme: dark) { :root { background: #151312; color: #fafaf9; --border: #292524; --bg: #1c1917; --muted: #a8a29e; } }
+@media (prefers-color-scheme: dark) { #terminal-problem { color: #f87171; } :root { background: #151312; color: #fafaf9; --border: #292524; --bg: #1c1917; --muted: #a8a29e; } }
 </style>
 </head>
 <body>
@@ -38,6 +42,7 @@ form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr)
 <button id="reload" title="Reload the current instance">Reload</button>
 <span id="status" role="status" aria-live="polite"></span>
 <button id="release-toggle" class="primary" hidden aria-expanded="false" aria-controls="release"></button>
+<button id="terminal-toggle" title="BillCraft in the terminal" aria-label="BillCraft in the terminal" aria-expanded="false" aria-controls="terminal">&gt;_</button>
 <button id="manage-toggle" aria-expanded="false" aria-controls="manage">Instances</button>
 </header>
 <section id="manage" hidden aria-label="Instance settings">
@@ -56,6 +61,15 @@ form { display: grid; grid-template-columns: minmax(100px,1fr) minmax(180px,2fr)
 <div id="notes" tabindex="0" role="region" aria-label="Release notes"></div>
 <div class="row"><button id="download" class="primary">Download</button><button id="release-page">Open on GitHub</button></div>
 <p class="hint">Close BillCraft before you replace it with the new version. This updates the app, not a server you connect to.</p>
+</section>
+<section id="terminal" hidden aria-label="BillCraft in the terminal">
+<h1>BillCraft in the terminal</h1>
+<p>With the command billcraft, you and your scripts can work with invoices in a terminal.</p>
+<p id="terminal-state" role="status"></p>
+<p id="terminal-problem" role="alert" hidden></p>
+<div id="terminal-path" class="row" hidden><input id="terminal-folder" readonly aria-label="Folder of BillCraft"><button id="terminal-copy">Copy folder</button></div>
+<div class="row"><button id="terminal-add" class="primary"></button><button id="terminal-remove">Remove command</button><button id="terminal-help">Show instructions</button></div>
+<p id="terminal-hint" class="hint"></p>
 </section>
 <script>
 "use strict";
@@ -86,6 +100,22 @@ const TEXTS = { de: {
   "Close BillCraft before you replace it with the new version. This updates the app, not a server you connect to.": "Schließen Sie BillCraft, bevor Sie es durch die neue Version ersetzen. Das aktualisiert die App, nicht den Server, mit dem Sie sich verbinden.",
   "Version {0} available": "Version {0} verfügbar",
   "BillCraft {0} is available": "BillCraft {0} ist verfügbar",
+  "BillCraft in the terminal": "BillCraft im Terminal",
+  "With the command billcraft, you and your scripts can work with invoices in a terminal.": "Mit dem Befehl billcraft können Sie und Ihre Skripte im Terminal mit Rechnungen arbeiten.",
+  "Folder of BillCraft": "Ordner von BillCraft",
+  "Copy folder": "Ordner kopieren",
+  "Remove command": "Befehl entfernen",
+  "Show instructions": "Anleitung öffnen",
+  "Add command": "Befehl hinzufügen",
+  "Use this app": "Diese App verwenden",
+  "Open environment variables": "Umgebungsvariablen öffnen",
+  "The command is not set up yet.": "Der Befehl ist noch nicht eingerichtet.",
+  "The command is ready. Open a new terminal to use it.": "Der Befehl ist bereit. Öffnen Sie ein neues Terminal, um ihn zu verwenden.",
+  "The command leads to another place: {0}": "Der Befehl führt zu einem anderen Ort: {0}",
+  "There is another program at {0}. Remove or rename it to add the command.": "Unter {0} gibt es schon ein anderes Programm. Entfernen Sie es oder benennen Sie es um, um den Befehl hinzuzufügen.",
+  "BillCraft adds the link {0}. It stays valid after updates, as long as the app keeps its place. macOS may ask for your password.": "BillCraft legt die Verknüpfung {0} an. Sie gilt auch nach Updates, solange die App an ihrem Ort bleibt. macOS fragt eventuell nach Ihrem Passwort.",
+  "BillCraft adds the link {0}. It stays valid after updates, as long as the app keeps its place. If a new terminal does not find the command, sign out of the computer and in again.": "BillCraft legt die Verknüpfung {0} an. Sie gilt auch nach Updates, solange die App an ihrem Ort bleibt. Findet ein neues Terminal den Befehl nicht, melden Sie sich am Computer ab und wieder an.",
+  "Windows has its own window for this. Copy the folder and open the environment variables. Under the user variables, choose Path, Edit and New, and paste the folder. Then open a new terminal.": "Windows hat dafür ein eigenes Fenster. Kopieren Sie den Ordner und öffnen Sie die Umgebungsvariablen. Wählen Sie bei den Benutzervariablen Path, Bearbeiten und Neu, und fügen Sie den Ordner ein. Öffnen Sie dann ein neues Terminal.",
   "This release has no notes.": "Zu dieser Version gibt es keine Hinweise.",
 } };
 const texts = TEXTS[document.documentElement.lang] || {};
@@ -119,6 +149,7 @@ window.updateState = next => {
       $("download").hidden = !release.download;
     } else if (!$("release").hidden) showPanel(null);
   }
+  if (state.terminal_command) showTerminalCommand(state.terminal_command);
   $("status").textContent = state.message;
   $("status").title = state.message;
   $("servers").replaceChildren(...state.instances.map(p => {
@@ -129,20 +160,44 @@ window.updateState = next => {
     return row;
   }));
 };
+function showTerminalCommand(command) {
+  const windows = command.system === "windows", ready = command.state === "ready";
+  // Windows tells running programs nothing about a new folder, so only "ready" is certain.
+  $("terminal-state").textContent = ready ? tr("The command is ready. Open a new terminal to use it.")
+    : command.state === "elsewhere" ? tr("The command leads to another place: {0}", command.target)
+    : command.state === "blocked" ? tr("There is another program at {0}. Remove or rename it to add the command.", command.link)
+    : windows ? "" : tr("The command is not set up yet.");
+  $("terminal-problem").hidden = !command.problem;
+  $("terminal-problem").textContent = command.problem || "";
+  $("terminal-path").hidden = !windows;
+  $("terminal-folder").value = command.folder;
+  $("terminal-add").hidden = !windows && (ready || command.state === "blocked");
+  $("terminal-add").textContent = windows ? tr("Open environment variables") : command.state === "elsewhere" ? tr("Use this app") : tr("Add command");
+  $("terminal-remove").hidden = !command.removable;
+  $("terminal-hint").hidden = ready && !command.removable;
+  $("terminal-hint").textContent = windows ? tr("Windows has its own window for this. Copy the folder and open the environment variables. Under the user variables, choose Path, Edit and New, and paste the folder. Then open a new terminal.")
+    : command.system === "macos" ? tr("BillCraft adds the link {0}. It stays valid after updates, as long as the app keeps its place. macOS may ask for your password.", command.link)
+    : tr("BillCraft adds the link {0}. It stays valid after updates, as long as the app keeps its place. If a new terminal does not find the command, sign out of the computer and in again.", command.link);
+}
 $("instances").onchange = e => send({ action: "select", id: e.target.value || null });
 $("default").onchange = e => send({ action: "default", id: e.target.value || null });
 $("reload").onclick = () => send({ action: "reload" });
 // The bar has room for one panel.
 function showPanel(name) {
-  for (const id of ["manage", "release"]) {
+  for (const id of ["manage", "release", "terminal"]) {
     $(id).hidden = id !== name;
     $(`${id}-toggle`).setAttribute("aria-expanded", String(id === name));
   }
   send({ action: "manage", open: !!name });
 }
-for (const id of ["manage", "release"]) $(`${id}-toggle`).onclick = () => showPanel($(id).hidden ? id : null);
+for (const id of ["manage", "release", "terminal"]) $(`${id}-toggle`).onclick = () => showPanel($(id).hidden ? id : null);
 $("download").onclick = () => send({ action: "download_release" });
 $("release-page").onclick = () => send({ action: "open_release" });
+$("terminal-add").onclick = () => send({ action: "change_path", add: true });
+$("terminal-remove").onclick = () => send({ action: "change_path", add: false });
+$("terminal-help").onclick = () => send({ action: "terminal_help" });
+// This page has no secure address, so the newer clipboard functions are missing.
+$("terminal-copy").onclick = () => { $("terminal-folder").select(); document.execCommand("copy"); };
 $("server-form").onsubmit = e => {
   e.preventDefault();
   send({ action: "save", id: editing, name: $("name").value, url: $("url").value });
