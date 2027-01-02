@@ -775,7 +775,9 @@ async fn complete(client: &ApiClient, ids: &[String]) -> Result<()> {
     for id in ids {
         let doc = get(client, &format!("/api/documents/{id}")).await?;
         let missing = missing(&doc);
-        if !missing.is_empty() && doc["type"] != "other" {
+        // What is accepted already stays so, and the server says the same.
+        let open = doc["status"] != "accepted" && doc["type"] != "other";
+        if !missing.is_empty() && open {
             return fail(
                 Rejected,
                 format!(

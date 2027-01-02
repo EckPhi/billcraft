@@ -2195,7 +2195,9 @@ function docPane(d, extra, review, sourceLabel) {
         picker.suggest(suggestion, org, savedSources.vendor);
         continue;
       }
-      if (layout && !layout.includes(paths[name])) continue;
+      // A template can leave out a required field. If it is still empty, what BillCraft read is shown anyway.
+      const leftOut = layout && !layout.includes(paths[name]);
+      if (leftOut && (d.status !== "pending" || Object.hasOwn(vendorLabels, name) || f[name].value)) continue;
       if (name === "amount") {
         suggestion = detailed.total ?? (detailed.outstanding_balance ? null : suggestion);
       }
@@ -2209,6 +2211,7 @@ function docPane(d, extra, review, sourceLabel) {
         && (name !== "amount" || !Object.hasOwn(savedDetails, "total"))) {
         input.value = suggestion.value;
         selectedSources[name] = invoiceCandidateSource(suggestion);
+        if (leftOut) detailEditor.show([paths[name]]);
       }
     }
     Object.keys(f).forEach((name) => { paintSource(name); paintHint(name); });
@@ -2269,6 +2272,11 @@ function docPane(d, extra, review, sourceLabel) {
     await payment?.paymentReady;
     const open = paymentEvidence ? required().find((one) => one.missing) : null;
     if (!open) return true;
+    // The form takes over what is read only while nobody works in the payment details.
+    if (paymentEvidence.text_pending || paymentEvidence.invoice_text_pending || ["queued", "processing"].includes(paymentEvidence.status)) {
+      toast(tr("BillCraft is still reading this invoice. Wait a moment, or fill in what is missing."));
+      return false;
+    }
     // The line above the buttons says what is missing. A message would cover it.
     open.input.focus();
     return false;

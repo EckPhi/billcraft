@@ -72,7 +72,8 @@ billcraft erp retry ID
   A correction that fails halfway can leave the earlier part saved; run `invoices show`.
 - `invoices accept` accepts nothing if one of the invoices has no vendor, number, date, total or
   currency, or if nobody saved how an invoice is paid (`invoices set --payment`). `missing` in `invoices show` names them,
-  and `suggestions` has what BillCraft found in the PDF. `--incomplete` accepts them anyway.
+  and `suggestions` has what BillCraft found in the PDF. For the way to pay, that is
+  `detail_suggestions.details.fields.payment_method`. `--incomplete` accepts them anyway.
   `POST /api/documents/status` refuses them too, with status 422, unless the request has `"incomplete": true`.
 - `invoices show` has `usual_payment` if the vendor has a usual way to pay and nobody saved one for the invoice. With
   the state `differs`, the document says something else, so read it before you set `--payment`.

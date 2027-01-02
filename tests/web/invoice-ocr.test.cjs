@@ -576,6 +576,22 @@ test('a required field that a template leaves out is shown while it is missing',
   const shows = (name) => grid().some((n) => n?.children?.some?.((child) => child?.attrs?.['aria-label'] === name || (name === 'Currency' && child?.attrs?.maxlength === 3)));
   assert.equal(shows('Currency'), true);
   assert.equal(shows('Invoice total'), false);
+  // What BillCraft read for it is filled in, and visible.
+  const invoice_suggestions = { currency: { value: 'EUR', evidence: { page: 1 } } };
+  const filled = opened({ currency: '' }, { ...PAID, invoice_suggestions, template: ['invoice_details.invoice_number'] });
+  assert.equal(filled.missing(), '');
+  const input = filled.nodes.find((n) => n.attrs?.maxlength === 3);
+  assert.equal(input.value, 'EUR');
+  assert.ok(filled.nodes.some((n) => n.attrs?.class === 'grid2' && n.children.some((n) => n?.children?.includes?.(input))));
+});
+
+test('Accept does not hold up the form while the invoice is still being read', async () => {
+  const app = opened({}, { text_pending: true });
+  const notices = [];
+  app.ctx.toast = (message) => notices.push(message);
+  assert.deepEqual(await app.accept(), []);
+  assert.match(notices[0], /still reading/);
+  assert.equal(app.label('How it is paid').focused, undefined);
 });
 
 test('a suggestion is shown only while the field differs from it', () => {

@@ -330,6 +330,18 @@ async fn an_invoice_is_reviewed_without_the_web_page() {
 
     let accepted = cli.json(&["invoices", "accept", id], 0);
     assert_eq!(accepted["changed"], 1);
+    // Accepting it again is no error, even if a value was removed since.
+    let removed = reqwest::Client::new()
+        .patch(format!("{}/api/documents/{id}", server.url))
+        .bearer_auth(&token)
+        .header("x-org", &org)
+        .json(&json!({"invoice_id": ""}));
+    assert!(removed.send().await.unwrap().status().is_success());
+    assert_eq!(
+        cli.json(&["invoices", "show", id], 0)["missing"],
+        json!(["number"])
+    );
+    cli.json(&["invoices", "accept", id], 0);
     let found = cli.json(&["invoices", "list", "--search", "acme"], 0);
     assert_eq!(found["total"], 1);
     let credit = [

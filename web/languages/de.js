@@ -482,6 +482,7 @@ TRANSLATIONS.de = {
   "Missing: {0}": "Es fehlt: {0}",
   "Missing fields are marked": "Fehlende Felder sind markiert",
   "An open invoice shows which required fields are empty. You can accept it once they are set, including how it is paid.": "Eine geöffnete Rechnung zeigt, welche Pflichtfelder leer sind. Sie können sie annehmen, sobald alle ausgefüllt sind, auch wie sie bezahlt wird.",
+  "BillCraft is still reading this invoice. Wait a moment, or fill in what is missing.": "BillCraft liest diese Rechnung noch. Warten Sie einen Moment oder füllen Sie aus, was fehlt.",
   "Check the values of this invoice, then accept it.": "Prüfen Sie die Werte dieser Rechnung und nehmen Sie sie dann an.",
   "Line items and tax": "Positionen und Steuer",
   "Vendor on the invoice": "Lieferant auf der Rechnung",
