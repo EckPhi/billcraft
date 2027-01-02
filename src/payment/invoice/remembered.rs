@@ -365,15 +365,15 @@ fn first_money(lines: &[Line]) -> Option<usize> {
     lines.iter().position(has_money)
 }
 
-fn amounts(lines: &[Line]) -> Vec<f64> {
-    let cells = lines.iter().flat_map(|line| &line.cells);
+fn amounts<'a>(lines: impl Iterator<Item = &'a Line<'a>>) -> Vec<f64> {
+    let cells = lines.flat_map(|line| &line.cells);
     let amounts = cells.flat_map(|cell| values(Kind::Money, &words(cell.text), 1));
     let amounts = amounts.filter_map(|amount| amount?.parse().ok());
     amounts.collect()
 }
 
 fn largest(lines: &[Line]) -> Option<f64> {
-    amounts(lines).into_iter().reduce(f64::max)
+    amounts(lines.iter()).into_iter().reduce(f64::max)
 }
 
 /// Whether the other amounts confirm this one. Otherwise it can be the price of a single service.
@@ -386,8 +386,22 @@ fn confirmed(lines: &[Line], name: Name, value: &str, line: usize) -> bool {
         Name::Amount => same(value, total) && first_money(lines) != Some(line),
         // With a printed tax, it makes the total.
         Name::Subtotal => {
-            let mut others = amounts(lines).into_iter();
-            others.any(|tax| tax > 0.0 && same(value + tax, total))
+            let about_tax = |line: &&Line| {
+                let text = line.text.to_lowercase();
+                let names = [
+                    "ust",
+                    "mwst",
+                    "mehrwertsteuer",
+                    "umsatzsteuer",
+                    "steuer",
+                    "vat",
+                    "tax",
+                ];
+                let mut words = text.split(|c: char| !c.is_alphabetic());
+                words.any(|word| names.contains(&word))
+            };
+            let mut taxes = amounts(lines.iter().filter(about_tax)).into_iter();
+            taxes.any(|tax| tax > 0.0 && same(value + tax, total))
         }
         _ => true,
     }

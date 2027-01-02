@@ -410,5 +410,8 @@ fn a_subtotal_is_only_sure_with_its_tax() {
             Some(true),
             "{above}"
         );
+        // The price of the second service is no tax.
+        let free = text(above, &rows, "0,00", "60,00");
+        assert_ne!(sure(suggest(&layouts, &free)), Some(true), "{above}");
     }
 }
