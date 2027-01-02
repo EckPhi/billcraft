@@ -656,7 +656,7 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
         text += &match str_of(&usual["state"]) {
             "used" => format!("\nUsually paid: {method}. Save it with --payment {method}"),
             "unread" => {
-                format!("\nWarning: usually paid: {method}, but the PDF has no text to check that")
+                format!("\nWarning: usually paid: {method}, but BillCraft could not read all of the PDF to check that")
             }
             _ => match str_of(&usual["document"]) {
                 "open" => format!(

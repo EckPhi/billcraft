@@ -1017,7 +1017,7 @@ test('an invoice that says something else stays open and names both', async () =
 });
 
 test('an empty choice is only saved if the person could see what the document says', async () => {
-  for (const [data, doc] of [[{ invoice_text_pending: true }, {}], [{}, { vendor_id: null }], [{}, { type: 'refund' }]]) {
+  for (const [data, doc] of [[{ invoice_text_pending: true }, {}], [{ text_pending: true }, {}], [{}, { vendor_id: null }], [{}, { type: 'refund' }]]) {
     const app = paidBy({}, data, doc);
     await app.button('Save').attrs.onclick();
     assert.equal(app.saved().invoice_details.fields, undefined);
@@ -1039,4 +1039,11 @@ test('a corrected invoice offers to remember the choice, and never does it alone
   assert.match(app.note(), /“Already paid” instead of “Direct debit”/);
   app.choose('');
   assert.equal(app.note(), '');
+  // The reason from before the vendor got another default is out of date.
+  const stale = paidBy({ usual_payment: 'transfer' }, usual('transfer', 'differs', { document: 'other' }));
+  stale.ctx.reload = async () => { stale.ctx.S.vendors = app.ctx.S.vendors; };
+  stale.choose('direct_debit');
+  await stale.button('Remember').attrs.onclick();
+  stale.choose('');
+  assert.equal(stale.note(), '');
 });

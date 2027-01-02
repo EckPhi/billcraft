@@ -522,14 +522,17 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     });
     // What a person saved stays. Before the text is read, nobody knows whether the document says
     // something else.
+    let text_pending = matches!(local_text, Ok(crate::pdf_text::PdfText::Pending));
+    let complete = read.is_some_and(|read| {
+        read.unread_pages == 0 && read.status != crate::pdf_text::TextStatus::Partial
+    });
     let saved = doc.invoice_details.fields.get(&Field::PaymentMethod);
-    let open = doc.status == DocStatus::Pending
-        && !matches!(saved, Some(Some(_)))
-        && !matches!(local_text, Ok(crate::pdf_text::PdfText::Pending));
+    let open = doc.status == DocStatus::Pending && !matches!(saved, Some(Some(_))) && !text_pending;
     let usual = usual.filter(|_| open).and_then(|usual| {
         let mut found = detail_suggestions.clone().unwrap_or_default();
         let text = read.map_or("", |read| &read.text);
-        let usual = crate::payment::invoice::weigh_usual(&mut found, text, &method, usual)?;
+        let usual =
+            crate::payment::invoice::weigh_usual(&mut found, text, complete, &method, usual)?;
         // So does an empty choice. It can still say why it is open.
         if saved.is_some() && usual.state == UsualState::Used {
             return None;
@@ -568,7 +571,7 @@ pub(super) fn review_data(web: &Web, doc: &Document) -> Result<Value, (StatusCod
     );
     let template = setup.settings.template.as_ref().filter(|_| recognizes);
     Ok(
-        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"found_ibans":ibans,"collection":collection,"invoice_detail_suggestions":detail_suggestions,"usual_payment":usual,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"found_ibans":ibans,"collection":collection,"invoice_detail_suggestions":detail_suggestions,"usual_payment":usual,"text_pending":text_pending,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
     )
 }
 pub(super) async fn analyze(

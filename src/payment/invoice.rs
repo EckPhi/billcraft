@@ -1249,6 +1249,28 @@ pub(crate) fn field_values(doc: &crate::model::Document) -> BTreeMap<String, Str
     values
 }
 
+/// Takes back the usual way of payment of the previous vendor, so that the one of the new vendor
+/// counts. A choice of a person or from the document stays.
+pub(crate) fn forget_usual_payment(doc: &mut crate::model::Document) {
+    use crate::invoice_details::Field;
+    const PATH: &str = "fields.payment_method";
+    if doc.status != crate::model::DocStatus::Pending {
+        return;
+    }
+    let sources = doc.metadata.get_mut(FIELD_SOURCES);
+    let mut sources = sources.and_then(serde_json::Value::as_object_mut);
+    let usual = sources
+        .as_ref()
+        .is_some_and(|sources| sources.get(PATH).is_some_and(|s| s["kind"] == "vendor"));
+    let fields = &mut doc.invoice_details.fields;
+    if usual || fields.get(&Field::PaymentMethod) == Some(&None) {
+        fields.remove(&Field::PaymentMethod);
+        if let Some(sources) = &mut sources {
+            sources.remove(PATH);
+        }
+    }
+}
+
 /// Row candidates can be adopted in any order. Keep the group and column when checking evidence.
 fn candidate_key(path: &str) -> String {
     if let Some((group, rest)) = path.split_once('.') {

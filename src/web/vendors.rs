@@ -502,6 +502,9 @@ pub(super) async fn assign(
                 .map(|vendor| vendor.name.clone())
                 .unwrap_or_default();
             doc.metadata.remove("vendor_match_ambiguous");
+            if doc.vendor_id != input.previous_vendor_id {
+                crate::payment::invoice::forget_usual_payment(doc);
+            }
             crate::mail_check::stop_auto_accept(doc);
             check_again(doc);
             record_field_sources(

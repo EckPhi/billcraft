@@ -2691,6 +2691,9 @@ async fn doc_patch(
                         .and_then(|t| crate::template::parse_amount(t).map(|a| a.0))
                 });
             }
+            let chooses_payment = invoice_details
+                .as_ref()
+                .is_some_and(|details| details.fields.contains_key(&Field::PaymentMethod));
             if let Some(details) = invoice_details {
                 let changed = details.changes_period();
                 d.invoice_details.apply(details);
@@ -2719,6 +2722,9 @@ async fn doc_patch(
             })?;
             s.documents[index] = draft;
             crate::mail_check::keep_for_person(&mut s.documents[index]);
+            if vendor_changed && !chooses_payment {
+                crate::payment::invoice::forget_usual_payment(&mut s.documents[index]);
+            }
             if vendor_changed {
                 crate::mail_check::stop_auto_accept(&mut s.documents[index]);
                 if credential.is_some() {

@@ -2486,6 +2486,7 @@ async fn a_new_invoice_starts_with_the_usual_way_of_its_vendor() -> anyhow::Resu
     // Nobody knows yet what the document says.
     let (_, data) = ask("GET", payment, Value::Null).await;
     assert_eq!(data["usual_payment"], Value::Null);
+    assert_eq!(data["text_pending"], true);
     let save = |text: &str| {
         let text = crate::pdf_text::Extraction {
             status: crate::pdf_text::TextStatus::Extracted,
@@ -2535,6 +2536,29 @@ async fn a_new_invoice_starts_with_the_usual_way_of_its_vendor() -> anyhow::Resu
         StatusCode::OK
     );
     assert_eq!(kind(), "vendor");
+
+    // The usual way of another vendor does not stay with the invoice, but a choice does.
+    let (_, other) = ask(
+        "POST",
+        "/api/vendors",
+        json!({"name": "Hosting", "usual_payment": "paid"}),
+    )
+    .await;
+    let move_to = |from: &str, to: &str| json!({"action": "select", "previous_vendor_id": from, "vendor_id": to});
+    let assign = "/api/documents/mine/vendor";
+    let other = other["id"].as_str().unwrap();
+    assert_eq!(
+        ask("PATCH", assign, move_to(&id, other)).await.0,
+        StatusCode::OK
+    );
+    let (_, data) = ask("GET", payment, Value::Null).await;
+    assert_eq!(suggested(&data)["value"], "paid");
+    let chosen = json!({"invoice_details": {"fields": {"payment_method": "direct_debit"}}});
+    assert_eq!(ask("PATCH", mine, chosen).await.0, StatusCode::OK);
+    assert_eq!(
+        ask("PATCH", assign, move_to(other, &id)).await.0,
+        StatusCode::OK
+    );
 
     // A saved invoice keeps its choice, whatever the vendor gets later.
     let vendor_path = format!("/api/vendors/{id}");

@@ -1226,7 +1226,7 @@ function pdfTextLabel(t) {
 
 function fieldSource(d, selected, label, org, title = tr("Invoice source")) {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice"), vendor: tr("Usual for the vendor") }[selected.kind];
+  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice"), vendor: tr("Vendor default") }[selected.kind];
   const evidence = placeOfSource(selected);
   return h("span", { class: "invoice-source field-source", "aria-label": tr`Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
@@ -2476,13 +2476,13 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     const usual = latest?.usual;
     let content = [];
     if (!vendor || pointless("payment_method")) content = [];
-    else if (!value && ["differs", "unread"].includes(usual?.state)) {
+    else if (!value && usual?.method === vendor.usual_payment && ["differs", "unread"].includes(usual?.state)) {
       const method = PAYMENT_METHODS[usual.method], says = PAYMENT_METHODS[usual.document];
-      content = [usual.state === "unread" ? tr`Usual for ${vendor.name}: ${method}. BillCraft could not read this invoice, so check how it is paid.`
+      content = [usual.state === "unread" ? tr`Usual for ${vendor.name}: ${method}. BillCraft could not read all of this invoice, so check how it is paid.`
         : says ? tr`Usual for ${vendor.name}: ${method}. This invoice says something else: ${says}. Check it and choose.`
         : usual.document === "open" ? tr`Usual for ${vendor.name}: ${method}. But this invoice still expects money. Check it and choose.`
         : tr`Usual for ${vendor.name}: ${method}. But this invoice names another way to pay. Check it and choose.`,
-      usual.words ? h("div", { class: "muted" }, `“${usual.words}”`) : null];
+      usual.words ? h("div", { class: "muted" }, tr`“${usual.words}”`) : null];
     } else if (value && source?.kind === "manual" && value !== (vendor.usual_payment || "") && can("editor")) {
       const before = vendor.usual_payment;
       content = [before ? tr`New invoices of ${vendor.name} can start with “${PAYMENT_METHODS[value]}” instead of “${PAYMENT_METHODS[before]}”.` : tr`New invoices of ${vendor.name} can start with “${PAYMENT_METHODS[value]}”.`, " ",
@@ -2826,6 +2826,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
         prefill(name);
         scalarSources[name].paint();
       }
+      drawUsualPayment();
       showByType();
     },
     receive(data, org) {
@@ -2839,7 +2840,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       }
       const saved = data.invoice_details || {};
       const candidates = data.invoice_detail_suggestions?.details || {};
-      latest = { saved: saved.fields || {}, usual: data.usual_payment, reading: Boolean(data.invoice_text_pending),
+      latest = { saved: saved.fields || {}, usual: data.usual_payment, reading: Boolean(data.invoice_text_pending || data.text_pending),
         candidate: (name) => layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name] };
       for (const [name, input] of Object.entries(scalarInputs)) {
         const { paint } = scalarSources[name];
@@ -3020,7 +3021,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     if (automatic && reviewInUse()) { scheduleRefresh(); return; }
     if (receiveInvoiceSuggestions) {
       receiveInvoiceSuggestions(data, sourceOrg);
-      if (d.status === "pending" && (data.invoice_text_pending || ["queued", "processing"].includes(data.status))) {
+      if (d.status === "pending" && (data.invoice_text_pending || data.text_pending || ["queued", "processing"].includes(data.status))) {
         scheduleRefresh();
       }
     }

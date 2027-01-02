@@ -80,9 +80,10 @@ static ASKS: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlung)\W+(?:\w+-?)?überweisung\b",
         r"\b(?:by|via)\s+(?:bank|wire)\s+transfer\b",
         r"\bpayment\s+method\W+(?:bank|wire)\s+transfer\b",
-        r"\balternativ\w*\b",
+        r"\balternativ\w*\b.{0,60}\b(?:\w*überweis\w*|\w*zahl\w*|\w*lastschrift\w*|\w*einzug\w*|\w*pay\w*|\w*transfer\w*|\w*debit)\b",
         r"\bnicht\s+(?:abgebucht|eingezogen)\b",
-        r"\bplease\s+(?:pay|transfer|remit|send)\b",
+        r"\bplease\s+(?:pay|transfer|remit)\b",
+        r"\bplease\s+send\b.{0,60}\b(?:payments?|amount|total|balance|money|funds)\b",
     ])
 });
 
@@ -132,6 +133,15 @@ static OWNERSHIP: LazyLock<Regex> = LazyLock::new(|| {
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
         r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlungsmittel|payment\s+(?:method|type))\b(.{0,40})",
+    ])
+});
+/// What a label calls a direct debit.
+static DEBIT_NAMES: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&[r"lastschrift|einzug|einzieh|abbuch|sepa.?mandat|direct\s+debit"]));
+/// Ways that usually are paid before the invoice arrives.
+static PAID_NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"karte|paypal|visa|mastercard|american\s+express|klarna|stripe|sofort|(?:amazon|apple|google)\s+pay|\bbar\b|barzahlung|bezahlt|paid|cash|card",
     ])
 });
 static BY_TRANSFER: LazyLock<Regex> =
@@ -269,7 +279,9 @@ fn against(method: PaymentMethod, text: &str, found: &DetailedSuggestions) -> Op
     }
     let asks = NO_TRANSFER.replace_all(&text, " ");
     if let Some(asks) = ASKS.find(&asks) {
-        return because(PaymentMethod::Transfer.key(), asks.as_str());
+        let several = asks.as_str().to_lowercase().starts_with("alternativ");
+        let transfer = PaymentMethod::Transfer.key();
+        return because(if several { OTHER_WAY } else { transfer }, asks.as_str());
     }
     if method != PaymentMethod::Paid {
         return None;
@@ -278,9 +290,32 @@ fn against(method: PaymentMethod, text: &str, found: &DetailedSuggestions) -> Op
         return because(STILL_OPEN, rest.as_str());
     }
     let balance = found.details.fields.get(&Field::OutstandingBalance)?;
-    let balance = &balance.as_ref()?.value;
-    let open = balance.parse::<f64>().is_ok_and(|balance| balance > 0.0);
-    open.then(|| because(STILL_OPEN, balance)).flatten()
+    let balance = balance.as_ref()?;
+    let open = balance.value.parse::<f64>().is_ok_and(|open| open > 0.0);
+    open.then(|| because(STILL_OPEN, &balance.evidence.quote))
+        .flatten()
+}
+
+/// A way to pay with a label, such as "Zahlungsart: Rechnung", that is not the usual one. `against`
+/// already covers a transfer.
+fn named_otherwise(usual: PaymentMethod, text: &str) -> Option<Against> {
+    let fitting = match usual {
+        PaymentMethod::Transfer => return None,
+        PaymentMethod::DirectDebit => &DEBIT_NAMES,
+        PaymentMethod::Paid => &PAID_NAMES,
+    };
+    let text = words(text);
+    let mut named = NAMED.captures_iter(&text);
+    let named = named.find(|named| !fitting.is_match(&named[1]))?;
+    let transfer = BY_TRANSFER.is_match(&named[1]);
+    Some(Against {
+        document: if transfer {
+            PaymentMethod::Transfer.key()
+        } else {
+            OTHER_WAY
+        },
+        words: named[0].trim().into(),
+    })
 }
 
 /// The document names a way to pay that is none of `PaymentMethod`, or not clearly one.
@@ -353,7 +388,7 @@ pub(crate) enum State {
     Used,
     /// The document says something else, so a person has to choose.
     Differs,
-    /// Nobody knows what the document says.
+    /// BillCraft could not read all of the document.
     Unread,
 }
 
@@ -373,6 +408,7 @@ pub(crate) struct Usual {
 pub(crate) fn weigh_usual(
     found: &mut DetailedSuggestions,
     text: &str,
+    complete: bool,
     data: &Data,
     usual: PaymentMethod,
 ) -> Option<Usual> {
@@ -386,7 +422,9 @@ pub(crate) fn weigh_usual(
     let other = clear(text, found).find(|(method, _)| *method != usual);
     let (state, document, words) = if let Some((method, notice)) = other {
         differs(method.key(), &notice.quote)
-    } else if let Some(against) = against(usual, text, found) {
+    } else if let Some(against) =
+        against(usual, text, found).or_else(|| named_otherwise(usual, text))
+    {
         differs(against.document, &against.words)
     } else {
         match data {
@@ -397,7 +435,7 @@ pub(crate) fn weigh_usual(
                 None => differs(OTHER_WAY, ""),
             },
             Data::Several if !same_on_page => differs(OTHER_WAY, ""),
-            _ if text.trim().is_empty() => (State::Unread, None, String::new()),
+            _ if !complete || text.trim().is_empty() => (State::Unread, None, String::new()),
             _ => (State::Used, None, String::new()),
         }
     };
@@ -615,7 +653,7 @@ mod tests {
         };
         let mut found = invoice::details_from_layout(&[page]);
         suggest(&mut found, text, |_| false, data.clone());
-        let usual = weigh_usual(&mut found, text, &data, method);
+        let usual = weigh_usual(&mut found, text, true, &data, method);
         let method = found.details.fields.remove(&Field::PaymentMethod);
         (usual, method.flatten().map(|method| method.value))
     }
@@ -643,6 +681,13 @@ mod tests {
             ("Mandatsreferenz: M-123", DirectDebit),
             ("Zahlbar bis 15.01.2027.", DirectDebit),
             ("Die Abbuchung erfolgt am 05.01.2027.", DirectDebit),
+            ("Zahlungsart: Kreditkarte", Paid),
+            ("Zahlungsart: Einzug", DirectDebit),
+            (
+                "Informationen zur alternativen Streitbeilegung",
+                DirectDebit,
+            ),
+            ("Please send questions to info@example.com", DirectDebit),
         ] {
             let (usual, suggested) = usual(lines, Data::Nothing, method);
             assert_eq!(usual.unwrap().state, State::Used, "{lines}");
@@ -709,6 +754,27 @@ mod tests {
                 "paid",
             ),
             ("Offener Betrag: 700,00 EUR", Data::Nothing, Paid, "open"),
+            (
+                "Zahlungsart: Rechnung",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            ("Zahlungsart: Vorkasse", Data::Nothing, Paid, "transfer"),
+            (
+                "Zahlungsart: Kreditkarte",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            ("Zahlungsart: Bar", Data::Nothing, DirectDebit, "other"),
+            (
+                "Payment method: Credit card",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            ("Alternativ per Überweisung.", Data::Nothing, Paid, "other"),
         ] {
             let (usual, suggested) = usual(lines, data, method);
             let usual = usual.unwrap();
@@ -728,5 +794,10 @@ mod tests {
     fn a_document_without_text_stays_open() {
         let (usual, suggested) = usual("", Data::Nothing, PaymentMethod::DirectDebit);
         assert_eq!((usual.unwrap().state, suggested), (State::Unread, None));
+        // A page that nobody read can ask for a transfer.
+        let mut found = DetailedSuggestions::default();
+        let debit = PaymentMethod::DirectDebit;
+        let usual = weigh_usual(&mut found, "Rechnung", false, &Data::Nothing, debit);
+        assert_eq!(usual.unwrap().state, State::Unread);
     }
 }
