@@ -298,7 +298,7 @@ async fn accepting_in_the_inbox_does_not_answer_the_question() {
     world.store.update_documents(pending).unwrap();
     world.save("doc", &read(CREDIT));
     assert_eq!(world.questions().await, [""; 0], "The Inbox shows it");
-    let accept = json!({"ids": ["doc"], "status": "accepted"});
+    let accept = json!({"ids": ["doc"], "status": "accepted", "incomplete": true});
     world.ask("POST", "/api/documents/status", accept).await;
     world.status("doc", BLOCKED).await;
     assert_eq!(world.questions().await, ["doc"]);

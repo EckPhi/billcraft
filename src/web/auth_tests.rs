@@ -1006,7 +1006,7 @@ async fn a_program_cannot_accept_an_invoice_with_another_iban() -> anyhow::Resul
     let (app, _) = App::new(store.clone(), true);
     let router = router_with_credentials(app, None, None);
     let accept = async |id: &str, token: Option<&str>| {
-        let body = json!({"ids": [id], "status": "accepted"});
+        let body = json!({"ids": [id], "status": "accepted", "incomplete": true});
         let mut request =
             Request::post("/api/documents/status").header(header::CONTENT_TYPE, "application/json");
         if let Some(token) = token {

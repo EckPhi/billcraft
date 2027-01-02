@@ -408,9 +408,9 @@ pub async fn run(client: &ApiClient, work: Work) -> Result<Output> {
             if !incomplete {
                 complete(client, &ids).await?;
             }
-            statuses(client, ids, "accepted").await
+            statuses(client, ids, "accepted", incomplete).await
         }
-        Work::Status { ids, status } => statuses(client, ids, status).await,
+        Work::Status { ids, status } => statuses(client, ids, status, false).await,
         Work::Questions { all } => questions(client, all).await,
         Work::Answer { id, answer } => reply(client, &id, answer).await,
         Work::Vendors => {
@@ -570,7 +570,7 @@ async fn invoices(client: &ApiClient, status: &str, search: Option<&str>) -> Res
     })
 }
 
-/// What `accept` needs, as (field of the document, name).
+/// What `accept` needs, as (field of the document, name). The server adds the way to pay.
 const NEEDED: [(&str, &str); 5] = [
     ("vendor", "vendor"),
     ("invoice_id", "number"),
@@ -579,10 +579,14 @@ const NEEDED: [(&str, &str); 5] = [
     ("currency", "currency"),
 ];
 
-fn missing(doc: &Value) -> Vec<&'static str> {
+fn missing(doc: &Value) -> Vec<String> {
+    if let Some(missing) = doc["missing"].as_array() {
+        return missing.iter().map(|name| str_of(name).to_owned()).collect();
+    }
+    // A server before 2.18.0.
     let empty = |value: &Value| value.is_null() || value == "";
     let fields = NEEDED.iter().filter(|(key, _)| empty(&doc[key]));
-    fields.map(|(_, name)| *name).collect()
+    fields.map(|(_, name)| (*name).to_owned()).collect()
 }
 
 /// Why a document is still in the Inbox. Somebody has to look at it in any case.
@@ -637,9 +641,19 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
     if !missing.is_empty() {
         text += &format!("\nMissing: {}", missing.join(", "));
     }
-    for (key, name) in NEEDED.iter().filter(|(_, name)| missing.contains(name)) {
+    for (key, name) in NEEDED
+        .iter()
+        .filter(|(_, name)| missing.iter().any(|one| one == name))
+    {
         if let Some(found) = review["invoice_suggestions"][key]["value"].as_str() {
             text += &format!("\nFound in the PDF: {name} {found}");
+        }
+    }
+    let read = &review["invoice_detail_suggestions"]["details"]["fields"]["payment_method"];
+    if let Some(found) = read["value"].as_str() {
+        // The usual way of the vendor is no value of the PDF, and has its own line.
+        if missing.iter().any(|one| one == "payment") && read["vendor"].is_null() {
+            text += &format!("\nFound in the PDF: payment {found}");
         }
     }
     if doc["other_iban"] == true {
@@ -761,7 +775,9 @@ async fn complete(client: &ApiClient, ids: &[String]) -> Result<()> {
     for id in ids {
         let doc = get(client, &format!("/api/documents/{id}")).await?;
         let missing = missing(&doc);
-        if !missing.is_empty() && doc["type"] != "other" {
+        // What is accepted already stays so, and the server says the same.
+        let open = doc["status"] != "accepted" && doc["type"] != "other";
+        if !missing.is_empty() && open {
             return fail(
                 Rejected,
                 format!(
@@ -775,7 +791,12 @@ async fn complete(client: &ApiClient, ids: &[String]) -> Result<()> {
     Ok(())
 }
 
-async fn statuses(client: &ApiClient, ids: Vec<String>, status: &str) -> Result<Output> {
+async fn statuses(
+    client: &ApiClient,
+    ids: Vec<String>,
+    status: &str,
+    incomplete: bool,
+) -> Result<Output> {
     // The server skips unknown IDs, which would look like success.
     let docs = list(get(client, "/api/documents").await?)?;
     for id in &ids {
@@ -787,7 +808,7 @@ async fn statuses(client: &ApiClient, ids: Vec<String>, status: &str) -> Result<
             );
         }
     }
-    let body = json!({"ids": ids, "status": status});
+    let body = json!({"ids": ids, "status": status, "incomplete": incomplete});
     let answer = post(client, "/api/documents/status", body).await?;
     let docs = list(get(client, "/api/documents").await?)?;
     let state = |id: &String| {

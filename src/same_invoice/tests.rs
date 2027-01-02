@@ -227,7 +227,7 @@ async fn the_later_document_waits_until_a_person_answers() {
         assert_eq!(portal["number"], "RE-2026-17");
     }
     // Accept keeps it in the Inbox.
-    let accept = json!({"ids": ["mail"], "status": "accepted"});
+    let accept = json!({"ids": ["mail"], "status": "accepted", "incomplete": true});
     let (_, answer) = world.ask("POST", "/api/documents/status", accept).await;
     assert_eq!(answer["asked"], json!(["mail"]));
     assert_eq!(world.doc("mail").status, DocStatus::Pending);
@@ -438,7 +438,7 @@ async fn accepting_an_attachment_that_was_no_invoice_can_ask() {
         json!({"provider": "email", "status": "pending", "email": email}),
     );
     assert!(!open(&world.doc("mail")));
-    let accept = json!({"ids": ["mail"], "status": "accepted"});
+    let accept = json!({"ids": ["mail"], "status": "accepted", "incomplete": true});
     let (_, answer) = world.ask("POST", "/api/documents/status", accept).await;
     assert_eq!(answer["asked"], json!(["mail"]));
     assert_eq!(world.with("mail"), ["portal"]);

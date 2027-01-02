@@ -89,3 +89,18 @@ test('an invoice that waits for the answer stays in the Inbox', async () => {
   assert.equal(notices.length, 1);
   assert.match(notices[0], /may already have this invoice/);
 });
+
+test('Accept in the list opens an invoice that is not complete', async () => {
+  const notices = [], requests = [];
+  let opened = 0;
+  const context = vm.createContext({ ...require('./language.cjs'),
+    S: { ui: { inboxInvoiceDrafts: new Map() } }, currentOrg: 'org', paymentDrafts: new Map(), async reload() {}, render() {},
+    toast: (message) => notices.push(message), api: async (...request) => requests.push(request),
+  });
+  vm.runInContext(part('async function acceptInboxInvoice(', 'const notAnInvoice'), context);
+  await context.acceptInboxInvoice({ id: 'b', missing: ['payment'] }, null, () => { opened += 1; });
+  assert.deepEqual([requests.length, opened], [0, 1]);
+  assert.match(notices[0], /Check the values/);
+  await context.acceptInboxInvoice({ id: 'b', missing: [] }, null, () => { opened += 1; });
+  assert.deepEqual([requests.length, opened], [1, 1]);
+});
