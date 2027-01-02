@@ -36,7 +36,13 @@ pub const RIGHTS: &[&str] = &[
     "organizations:change",
     "integrations:read",
     "integrations:change",
+    "plugins:read",
+    "plugins:change",
+    "plugins:approve",
 ];
+
+/// The levels of a right. Each includes the ones before it.
+const LEVELS: &[&str] = &["read", "change", "approve"];
 
 /// Adds what the first version of the table did not have.
 pub fn migrate(db: &Connection) -> Result<()> {
@@ -98,7 +104,7 @@ pub struct Person {
     /// Also organizations that are created later. Always true for administrators.
     pub all_organizations: bool,
     pub organizations: Vec<String>,
-    /// Some of `RIGHTS`. Ask `has_right`, because the right to change includes reading.
+    /// Some of `RIGHTS`. Ask `has_right`, because each level includes the ones before it.
     pub rights: Vec<String>,
     pub created_at: String,
     /// Two letters, such as "de". Empty until the person chooses a language.
@@ -122,8 +128,11 @@ impl Person {
         match self.role {
             Role::Admin => true,
             Role::Editor => {
-                let setting = right.strip_suffix(":read");
-                given(right) || setting.is_some_and(|name| given(&format!("{name}:change")))
+                let (setting, level) = right.split_once(':').unwrap_or((right, ""));
+                let from = LEVELS.iter().position(|known| *known == level);
+                let included = &LEVELS[from.unwrap_or(LEVELS.len())..];
+                let mut included = included.iter().map(|level| format!("{setting}:{level}"));
+                included.any(|right| given(&right))
             }
             Role::Reader => false,
         }

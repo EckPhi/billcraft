@@ -664,6 +664,80 @@ async fn a_package_update_needs_a_new_approval() {
 }
 
 #[tokio::test]
+async fn who_may_approve_plugins_cannot_change_the_connection() {
+    let erp = Erp::answering(200).await;
+    let fixture = Fixture::new().await;
+    fixture.connect(&erp.origin).await;
+    let org: &str = &fixture.org;
+    let server = super::super::access_tests::Server::over(fixture.store.clone());
+    for (name, right) in [
+        ("Changes", "plugins:change"),
+        ("Approves", "plugins:approve"),
+    ] {
+        server.add_with_rights(name, "editor", &[org], &[right]);
+    }
+    let changes = server.sign_in("Changes").await;
+    let approves = server.sign_in("Approves").await;
+    let send = async |cookie: &str, method: &str, path: &str, body: Value| {
+        let answer = server.send(cookie, method, path, Some(org), body).await;
+        (answer.status, answer.body)
+    };
+    let enabled = format!("{PATH}/enabled");
+    let (ok, no) = (StatusCode::OK, StatusCode::FORBIDDEN);
+
+    fixture.publish(&adapter("1.1.0", HEALTH, "health"));
+    let plugin = "/api/plugins/mock-erp";
+    let check = format!("{plugin}/check");
+    assert_eq!(send(&changes, "POST", &check, Value::Null).await.0, ok);
+    let preview = format!("{plugin}/preview?operation=update");
+    let (_, preview) = send(&changes, "GET", &preview, Value::Null).await;
+    let update = json!({"version": "1.1.0", "token": preview["token"]});
+    let (status, updated) = send(&changes, "POST", &format!("{plugin}/update"), update).await;
+    assert_eq!(status, ok, "{updated}");
+    assert_eq!(updated["version"], "1.1.0");
+    assert!(updated.get("file_path").is_none());
+
+    let (_, overview) = send(&changes, "GET", PATH, Value::Null).await;
+    let connection = &overview["connection"];
+    assert_eq!(connection["status"], "approval_required");
+    let approval = |more: Value| {
+        let mut body = json!({"enabled": true, "revision": connection["revision"], "package_revision": overview["adapters"][0]["package_revision"]});
+        let more = more.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(more);
+        body
+    };
+    let good = approval(json!({}));
+    assert_eq!(send(&changes, "PUT", &enabled, good.clone()).await.0, no);
+    for more in [
+        json!({"enabled": false}),
+        json!({"copies": true}),
+        json!({"turns_off": "another"}),
+    ] {
+        let (status, _) = send(&approves, "PUT", &enabled, approval(more.clone())).await;
+        assert_eq!(status, no, "{more}");
+    }
+    for cookie in [&changes, &approves] {
+        assert_eq!(send(cookie, "DELETE", plugin, Value::Null).await.0, no);
+    }
+    let (status, approved) = send(&approves, "PUT", &enabled, good).await;
+    assert_eq!(status, ok, "{approved}");
+    assert_eq!(approved["connection"]["status"], "enabled");
+
+    // A connection that is off stays off.
+    let server_side = service::EnabledInput {
+        enabled: false,
+        revision: approved["connection"]["revision"].as_str().unwrap().into(),
+        package_revision: None,
+        turns_off: None,
+        copies: false,
+    };
+    assert!(service::set_enabled(&fixture.store, org, server_side).is_ok());
+    let (_, overview) = send(&approves, "GET", PATH, Value::Null).await;
+    let on = json!({"enabled": true, "revision": overview["connection"]["revision"], "package_revision": overview["adapters"][0]["package_revision"]});
+    assert_eq!(send(&approves, "PUT", &enabled, on).await.0, no);
+}
+
+#[tokio::test]
 async fn uninstalling_the_adapter_leaves_no_usable_connection() {
     let erp = Erp::answering(200).await;
     let fixture = Fixture::new().await;

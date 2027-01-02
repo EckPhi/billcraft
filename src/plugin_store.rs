@@ -82,6 +82,15 @@ pub fn sources(settings: &Settings) -> Vec<PluginSource> {
     stores
 }
 
+/// Whether the plugin is an unchanged one from a source of the server.
+pub fn managed(settings: &Settings, plugin: &PluginEntry) -> bool {
+    let known = || {
+        let mut sources = sources(settings).into_iter();
+        sources.any(|source| source.id == plugin.source_category)
+    };
+    !plugin.is_modified && !plugin.source_file.is_empty() && known()
+}
+
 fn get_source(settings: &Settings, id: &str) -> Result<PluginSource> {
     sources(settings)
         .into_iter()

@@ -163,6 +163,7 @@ pub fn run_cli() -> Result<bool> {
                 | "questions"
                 | "organizations"
                 | "integrations"
+                | "plugins"
                 | "backups"
                 | "vendors"
                 | "tags"

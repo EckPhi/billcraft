@@ -91,12 +91,22 @@ An administrator can also give an editor **rights to settings**, one by one:
 | ERP mappings and sync | The mappings, open decisions and the vendor sync | Map vendors and tags, send existing invoices, decide about differences with ERP vendors |
 | Organizations | The settings of their organizations | Change these settings, and add organizations. Whoever adds one sees it. |
 | Integrations | Their settings without passwords, and the logs of their runs | Add, change and remove them, including their sign-in data, and sign in to a website in the live browser |
+| Plugins | The installed plugins, their updates, and what the plugin sources offer | Install, update and delete plugins from these sources. **Change + approve** is a level of its own, see below |
 
 Whoever can change an integration can also use its saved sign-in: after signing in, the live browser shows the supplier
 account. They also choose the mail server that BillCraft connects to, and with some plugins the website that it opens and signs
 in to, which can be in the server's own network. So give this right only to people you trust with both.
 
-Rights to settings apply only in the organizations of the person. People, server settings, backups, plugins, exports,
+With **Change + approve** for plugins, an editor also decides which data plugins send to other services. They can set up data
+providers and text recognition with their keys, and approve an ERP plugin again after an update. Without this level, an
+updated plugin pauses until somebody approves it. Some things about plugins stay with administrators:
+
+- plugin sources, adding a plugin by its address, and writing, editing, resetting and copying one. An editor cannot update
+  or delete such a plugin either, because no source has it.
+- the ERP connection itself, and deleting a plugin that has one.
+- export destinations, including new access that an updated exporter asks for.
+
+Rights to settings apply only in the organizations of the person. People, server settings, backups, export destinations,
 notifications, bank data, ERP connections and deleting an organization stay with administrators.
 People change their own password by clicking their name at the bottom of the sidebar.
 

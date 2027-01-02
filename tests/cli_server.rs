@@ -555,6 +555,60 @@ async fn organizations_and_backups_are_managed_without_the_web_page() {
 }
 
 #[tokio::test]
+async fn plugins_are_managed_without_the_web_page() {
+    let server = Server::start("serve", "127.0.0.1", 0);
+    let (org, token) = provision(&server, &["plugins:change"]).await;
+    let cli = Cli::new(&token);
+    cli.add_profile("test", &server.url, &org);
+    cli.json(&["profile", "default", "test"], 0);
+    let (cookie, _) = admin(&server).await;
+    let folder = tempfile::tempdir().unwrap();
+    let publish = |version: &str| {
+        let shop = json!({"id": "shop", "name": "My Shop", "version": version, "homepage": "https://shop.example.com", "startUrl": "https://shop.example.com", "checkAuth": [], "startAuth": [], "getDocuments": []});
+        std::fs::write(folder.path().join("shop.json"), shop.to_string()).unwrap();
+    };
+    publish("1");
+    let source = json!({"name": "Local", "source_type": "local", "location": folder.path()});
+    let settings = json!({"programs_manage_settings": true});
+    for (method, path, body) in [
+        (reqwest::Method::PUT, "/api/settings", settings),
+        (reqwest::Method::POST, "/api/plugin-sources", source),
+    ] {
+        let request = reqwest::Client::new()
+            .request(method, format!("{}{path}", server.url))
+            .header("cookie", &cookie)
+            .header("X-Org", &org)
+            .header("X-BillCraft-Admin", "1")
+            .json(&body);
+        let response = request.send().await.unwrap();
+        assert!(response.status().is_success(), "{path}");
+    }
+
+    let offered = cli.json(&["plugins", "available", "--source", "Local"], 0);
+    assert_eq!(offered["plugins"][0]["id"], "shop", "{offered}");
+    let install = ["plugins", "install", "shop", "--source", "Local"];
+    let installed = cli.json(&install, 0);
+    assert_eq!(installed["plugin"]["version"], "1");
+    cli.json(&install, 2);
+    let same = cli.json(&["plugins", "update", "My Shop"], 0);
+    assert_eq!(same["updated"], false);
+    publish("2");
+    let checked = cli.json(&["plugins", "check"], 0);
+    let found = |plugins: &Value| {
+        let mut plugins = plugins["plugins"].as_array().unwrap().iter();
+        plugins.find(|plugin| plugin["package"] == "shop").cloned()
+    };
+    assert_eq!(found(&checked).unwrap()["update"], "2");
+    let updated = cli.json(&["plugins", "update", "My Shop"], 0);
+    assert_eq!(updated["plugin"]["version"], "2");
+    assert_eq!(updated["plugin"]["update"], Value::Null);
+    cli.fails(&["plugins", "remove", "My Shop"], 2, "usage");
+    cli.fails(&["plugins", "remove", "nothing", "--yes"], 5, "not_found");
+    cli.json(&["plugins", "remove", "My Shop", "--yes"], 0);
+    assert!(found(&cli.json(&["plugins", "list"], 0)).is_none());
+}
+
+#[tokio::test]
 async fn integrations_are_managed_without_the_web_page() {
     let server = Server::start("serve", "127.0.0.1", 0);
     let scopes = ["read", "integrations:change"];

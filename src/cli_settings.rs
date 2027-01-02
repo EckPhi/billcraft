@@ -2,6 +2,7 @@
 //! and the server has to let programs manage settings.
 mod erp;
 mod integrations;
+mod plugins;
 mod server;
 
 use crate::{
@@ -32,6 +33,7 @@ pub const VALUES: &[&str] = &[
     "--tls",
     "--mailboxes",
     "--recipients",
+    "--source",
 ];
 /// Options that can be given several times. `Args` joins their values with line breaks.
 pub const REPEATED: &[&str] = &["--subject", "--pdf-text", "--config"];
@@ -64,6 +66,9 @@ ERP (scopes mappings:read and mappings:change):
 Integrations (scopes integrations:read and integrations:change):
 {INTEGRATIONS}
 
+Plugins (scopes plugins:read and plugins:change):
+{PLUGINS}
+
 Organizations, server and backups (scopes organizations:read, organizations:change, server:read and backups:create):
 {SERVER}
 
@@ -73,12 +78,14 @@ pub fn help() -> String {
     HELP.replace("{ERP}", erp::HELP)
         .replace("{SERVER}", server::HELP)
         .replace("{INTEGRATIONS}", integrations::HELP)
+        .replace("{PLUGINS}", plugins::HELP)
 }
 
 #[derive(Debug)]
 pub enum Settings {
     Erp(erp::Erp),
     Integrations(integrations::Command),
+    Plugins(plugins::Command),
     Server(server::Command),
     AddTag { name: String, group: Option<String> },
     RenameTag { tag: String, name: String },
@@ -253,6 +260,10 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Settings>> {
             Some(command) => Settings::Integrations(command),
             None => return Ok(None),
         },
+        ["plugins", rest @ ..] => match plugins::parse(args, rest)? {
+            Some(command) => Settings::Plugins(command),
+            None => return Ok(None),
+        },
         ["erp", rest @ ..] if !rest.is_empty() => match erp::parse(args, rest)? {
             Some(command) => Settings::Erp(command),
             None => return Ok(None),
@@ -268,6 +279,7 @@ pub async fn run(client: &ApiClient, settings: Settings) -> Result<Output> {
     match settings {
         Settings::Erp(command) => erp::run(client, command).await,
         Settings::Integrations(command) => integrations::run(client, command).await,
+        Settings::Plugins(command) => plugins::run(client, command).await,
         Settings::Server(command) => server::run(client, command).await,
         Settings::AddTag { name, group } => {
             let group_id = match group {
