@@ -104,11 +104,11 @@ async fn a_divided_invoice_is_shown_sent_and_changed() {
     let shares = field(&changed["changes"], "shares");
     assert_eq!(
         shares["before"],
-        "House A (T1): 60.01 EUR, House B (T2): 40.00 EUR"
+        "House A (T1): 60.01 EUR, House B (T2): 40 EUR"
     );
     assert_eq!(
         shares["after"],
-        "House A (T1): 50.01 EUR, House B (T2): 50.00 EUR"
+        "House A (T1): 50.01 EUR, House B (T2): 50 EUR"
     );
     let (code, _) = world.act_on(id, "send", &changed["version"]).await;
     assert_eq!(code, StatusCode::OK);
@@ -125,7 +125,7 @@ async fn a_divided_invoice_is_shown_sent_and_changed() {
     let shares = field(&edited["edits"], "shares");
     assert_eq!(
         shares["after"],
-        "House A (T1): 70.01 EUR, House B (T2): 30.00 EUR"
+        "House A (T1): 70.01 EUR, House B (T2): 30 EUR"
     );
 }
 
