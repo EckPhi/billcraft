@@ -622,10 +622,9 @@ pub fn plan_bulk(
             }
             catalog.assign(&mut d, t)?;
         }
-        still_divided += usize::from(kept);
-        if divided.is_some() && catalog.shares(org_id, &d.tags).is_none() {
-            undivided += 1;
-        }
+        let ends = divided.is_some() && catalog.shares(org_id, &d.tags).is_none();
+        undivided += usize::from(ends);
+        still_divided += usize::from(kept && !ends);
         if d.tags != doc.tags {
             results.push((index, d.tags));
         }
