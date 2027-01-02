@@ -5,15 +5,10 @@ use wry::WebView;
 
 /// Keeps the cookie that the server at this address sent, as if the web view had got it.
 pub fn keep(webview: &WebView, url: &str, cookie: &str) -> Result<()> {
-    let host = url.split("://").nth(1).unwrap_or_default();
-    let host = host.split('/').next().unwrap_or_default();
-    // An address in brackets contains colons itself.
-    let host = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next(),
-        None => host.split(':').next(),
-    };
-    let host = host.filter(|host| !host.is_empty());
-    let host = host.context("The server has no address")?;
+    // The parser gives the host as the web view knows it, for example without capitals and umlauts.
+    let url = reqwest::Url::parse(url)?;
+    let host = url.host_str().context("The server has no address")?;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
     let mut cookie = Cookie::parse(cookie.to_owned())?;
     cookie.set_domain(host.to_owned());
     webview.set_cookie(&cookie)?;

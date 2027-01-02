@@ -98,9 +98,12 @@ pub async fn sign_in(url: &str, credentials: &Credentials) -> Result<Outcome> {
     let login = client()?.post(format!("{url}/api/login")).json(&body);
     let response = login.send().await.context(UNREACHABLE)?;
     if response.status().is_success() {
-        let cookie = response.headers().get(header::SET_COOKIE);
+        // A proxy before the server can add cookies of its own.
+        let cookies = response.headers().get_all(header::SET_COOKIE).iter();
+        let mut cookies = cookies.filter_map(|cookie| cookie.to_str().ok());
+        let cookie = cookies.find(|cookie| cookie.starts_with("ir_session="));
         let cookie = cookie.context("The server did not sign you in")?;
-        return Ok(Outcome::SignedIn(cookie.to_str()?.to_owned()));
+        return Ok(Outcome::SignedIn(cookie.to_owned()));
     }
     #[derive(Default, Deserialize)]
     #[serde(default, rename_all = "camelCase")]
@@ -130,10 +133,26 @@ mod tests {
     use std::sync::Arc;
 
     async fn server() -> (tempfile::TempDir, Arc<Store>, String) {
+        /// Like a load balancer that remembers which server a browser got.
+        async fn proxy(
+            request: axum::extract::Request,
+            next: axum::middleware::Next,
+        ) -> axum::response::Response {
+            let response = next.run(request).await;
+            let (parts, body) = response.into_parts();
+            let mut all = axum::http::Response::new(body);
+            *all.status_mut() = parts.status;
+            all.headers_mut()
+                .insert(header::SET_COOKIE, "route=a1; Path=/".parse().unwrap());
+            for (name, value) in &parts.headers {
+                all.headers_mut().append(name, value.clone());
+            }
+            all
+        }
         let directory = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(directory.path()).unwrap());
         let (app, _) = crate::runner::App::new(store.clone(), true);
-        let router = crate::web::router(app);
+        let router = crate::web::router(app).layer(axum::middleware::from_fn(proxy));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await });

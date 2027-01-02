@@ -36,6 +36,8 @@ main { position: fixed; inset: 48px 0 0; display: grid; place-items: center; pad
 .choice:has(:checked) { border-color: #34a86e; }
 .choice .hint { display: block; margin: 2px 0 0; }
 .card .end { justify-content: flex-end; margin: 18px 0 0; }
+.link { margin-right: auto; padding-inline: 0; border-color: transparent; background: none; color: var(--muted); text-decoration: underline; }
+.link:hover { border-color: transparent; }
 .center { text-align: center; }
 .center .primary { margin-top: 8px; }
 [role="alert"] { color: #b91c1c; margin: 12px 0 0; overflow-wrap: anywhere; }
@@ -95,7 +97,7 @@ main { position: fixed; inset: 48px 0 0; display: grid; place-items: center; pad
 <label class="choice"><input type="radio" name="lock" value="no"><span><b>Don’t ask</b><span class="hint">Anyone who uses your account on this computer can open it.</span></span></label>
 </div>
 <p id="setup-problem" role="alert" hidden></p>
-<div class="row end"><button type="button" id="setup-back"></button><button id="setup-next" class="primary"></button></div>
+<div class="row end"><button type="button" id="setup-page" class="link">Use the server’s own page</button><button type="button" id="setup-back"></button><button id="setup-next" class="primary"></button></div>
 </form>
 </main>
 <main id="locked" hidden>
@@ -145,6 +147,8 @@ const TEXTS = { de: {
   "Ask for Windows Hello at each start": "Bei jedem Start nach Windows Hello fragen",
   "Don’t ask": "Nicht fragen",
   "Anyone who uses your account on this computer can open it.": "Alle, die Ihr Benutzerkonto auf diesem Computer verwenden, können es öffnen.",
+  "Use the server’s own page": "Seite des Servers verwenden",
+  "Enter a name": "Geben Sie einen Namen ein",
   "Cancel": "Abbrechen",
   "Back": "Zurück",
   "Continue": "Weiter",
@@ -212,8 +216,9 @@ window.updateState = next => {
   }
   if (state.terminal_command) showTerminalCommand(state.terminal_command);
   showLock();
-  $("status").textContent = state.message;
-  $("status").title = state.message;
+  const message = [state.message, state.lock_notice].filter(Boolean).join(" ");
+  $("status").textContent = message;
+  $("status").title = message;
   $("servers").replaceChildren(...state.instances.map(p => {
     const row = document.createElement("div"); row.className = "row";
     const name = document.createElement("b"); name.textContent = p.name;
@@ -319,9 +324,11 @@ function showStep(step) {
     : step === "code" ? tr("Enter the code from your authenticator app, or one of your recovery codes.")
     : step === "lock" ? tr("You can change this later under Instances.")
     : people ? tr("{0}. The app keeps the sign-in, not your password.", host(setup.server.url)) : tr("{0}. Enter the password of this server.", host(setup.server.url));
-  $("setup-back").textContent = step === "address" || step === "sign-in" && setup.again ? tr("Cancel") : tr("Back");
+  $("setup-back").textContent = step === "address" || step === "lock" || step === "sign-in" && setup.again ? tr("Cancel") : tr("Back");
   // Nothing is left to go back to once the person is signed in.
   $("setup-back").hidden = step === "lock";
+  // For a passkey, which this popup cannot ask for. A saved server shows its page after Cancel.
+  $("setup-page").hidden = step !== "sign-in" || !!setup.again;
   $("setup-next").textContent = step === "lock" ? tr("Open {0}", name) : step === "address" ? setup.id ? tr("Save server") : tr("Continue") : tr("Sign in");
   working(false);
   const first = { address: "url", "sign-in": people ? "person" : "password", code: "code" }[step];
@@ -341,7 +348,7 @@ function request(command) {
 function signedIn() {
   if (LOCKS[state.lock] && typeof state.lock_on !== "boolean") showStep("lock"); else finish(null);
 }
-const finish = lock => request({ action: "finish", id: setup.again ? setup.id : null, name: setup.name, url: setup.server.url, lock });
+const finish = lock => request({ action: "finish", id: setup.again ? setup.id : null, name: setup.name, url: setup.server.url, sign_in: setup.signIn || null, lock });
 window.setup = reply => {
   // The page in the window has nobody signed in.
   if (reply.again) {
@@ -354,9 +361,9 @@ window.setup = reply => {
     setup.server = reply.server;
     if (setup.id) { send({ action: "save", id: setup.id, name: setup.name, url: reply.server.url }); closeSetup(); }
     else if (reply.server.protected) showStep("sign-in"); else signedIn();
-  } else if (reply.signed_in) { $("password").value = $("code").value = ""; signedIn(); }
+  } else if (reply.signed_in) { setup.signIn = reply.attempt; $("password").value = $("code").value = ""; signedIn(); }
   else if (reply.needs_code) { $("code").value = ""; showStep("code"); }
-  else { working(false, reply.error); if (setup.step === "code") $("code").select(); }
+  else { working(false, reply.error); if (reply.error && setup.step === "lock") $("setup-back").hidden = false; if (setup.step === "code") $("code").select(); }
 };
 $("add-server").onclick = () => openSetup({});
 $("setup-back").onclick = () => {
@@ -365,13 +372,15 @@ $("setup-back").onclick = () => {
   else if (setup.step === "sign-in" && !setup.again) showStep("address");
   else closeSetup();
 };
-$("setup").onkeydown = e => { if (e.key === "Escape" && setup.step !== "lock") closeSetup(); };
+$("setup-page").onclick = () => { attempts++; setup.signIn = null; $("password").value = ""; signedIn(); };
+$("setup").onkeydown = e => { if (e.key === "Escape" && !$("setup-back").hidden) closeSetup(); };
 $("setup-form").onsubmit = e => {
   e.preventDefault();
   if ($("setup-next").disabled) return;
   const signIn = code => request({ action: "sign_in", url: setup.server.url, name: setup.server.people ? $("person").value : "", password: $("password").value, code });
   if (setup.step === "address") {
     setup.name = $("name").value.trim();
+    if (!setup.name) return working(false, tr("Enter a name"));
     // A new name does not need the server.
     if (setup.id && $("url").value === setup.url) { send({ action: "save", id: setup.id, name: setup.name, url: setup.url }); return closeSetup(); }
     request({ action: "check_server", url: $("url").value });

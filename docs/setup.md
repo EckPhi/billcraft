@@ -185,8 +185,9 @@ An explicit `--instance` (or `BC_INSTANCE_URL`) override never starts local serv
 unless you select Local. Use **Reload** to retry an unavailable override.
 
 If a sign-in ends, for example because you signed the app out on another device, the same popup asks for it again. It
-keeps the sign-in and not your password, in the embedded browser. Close the popup to use the sign-in page of the server,
-for example for a passkey, which the window may not offer. Servers before 2.18.0 always show their own page.
+keeps the sign-in and not your password, in the embedded browser. To use the sign-in page of the server instead, for
+example for a passkey, which the window may not offer, choose **Use the server’s own page** for a new server, or close
+the popup for a saved one. Servers before 2.18.0 always show their own page.
 
 **Locking the app:** on a Mac with a password and on Windows with Windows Hello, the popup also offers to ask who is
 there at each start: Touch ID or the Mac password, or your face, finger or PIN. Change it later under **Instances**. A

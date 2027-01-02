@@ -177,13 +177,37 @@ test('adding a server asks for its address, the sign-in, a code and the lock', (
   assert.deepEqual([command.password, command.code], ['secret', '123456']);
   reply(command, { signed_in: true });
   assert.deepEqual([step(), el.password.value], ['lock', '']);
+  const signIn = command.attempt;
   command = submit();
+  assert.equal(command.sign_in, signIn);
   assert.deepEqual([command.action, command.id, command.name, command.url, command.lock], ['finish', null, 'Office', office.url, true]);
   reply(command, { error: '' });
   assert.deepEqual([el['setup-next'].disabled, el['setup-problem'].hidden], [false, true], 'after Cancel in the question of the computer');
   reply(submit(), { finished: true });
   assert.equal(el.setup.hidden, true);
   assert.equal(sent.at(-1).action, 'finish', 'the app closes the popup itself');
+});
+
+test('a new server can use its own sign-in page, and needs a name', () => {
+  const { el, sent, submit, reply, step } = setupPopup({ lock: 'touch_id' });
+  el['add-server'].onclick();
+  Object.assign(el.url, { value: office.url });
+  el.name.value = '  ';
+  submit();
+  assert.deepEqual([sent.at(-1).action, el['setup-problem'].textContent], ['setup', 'Enter a name']);
+  el.name.value = 'Office';
+  reply(submit(), { server: office });
+  assert.equal(el['setup-page'].hidden, false);
+  const slow = submit();
+  el['setup-page'].onclick();
+  reply(slow, { signed_in: true });
+  assert.deepEqual([step(), el['setup-back'].hidden], ['lock', true]);
+  const command = submit();
+  assert.deepEqual([command.action, command.sign_in], ['finish', null]);
+  reply(command, { error: 'The app could not keep the sign-in' });
+  assert.equal(el['setup-back'].hidden, false, 'a failure leaves a way out');
+  el['setup-back'].onclick();
+  assert.equal(el.setup.hidden, true);
 });
 
 test('the lock is only offered once, and not on a computer that cannot ask', () => {

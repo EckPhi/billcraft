@@ -47,6 +47,11 @@ enum DesktopEvent {
     },
     /// The page of the instance has nobody signed in.
     SignInNeeded,
+    /// What the popup gets to know about that instance, if it is still open.
+    SignInAgain {
+        generation: u64,
+        again: Value,
+    },
     /// Someone answered the question of the computer, or closed it.
     Asked(Purpose, Answer),
     /// The command for the terminal was added or removed, or why not.
@@ -71,6 +76,8 @@ struct Finish {
     id: Option<String>,
     name: String,
     url: String,
+    /// The attempt that signed the person in. None if they use the page of the server.
+    sign_in: Option<u64>,
     /// The answer if the popup asked for it.
     lock: Option<bool>,
 }
@@ -366,7 +373,7 @@ pub fn run(
             profiles.lock = lock;
             profiles.locked = lock.is_some() && profiles.lock_on == Some(true);
             if lock.is_none() && profiles.lock_on == Some(true) {
-                profiles.message =
+                profiles.lock_notice =
                     "BillCraft is not locked, because this computer has nothing to ask for.".into();
             }
         }
@@ -543,7 +550,9 @@ pub fn run(
     };
     let mut cover = Cover::Bar;
     // A sign-in that the popup has not finished yet.
-    let mut signed_in: Option<(String, String)> = None;
+    let mut signed_in: Option<(u64, String, String)> = None;
+    // Here the person chose the sign-in page of the server, so the popup stays away.
+    let mut own_page: Option<String> = None;
     let mut asking = false;
     if profiles.locked {
         cover = Cover::Everything;
@@ -551,7 +560,7 @@ pub fn run(
     }
     #[cfg(unix)]
     let mut changing_command = false;
-    let mut generation = 0;
+    let mut generation: u64 = 0;
     if let Some(id) = startup.clone().filter(|_| !profiles.locked) {
         let profile = profiles.find(&id)?.clone();
         profiles.message = format!("Connecting to {}…", profile.name);
@@ -637,15 +646,15 @@ pub fn run(
                             });
                         }
                         Command::Finish(finish) => {
-                            // Turning it on needs the answer that it asks for later.
-                            if finish.lock == Some(true) && profiles.lock_on != Some(true) {
-                                if !asking {
-                                    asking = true;
-                                    ask(&window, language, &proxy, Purpose::Finish(finish));
-                                }
+                            if asking {
+                                let problem = "Answer the open question of your computer first";
+                                answer_setup(&toolbar, language, json!({"attempt": finish.attempt, "error": problem}))?;
+                            } else if finish.lock == Some(true) {
+                                // Turning it on needs the answer that it asks for later.
+                                asking = true;
+                                ask(&window, language, &proxy, Purpose::Finish(finish));
                             } else {
-                                if finish.lock == Some(false) && profiles.lock_on.is_none() { profiles.set_lock(false); }
-                                let _ = proxy.send_event(DesktopEvent::Asked(Purpose::Finish(Finish { lock: None, ..finish }), Answer::Yes));
+                                let _ = proxy.send_event(DesktopEvent::Asked(Purpose::Finish(finish), Answer::Yes));
                             }
                         }
                         Command::Lock { on } => if !asking {
@@ -713,11 +722,13 @@ pub fn run(
                 Event::UserEvent(DesktopEvent::SignedIn { attempt, url, cookie }) => {
                     // The popup was closed in the meantime.
                     if cover != Cover::Everything { return Ok(()); }
-                    signed_in = Some((url, cookie));
+                    // A slow answer to an older attempt must not replace a newer one.
+                    if signed_in.as_ref().is_some_and(|(newer, ..)| *newer > attempt) { return Ok(()); }
+                    signed_in = Some((attempt, url, cookie));
                     answer_setup(&toolbar, language, json!({"attempt": attempt, "signed_in": true}))?;
                 }
                 Event::UserEvent(DesktopEvent::SignInNeeded) => {
-                    if cover == Cover::Everything { return Ok(()); }
+                    if cover == Cover::Everything || own_page.as_ref() == Some(&*active_url.borrow()) { return Ok(()); }
                     let id = profiles.active.clone();
                     let name = match &id {
                         Some(id) => profiles.find(id)?.name.clone(),
@@ -728,9 +739,14 @@ pub fn run(
                         // Without an answer, the page of the instance has its own sign-in.
                         if let Ok(server) = desktop_sign_in::check(&url).await {
                             let again = json!({"id": id, "name": name, "server": server});
-                            let _ = proxy.send_event(DesktopEvent::Setup(json!({"again": again})));
+                            let _ = proxy.send_event(DesktopEvent::SignInAgain { generation, again });
                         }
                     });
+                }
+                Event::UserEvent(DesktopEvent::SignInAgain { generation: asked, again }) => {
+                    // The person may have opened another instance in the meantime.
+                    if asked != generation || again["id"].as_str() != profiles.active.as_deref() { return Ok(()); }
+                    answer_setup(&toolbar, language, json!({"again": again}))?;
                 }
                 Event::UserEvent(DesktopEvent::Asked(purpose, answer)) => {
                     asking = false;
@@ -766,20 +782,30 @@ pub fn run(
                         (Purpose::Finish(finish), None) => {
                             // The popup was closed in the meantime.
                             if cover != Cover::Everything { return Ok(()); }
-                            if finish.lock == Some(true) { profiles.set_lock(true); }
-                            if let Some((_, cookie)) = signed_in.take().filter(|(url, _)| *url == finish.url) {
-                                if let Err(error) = crate::desktop_cookie::keep(&content, &finish.url, &cookie) {
+                            let refuse = |problem: &str| answer_setup(&toolbar, language, json!({"attempt": finish.attempt, "error": problem}));
+                            if let Some(attempt) = finish.sign_in {
+                                let kept = signed_in
+                                    .as_ref()
+                                    .filter(|(known, url, _)| *known == attempt && *url == finish.url)
+                                    .context("No sign-in from this attempt")
+                                    .and_then(|(_, url, cookie)| crate::desktop_cookie::keep(&content, url, cookie));
+                                if let Err(error) = kept {
                                     eprintln!("Could not keep a sign-in: {error:#}");
-                                    let problem = "The app could not keep the sign-in. Close this and try again";
-                                    return answer_setup(&toolbar, language, json!({"attempt": finish.attempt, "error": problem}));
+                                    return refuse("The app could not keep the sign-in. Close this and try again");
                                 }
                             }
                             let local = local_url.as_deref() == Some(&finish.url);
-                            profiles.active = match finish.id {
-                                Some(id) => Some(id).filter(|id| profiles.accepts_connection(id, &finish.url)),
+                            profiles.active = match &finish.id {
+                                Some(id) => Some(id.clone()).filter(|id| profiles.accepts_connection(id, &finish.url)),
                                 None if local => None,
-                                None => Some(profiles.save(None, &finish.name, &finish.url)?),
+                                None => match profiles.save(None, &finish.name, &finish.url) {
+                                    Ok(id) => Some(id),
+                                    Err(error) => return refuse(&error.to_string()),
+                                },
                             };
+                            if let Some(on) = finish.lock { profiles.set_lock(on); }
+                            signed_in = None;
+                            own_page = finish.sign_in.is_none().then(|| finish.url.clone());
                             generation += 1;
                             profiles.message.clear();
                             *active_url.borrow_mut() = finish.url;

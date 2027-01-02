@@ -107,7 +107,10 @@ mod system {
             .join()
             .map_err(|_| anyhow::anyhow!("Windows Hello does not answer"))??;
         Ok(match found {
-            Availability::DeviceNotPresent | Availability::NotConfiguredForUser => None,
+            // Nobody could ever answer, for example after an administrator turned it off.
+            Availability::DeviceNotPresent
+            | Availability::NotConfiguredForUser
+            | Availability::DisabledByPolicy => None,
             // A busy sensor works again later.
             _ => Some(Lock::WindowsHello),
         })

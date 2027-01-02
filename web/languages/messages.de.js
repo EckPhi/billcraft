@@ -989,6 +989,7 @@ MESSAGES.de = {
   "Enter an HTTP or HTTPS BillCraft address without credentials": "Geben Sie eine BillCraft-Adresse mit HTTP oder HTTPS und ohne Zugangsdaten ein",
   "The server did not sign you in": "Der Server hat Sie nicht angemeldet",
   "The server answered with an error ({0})": "Der Server hat mit einem Fehler geantwortet ({0})",
+  "Answer the open question of your computer first": "Beantworten Sie zuerst die offene Frage Ihres Computers",
   "The app could not keep the sign-in. Close this and try again": "Die App konnte sich die Anmeldung nicht merken. Schließen Sie das und versuchen Sie es noch einmal",
   "BillCraft is locked.": "BillCraft ist gesperrt.",
   "BillCraft is not locked, because this computer has nothing to ask for.": "BillCraft ist nicht gesperrt, weil dieser Computer nach nichts fragen kann.",

@@ -26,6 +26,8 @@ pub struct Profiles {
     /// Nobody has answered yet, so the window shows nothing else.
     pub locked: bool,
     pub lock_problem: String,
+    /// Why the app opened without asking. It stays beside all other messages.
+    pub lock_notice: String,
     /// The language of the system, for the message.
     #[serde(skip)]
     pub language: &'static str,
@@ -55,6 +57,7 @@ impl Profiles {
             lock_on: store.read(|s| s.settings.desktop_lock),
             locked: false,
             lock_problem: String::new(),
+            lock_notice: String::new(),
             language: "en",
             store,
         };
@@ -77,6 +80,7 @@ impl Profiles {
         let mut state = serde_json::to_value(self)?;
         state["message"] = translate(self.language, &self.message).into();
         state["lock_problem"] = translate(self.language, &self.lock_problem).into();
+        state["lock_notice"] = translate(self.language, &self.lock_notice).into();
         if let Some(problem) = state.pointer_mut("/terminal_command/problem") {
             if let Some(text) = problem.as_str() {
                 *problem = translate(self.language, text).into();
