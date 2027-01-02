@@ -161,6 +161,8 @@ pub fn run_cli() -> Result<bool> {
                 | "upload"
                 | "collect"
                 | "questions"
+                | "organizations"
+                | "backups"
                 | "vendors"
                 | "tags"
                 | "rules"

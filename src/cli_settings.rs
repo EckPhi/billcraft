@@ -1,6 +1,7 @@
 //! Remote commands that manage settings. The key needs a scope with a colon, such as `rules:change`,
 //! and the server has to let programs manage settings.
 mod erp;
+mod server;
 
 use crate::{
     api_client::ApiClient,
@@ -13,7 +14,18 @@ use reqwest::Method;
 use serde_json::{json, Map, Value};
 
 /// Options that take a value, next to those of `cli_work`.
-pub const VALUES: &[&str] = &["--group", "--requirement", "--since", "--to", "--field"];
+pub const VALUES: &[&str] = &[
+    "--group",
+    "--requirement",
+    "--since",
+    "--to",
+    "--field",
+    "--skip-before",
+    "--timezone",
+    "--overdue-after",
+    "--price-notice",
+    "--price-notice-holds",
+];
 /// Options that can be given several times. `Args` joins their values with line breaks.
 pub const REPEATED: &[&str] = &["--subject", "--pdf-text"];
 pub const FLAGS: &[&str] = &["--yes", "--disabled", "--without-undated"];
@@ -42,19 +54,20 @@ Settings, Server, Programs may read and change settings; add --json for programs
 ERP (scopes mappings:read and mappings:change):
 {ERP}
 
-Server (scope server:read):
-  billcraft server show                   without passwords
+Organizations, server and backups (scopes organizations:read, organizations:change, server:read and backups:create):
+{SERVER}
 
 A value that starts with a dash is written as --option=-VALUE, and a name after --: billcraft tags add -- -NAME";
 
 pub fn help() -> String {
     HELP.replace("{ERP}", erp::HELP)
+        .replace("{SERVER}", server::HELP)
 }
 
 #[derive(Debug)]
 pub enum Settings {
     Erp(erp::Erp),
-    Server,
+    Server(server::Command),
     AddTag { name: String, group: Option<String> },
     RenameTag { tag: String, name: String },
     RemoveTag { tag: String, sure: bool },
@@ -228,22 +241,17 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Settings>> {
             Some(command) => Settings::Erp(command),
             None => return Ok(None),
         },
-        ["server", "show"] => Settings::Server,
-        _ => return Ok(None),
+        _ => match server::parse(args, words)? {
+            Some(command) => Settings::Server(command),
+            None => return Ok(None),
+        },
     }))
 }
 
 pub async fn run(client: &ApiClient, settings: Settings) -> Result<Output> {
     match settings {
         Settings::Erp(command) => erp::run(client, command).await,
-        Settings::Server => {
-            let settings = get(client, "/api/settings").await?;
-            let text = serde_json::to_string_pretty(&settings)?;
-            Ok(Output {
-                value: json!({ "settings": settings }),
-                text,
-            })
-        }
+        Settings::Server(command) => server::run(client, command).await,
         Settings::AddTag { name, group } => {
             let group_id = match group {
                 Some(group) => Some(find_group(&tags(client).await?.1, &group)?),

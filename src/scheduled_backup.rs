@@ -577,11 +577,13 @@ fn inside(data: &Path, folder: &str) -> bool {
 /// What the settings page shows.
 pub(crate) fn view(store: &Store, now: DateTime<Utc>) -> Result<Value> {
     let schedule = store.read(|state| state.settings.backup.clone());
+    // First, so that a backup that is over is also in the record.
+    let running = store.backups.running.load(Ordering::SeqCst);
     let record = load(store)?;
     let next = times(&schedule, now).filter(|_| schedule.active());
     Ok(json!({
         "inside_data": inside(&store.dir, &schedule.folder),
-        "running": store.backups.running.load(Ordering::SeqCst),
+        "running": running,
         "next": next.map(|(_, next)| next),
         "last": record.last,
         "failed": record.failed,

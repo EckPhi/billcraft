@@ -19,6 +19,11 @@ fn unavailable(error: anyhow::Error) -> (StatusCode, Json<Value>) {
     )
 }
 
+/// The person behind the key of a request. It is not a `Caller`, because handlers take one for
+/// somebody who signed in.
+#[derive(Clone)]
+pub(super) struct Owner(pub Person);
+
 /// Lets the request of a program through if its key, the person behind the key and the server
 /// permit it. After this, `X-Org` and the key name the organization of the request.
 pub(super) fn admit(
@@ -71,7 +76,7 @@ pub(super) fn admit(
     } else if chosen.is_some_and(|chosen| chosen != key.org_id) {
         return Err(other_organization());
     }
-    if owner.is_some_and(|owner| !owner.sees(&key.org_id)) {
+    if owner.as_ref().is_some_and(|owner| !owner.sees(&key.org_id)) {
         return Err(other_organization());
     }
     let Ok(org) = key.org_id.parse() else {
@@ -80,6 +85,9 @@ pub(super) fn admit(
     web.app.store.key_used(&key.id).map_err(unavailable)?;
     req.headers_mut().insert("x-org", org);
     req.extensions_mut().insert(key);
+    if let Some(owner) = owner {
+        req.extensions_mut().insert(Owner(owner));
+    }
     Ok(())
 }
 

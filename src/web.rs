@@ -798,6 +798,13 @@ fn bearer_scopes(method: &axum::http::Method, path: &str) -> &'static [&'static 
         | (&Method::POST, ["", "api", "erp-vendors", "start" | "decide" | "unlinked" | "create"]) => {
             &["mappings:change"]
         }
+        (&Method::GET, ["", "api", "orgs"]) => &["organizations:read", "organizations:change"],
+        (&Method::POST, ["", "api", "orgs"]) | (&Method::PATCH, ["", "api", "orgs", _]) => {
+            &["organizations:change"]
+        }
+        // A backup stays on the server. Downloading and restoring one is for people.
+        (&Method::GET, ["", "api", "backup", "schedule"])
+        | (&Method::POST, ["", "api", "backup", "schedule", "run"]) => &["backups:create"],
         (&Method::GET, ["", "api", "settings"]) => &["server:read"],
         (&Method::GET, ["", "api", "erp-states"])
         | (&Method::POST, ["", "api", "erp-preview" | "erp-transfers"])
@@ -1437,7 +1444,41 @@ fn organization_view(org: &Organization, caller: &Caller) -> Value {
     shown
 }
 
-async fn orgs(State(web): S, Extension(caller): Extension<Caller>) -> Json<Value> {
+/// Who reads or changes organizations. A key counts as an editor with only the rights of the key,
+/// so it never sees or changes what its owner does as an administrator.
+struct Organizer {
+    caller: Caller,
+    key: Option<Credential>,
+}
+
+impl<T: Send + Sync> axum::extract::FromRequestParts<T> for Organizer {
+    type Rejection = (StatusCode, Json<Value>);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _: &T,
+    ) -> Result<Self, Self::Rejection> {
+        let key = parts.extensions.get::<Credential>().cloned();
+        let caller = match &key {
+            Some(key) => parts.extensions.get::<keys::Owner>().map(|owner| {
+                let mut person = owner.0.clone();
+                if !key.all_organizations {
+                    person.organizations = vec![key.org_id.clone()];
+                }
+                person.all_organizations = key.all_organizations
+                    && (person.all_organizations || person.role == Role::Admin);
+                person.role = Role::Editor;
+                person.rights = key.scopes.clone();
+                Caller::Person(person)
+            }),
+            None => parts.extensions.get::<Caller>().cloned(),
+        };
+        let caller = caller.ok_or_else(|| err(StatusCode::UNAUTHORIZED, "Sign in first"))?;
+        Ok(Self { caller, key })
+    }
+}
+
+async fn orgs(State(web): S, Organizer { caller, .. }: Organizer) -> Json<Value> {
     Json(web.app.store.read(|s| {
         json!(s
             .organizations
@@ -1512,8 +1553,11 @@ fn apply_org(o: &mut Organization, v: &Value) -> Result<(), String> {
 }
 
 /// The names of exported files belong to the export, which only administrators set up.
-fn check_org_change(caller: &Caller, change: &Value) -> Result<(), (StatusCode, Json<Value>)> {
-    if change.get("export_pattern").is_some() && caller.role() != Role::Admin {
+fn check_org_change(sender: &Organizer, change: &Value) -> Result<(), (StatusCode, Json<Value>)> {
+    if change.get("export_pattern").is_some() && sender.caller.role() != Role::Admin {
+        if sender.key.is_some() {
+            return Err(people_only("the names of exported files"));
+        }
         return Err(err(
             StatusCode::FORBIDDEN,
             "Only an administrator can change the names of exported files",
@@ -1522,12 +1566,15 @@ fn check_org_change(caller: &Caller, change: &Value) -> Result<(), (StatusCode, 
     Ok(())
 }
 
-async fn org_create(
-    State(web): S,
-    Extension(caller): Extension<Caller>,
-    Json(v): Json<Value>,
-) -> ApiResult {
-    check_org_change(&caller, &v)?;
+async fn org_create(State(web): S, sender: Organizer, Json(v): Json<Value>) -> ApiResult {
+    check_org_change(&sender, &v)?;
+    let Organizer { caller, key } = sender;
+    if key.is_some_and(|key| !key.all_organizations) {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "This key works in one organization. To add others, its owner has to change it to all organizations",
+        ));
+    }
     let mut o = Organization {
         payment_ocr: Default::default(),
         ocr_page_usage: Default::default(),
@@ -1586,14 +1633,15 @@ fn validate_org_pattern(
 
 async fn org_patch(
     State(web): S,
-    Extension(caller): Extension<Caller>,
+    sender: Organizer,
     Path(id): Path<String>,
     Json(v): Json<Value>,
 ) -> ApiResult {
-    if !caller.sees(&id) {
+    if !sender.caller.sees(&id) {
         return Err(bad("Not found"));
     }
-    check_org_change(&caller, &v)?;
+    check_org_change(&sender, &v)?;
+    let caller = sender.caller;
     let saved = web
         .app
         .store
