@@ -83,6 +83,20 @@ async fn no_account_is_ever_remembered() {
 #[tokio::test]
 async fn auto_accept_uses_it_and_waits_if_the_page_says_something_else() {
     let mail = taught().await;
+    for name in ["a.pdf", "b.pdf"] {
+        arrives(
+            &mail,
+            name,
+            &page(
+                &format!("AB-{}", 7 + name.len() * usize::from(name == "b.pdf")),
+                "10.11.2026",
+                "90,00",
+            ),
+        );
+        let data = review(&mail, name).await;
+        assert_eq!(data["unproven_places"][0], "invoice_id");
+        accept(&mail, name, json!({})).await;
+    }
     mail.app.store.update(|state| {
         let vendor = &mut state.vendors[0];
         vendor.acceptance = Acceptance::AutoAccepted;

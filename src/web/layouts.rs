@@ -40,19 +40,29 @@ fn set(name: Name, value: Value, values: &mut Value, details: &mut Value) {
 }
 
 /// Adds what the layouts of the vendor say. Returns the fields where the page clearly says something
-/// else, with both values. None of the two is suggested then.
+/// else, with both values. None of the two is suggested then. Also returns the fields with a value
+/// from a place that too few invoices have confirmed.
 pub(super) fn apply(
     layouts: &[Layout],
     doc: &Document,
     text: &Extraction,
     suggestions: &mut Suggestions,
     detailed: &mut Value,
-) -> Value {
+) -> (Value, Vec<&'static str>) {
     let mut differing = json!({});
-    let mut found = remembered::suggest(layouts, text);
+    let mut unproven = Vec::new();
+    let found = remembered::suggest(layouts, text);
     if found.is_empty() || doc.doc_type != "invoice" {
-        return differing;
+        return (differing, unproven);
     }
+    let proven: BTreeMap<Name, bool> = found
+        .iter()
+        .map(|(name, (_, known))| (*name, *known))
+        .collect();
+    let mut found: BTreeMap<_, _> = found
+        .into_iter()
+        .map(|(name, (found, _))| (name, found))
+        .collect();
     if detailed.is_null() {
         *detailed = json!(crate::payment::invoice::DetailedSuggestions::default());
     }
@@ -103,6 +113,9 @@ pub(super) fn apply(
             continue;
         }
         if known.is_null() {
+            if !proven[&name] {
+                unproven.push(name.path());
+            }
             set(name, json!(place), &mut values, &mut details);
         } else if differs(name, &place.value, &values, &details)
             || other_period && period.contains(&name)
@@ -121,7 +134,7 @@ pub(super) fn apply(
     if let Ok(values) = serde_json::from_value(values) {
         *suggestions = values;
     }
-    differing
+    (differing, unproven)
 }
 
 /// Keeps which of several equal values a person clicked.
@@ -232,7 +245,7 @@ pub(super) async fn remember(web: &Web, ids: Vec<String>) {
                 let mut vendors = state.vendors.iter_mut();
                 let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
                 if let Some(vendor) = vendor {
-                    remembered::learn(&mut vendor.layouts, text, doc.file_name(), facts);
+                    remembered::learn(&mut vendor.layouts, text, (&doc.id, doc.file_name()), facts);
                 }
                 let mut docs = state.documents.iter_mut();
                 if let Some(doc) = docs.find(|known| known.id == doc.id) {

@@ -16,6 +16,8 @@ const KEPT: usize = 10;
 const FIXED: usize = 60;
 /// So many corrections in a row show that a place is wrong.
 const WRONG: u8 = 2;
+/// So many invoices in a row that a person accepted show that a place is right.
+const PROVEN: u8 = 2;
 
 /// Never an account or anything else about a payment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -124,6 +126,13 @@ pub struct Rule {
     /// How often in a row a person corrected what this suggested.
     #[serde(default, skip_serializing_if = "is_zero")]
     wrong: u8,
+    /// How often in a row a person accepted what this suggested.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    right: u8,
+    /// The document that was counted last, and whether the value was right there. The same one never
+    /// counts twice.
+    #[serde(default)]
+    counted: (String, bool),
 }
 
 fn is_zero(number: &u8) -> bool {
@@ -204,7 +213,10 @@ fn plain(word: &str) -> String {
 }
 
 /// A text that can be the same on every invoice. Values, currencies and months are not.
-fn anchor<'a>(words: impl Iterator<Item = &'a String>) -> Option<String> {
+fn anchor<'a>(words: impl Iterator<Item = &'a String> + Clone) -> Option<String> {
+    if words.clone().any(|word| bank_code(word)) {
+        return None;
+    }
     let words = words.map(|word| plain(word));
     let words: Vec<String> = words.filter(|word| !word.is_empty()).collect();
     let text = words.join(" ");
@@ -219,6 +231,25 @@ fn anchor<'a>(words: impl Iterator<Item = &'a String>) -> Option<String> {
 
 fn fixed(cell: &Cell) -> Option<String> {
     anchor(words(cell.text).iter())
+}
+
+/// A bank code can have only letters. It starts with four for the bank and two for the country.
+fn bank_code(word: &str) -> bool {
+    const COUNTRIES: &str = "AD AT BE BG CH CY CZ DE DK EE ES FI FR GB GR HR HU IE IS IT LI LT LU LV MC MT NL NO PL PT RO SE SI SK SM US";
+    let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+    let code = matches!(word.len(), 8 | 11)
+        && word
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let label = ["bic", "swift", "iban"].iter();
+    let word = word.to_lowercase();
+    code && COUNTRIES
+        .split(' ')
+        .any(|country| word[4..6].eq_ignore_ascii_case(country))
+        || label.into_iter().any(|label| {
+            word.split(|c: char| !c.is_alphanumeric())
+                .any(|word| word == *label)
+        })
 }
 
 fn shape(number: &str) -> String {
@@ -258,15 +289,48 @@ fn values(kind: Kind, words: &[String], length: u8) -> Vec<Option<String>> {
         Kind::Money => {
             static CENTS: LazyLock<Regex> =
                 LazyLock::new(|| Regex::new(r"[.,]\d{2}$").expect("amount with cents"));
-            let amounts = words.iter().map(|word| {
-                word.trim_matches(|c: char| "€$£¥;()".contains(c))
-                    .trim_end_matches(['.', ','])
-            });
+            static ROUND: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"(\d)[.,][-–—]{1,2}$").expect("amount like 50,-"));
+            let start = |text: &str| {
+                let text = text.trim_start_matches(|c: char| "-−+".contains(c));
+                let mut groups = text.split(' ');
+                groups.next().is_some_and(|group| digits(group, 1..=3))
+                    && groups.all(|group| digits(group, 3..=3))
+            };
+            let mut amounts = Vec::new();
+            // The words of a number so far, because thousands can be set apart by a space.
+            let mut before = String::new();
+            for word in words {
+                let word = word
+                    .trim_matches(|c: char| "€$£¥;()".contains(c))
+                    .trim_end_matches(['.', ',']);
+                let word = ROUND.replace(word, "$1,00");
+                if CENTS.is_match(&word) {
+                    let amount = if before.is_empty() {
+                        crate::invoice_details::printed_decimal(&word)
+                    } else if start(&before) && digits(&word[..word.len() - 3], 3..=3) {
+                        let whole = format!("{}{word}", before.replace(' ', ""));
+                        crate::invoice_details::printed_decimal(&whole)
+                    } else {
+                        // Another number, or a part of this one.
+                        amounts.push(None);
+                        before.clear();
+                        continue;
+                    };
+                    amounts.extend(amount.map(Some));
+                    before.clear();
+                } else if word.contains(|c: char| c.is_ascii_digit())
+                    && !word.contains(|c: char| c.is_alphabetic() || c == '%')
+                {
+                    if !before.is_empty() {
+                        before.push(' ');
+                    }
+                    before.push_str(&word);
+                } else {
+                    before.clear();
+                }
+            }
             amounts
-                .filter(|word| CENTS.is_match(word))
-                .map(crate::invoice_details::printed_decimal)
-                .filter(Option::is_some)
-                .collect()
         }
         Kind::Currency => {
             let sign = |word: &String| {
@@ -280,6 +344,29 @@ fn values(kind: Kind, words: &[String], length: u8) -> Vec<Option<String>> {
             words.iter().filter_map(sign).map(Some).collect()
         }
     }
+}
+
+fn digits(text: &str, length: std::ops::RangeInclusive<usize>) -> bool {
+    length.contains(&text.len()) && text.bytes().all(|c| c.is_ascii_digit())
+}
+
+/// Whether a line has an amount, such as each line of a table with the services.
+fn has_money(line: &Line) -> bool {
+    let mut cells = line.cells.iter();
+    cells.any(|cell| !values(Kind::Money, &words(cell.text), 1).is_empty())
+}
+
+/// Whether the amount in this cell can be only the end of one, like the second part of "1  240,50".
+fn cut_off(line: &Line, cell: &Cell) -> bool {
+    let mut others = line.cells.iter();
+    let end = words(cell.text);
+    let end = end.first().and_then(|word| word.get(..3));
+    end.is_some_and(|start| digits(start, 3..=3))
+        && others.any(|other| {
+            let words = words(other.text);
+            let last = words.last().map(String::as_str).unwrap_or_default();
+            other.end < cell.start && cell.start - other.end <= 3 && digits(last, 1..=3)
+        })
 }
 
 fn near(a: &Cell, b: &Cell) -> bool {
@@ -316,15 +403,37 @@ impl Rule {
             Place::Behind => return None,
             Place::Right(columns) => (line, lines[line].cells.get(cell + usize::from(columns))?),
             Place::Below(count) => {
-                let line = line + usize::from(count);
-                (line, in_column(lines.get(line)?, found)?)
+                let at = line + usize::from(count);
+                let cell = in_column(lines.get(at)?, found)?;
+                (self.alone(lines, line, at, cell)?, cell)
             }
             Place::Above(count) => {
-                let line = line.checked_sub(usize::from(count))?;
-                (line, in_column(&lines[line], found)?)
+                let at = line.checked_sub(usize::from(count))?;
+                let cell = in_column(&lines[at], found)?;
+                (self.alone(lines, line, at, cell)?, cell)
             }
         };
+        if self.field.kind() == Kind::Money && cut_off(&lines[line], cell) {
+            return None;
+        }
         Some((line, words(cell.text)))
+    }
+
+    /// The next invoice can have more rows in a table. So an amount above or below a text must not be
+    /// one of several.
+    fn alone(&self, lines: &[Line], anchor: usize, at: usize, cell: &Cell) -> Option<usize> {
+        if self.field.kind() != Kind::Money {
+            return Some(at);
+        }
+        let between = anchor.min(at) + 1..anchor.max(at);
+        let next = lines.get(at + 1).and_then(|line| in_column(line, cell));
+        let listed = next.is_some_and(|cell| !values(Kind::Money, &words(cell.text), 1).is_empty());
+        (!listed && !lines[between].iter().any(has_money)).then_some(at)
+    }
+
+    /// Whether a person accepted several invoices with it, so that Auto Accept can rely on it.
+    fn proven(&self) -> bool {
+        self.right >= PROVEN
     }
 
     /// The only value at this place, and its line. Different ones prove that the text is no anchor.
@@ -417,6 +526,8 @@ fn candidates(lines: &[Line], name: Name, value: &str, spot: &Spot) -> Vec<(u8, 
                 String::new()
             },
             wrong: 0,
+            right: 0,
+            counted: Default::default(),
         };
         found.push((rank, rule));
     };
@@ -499,6 +610,8 @@ fn learned(lines: &[Line], name: Name, value: &str, pick: Option<Pick>) -> Optio
 
 fn fixed_texts(lines: &[Line]) -> BTreeSet<String> {
     let first = lines.iter().take_while(|line| line.page == 1);
+    // The services change from invoice to invoice.
+    let first = first.filter(|line| !has_money(line));
     let cells = first.flat_map(|line| &line.cells);
     cells.filter_map(fixed).take(FIXED).collect()
 }
@@ -515,7 +628,8 @@ fn recognized(layouts: &[Layout], texts: &BTreeSet<String>) -> Option<usize> {
 }
 
 /// What the layouts of a vendor say about a document.
-pub fn suggest(layouts: &[Layout], text: &Extraction) -> BTreeMap<Name, Suggestion> {
+/// Each comes with whether Auto Accept can rely on it.
+pub fn suggest(layouts: &[Layout], text: &Extraction) -> BTreeMap<Name, (Suggestion, bool)> {
     if layouts.is_empty() {
         return BTreeMap::new();
     }
@@ -538,16 +652,16 @@ pub fn suggest(layouts: &[Layout], text: &Extraction) -> BTreeMap<Name, Suggesti
             value,
             evidence,
         };
-        Some((rule.field, suggestion))
+        Some((rule.field, (suggestion, rule.proven())))
     });
     found.collect()
 }
 
-/// Learns from an invoice that a person accepted. Returns whether anything changed.
+/// Learns from an invoice that a person accepted, with its id and file name. Returns whether anything changed.
 pub fn learn(
     layouts: &mut Vec<Layout>,
     text: &Extraction,
-    document: &str,
+    document: (&str, &str),
     facts: &BTreeMap<Name, Fact>,
 ) -> bool {
     let before = layouts.clone();
@@ -557,7 +671,7 @@ pub fn learn(
     let mut layout = index.map_or_else(
         || Layout {
             id: crate::model::new_id(),
-            document: document.to_owned(),
+            document: document.1.to_owned(),
             created_at: Utc::now(),
             fixed: texts.clone(),
             rules: Vec::new(),
@@ -572,25 +686,33 @@ pub fn learn(
         let known = layout.rules.iter().position(|rule| rule.field == *name);
         if let Some(known) = known {
             let rule = &mut layout.rules[known];
-            match rule.apply(&lines) {
-                Some((value, _)) if name.same(&value, &fact.value) => {
-                    rule.wrong = 0;
+            if let Some((value, _)) = rule.apply(&lines) {
+                let right = name.same(&value, &fact.value);
+                let again = rule.counted.0 == document.0;
+                if again && rule.counted.1 == right {
                     continue;
                 }
-                Some(_) => {
-                    rule.wrong += 1;
-                    if rule.wrong < WRONG {
-                        continue;
-                    }
-                    layout.rules.remove(known);
+                // The value that taught this place was a mistake.
+                let mistake = again && !right && rule.right == 0;
+                rule.counted = (document.0.to_owned(), right);
+                if right {
+                    rule.wrong = 0;
+                    rule.right = rule.right.saturating_add(1);
+                    continue;
                 }
-                None => {}
+                rule.right = 0;
+                rule.wrong += 1;
+                if rule.wrong < WRONG && !mistake {
+                    continue;
+                }
+                layout.rules.remove(known);
             }
         }
         let read = fact.read.as_ref();
         let missed = !read.is_some_and(|read| name.same(read, &fact.value));
         if fact.typed && missed && !fact.value.is_empty() {
-            if let Some(rule) = learned(&lines, *name, &fact.value, fact.pick) {
+            if let Some(mut rule) = learned(&lines, *name, &fact.value, fact.pick) {
+                rule.counted = (document.0.to_owned(), true);
                 layout.rules.retain(|rule| rule.field != *name);
                 layout.rules.push(rule);
             }
@@ -606,8 +728,13 @@ pub fn learn(
             layouts.remove(index);
         }
         Some(index) => layouts[index] = layout,
-        None if !layout.rules.is_empty() && layouts.len() < KEPT => layouts.push(layout),
-        None => {}
+        None if layout.rules.is_empty() => {}
+        None => {
+            layouts.sort_by_key(|layout| layout.created_at);
+            let oldest = (layouts.len() + 1).saturating_sub(KEPT);
+            layouts.drain(..oldest);
+            layouts.push(layout);
+        }
     }
     *layouts != before
 }

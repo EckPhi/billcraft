@@ -572,7 +572,7 @@ pub(crate) fn review_data_with(
         let vendor = vendors.find(|vendor| doc.vendor_id.as_ref() == Some(&vendor.id));
         vendor.map(|vendor| vendor.layouts.clone())
     });
-    let differing = match (layouts, read) {
+    let (differing, unproven) = match (layouts, read) {
         (Some(layouts), Some(text)) => super::layouts::apply(
             &layouts,
             doc,
@@ -580,7 +580,7 @@ pub(crate) fn review_data_with(
             &mut invoice_suggestions,
             &mut detail_suggestions,
         ),
-        _ => json!({}),
+        _ => (json!({}), Vec::new()),
     };
     let comparisons: BTreeMap<_, _> = job
         .analysis
@@ -604,7 +604,7 @@ pub(crate) fn review_data_with(
     );
     let template = setup.settings.template.as_ref().filter(|_| recognizes);
     Ok(
-        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"found_ibans":ibans,"collection":collection,"invoice_detail_suggestions":detail_suggestions,"differing_places":differing,"usual_payment":usual,"text_pending":text_pending,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
+        json!({"invoice_field_sources":doc.metadata.get(crate::payment::invoice::FIELD_SOURCES),"status":job.status,"error":job.error,"analysis":job.analysis,"invoice_suggestions":invoice_suggestions,"invoice_details":doc.invoice_details,"template":template,"e_invoice":e_invoice,"found_ibans":ibans,"collection":collection,"invoice_detail_suggestions":detail_suggestions,"differing_places":differing,"unproven_places":unproven,"usual_payment":usual,"text_pending":text_pending,"invoice_text_pending":invoice_text_pending,"review":review,"source_stale":source_stale,"comparisons":comparisons,"enabled":setup.settings.enabled,"key_configured":setup.credentials_configured(),"plugin":setup.settings.plugin}),
     )
 }
 pub(super) async fn analyze(

@@ -43,13 +43,20 @@ fn typed(facts: &[(Name, &str)]) -> BTreeMap<Name, Fact> {
 
 fn taught(text: &str, facts: &[(Name, &str)]) -> Vec<Layout> {
     let mut layouts = Vec::new();
-    assert!(learn(&mut layouts, &read(text), "a.pdf", &typed(facts)));
+    assert!(learn(
+        &mut layouts,
+        &read(text),
+        ("a", "a.pdf"),
+        &typed(facts)
+    ));
     layouts
 }
 
 fn found(layouts: &[Layout], text: &str) -> BTreeMap<Name, String> {
     let found = suggest(layouts, &read(text)).into_iter();
-    found.map(|(name, found)| (name, found.value)).collect()
+    found
+        .map(|(name, (found, _))| (name, found.value))
+        .collect()
 }
 
 const FIRST: [(Name, &str); 3] = [
@@ -120,7 +127,12 @@ fn a_vendor_can_have_several_layouts() {
         )
     };
     let facts = typed(&[(Name::InvoiceId, "J-1"), (Name::Amount, "77.00")]);
-    assert!(learn(&mut layouts, &read(&year("J-1")), "b.pdf", &facts));
+    assert!(learn(
+        &mut layouts,
+        &read(&year("J-1")),
+        ("b", "b.pdf"),
+        &facts
+    ));
     assert_eq!(layouts.len(), 2);
     assert_eq!(found(&layouts, &year("J-22"))[&Name::InvoiceId], "J-22");
     let next = page("AB-2044", "04.12.2026", 1, "50,00");
@@ -132,13 +144,13 @@ fn an_amount_that_is_printed_twice_needs_a_click() {
     let text = page("AB-1001", "03.11.2026", 1, "10,00");
     let mut layouts = Vec::new();
     let mut facts = typed(&[(Name::Amount, "10.00")]);
-    assert!(!learn(&mut layouts, &read(&text), "a.pdf", &facts));
+    assert!(!learn(&mut layouts, &read(&text), ("a", "a.pdf"), &facts));
     let click = |nth, of| Some(Pick { page: 1, nth, of });
     // The page has changed, or other values are boxes.
     facts.get_mut(&Name::Amount).unwrap().pick = click(1, 3);
-    assert!(!learn(&mut layouts, &read(&text), "a.pdf", &facts));
+    assert!(!learn(&mut layouts, &read(&text), ("a", "a.pdf"), &facts));
     facts.get_mut(&Name::Amount).unwrap().pick = click(1, 2);
-    assert!(learn(&mut layouts, &read(&text), "a.pdf", &facts));
+    assert!(learn(&mut layouts, &read(&text), ("a", "a.pdf"), &facts));
     assert_eq!(layouts[0].rules[0].anchor, "endbetrag brutto");
 }
 
@@ -150,7 +162,7 @@ fn what_billcraft_reads_by_itself_is_not_learned() {
         fact.read = Some(fact.value.clone());
     }
     let text = read(&page("AB-1001", "03.11.2026", 2, "119,00"));
-    assert!(!learn(&mut layouts, &text, "a.pdf", &facts));
+    assert!(!learn(&mut layouts, &text, ("a", "a.pdf"), &facts));
 }
 
 #[test]
@@ -163,11 +175,11 @@ fn two_corrections_in_a_row_remove_a_place() {
         let mut rules = layouts[0].rules.iter();
         rules.any(|rule| rule.field == Name::InvoiceId)
     };
-    for facts in [&wrong, &right, &wrong] {
-        learn(&mut layouts, &next, "b.pdf", facts);
-        assert!(knows(&layouts));
+    for (id, facts) in [("b", &wrong), ("b", &wrong), ("c", &right), ("d", &wrong)] {
+        learn(&mut layouts, &next, (id, "b.pdf"), facts);
+        assert!(knows(&layouts), "The same document counts once: {id}");
     }
-    learn(&mut layouts, &next, "b.pdf", &wrong);
+    learn(&mut layouts, &next, ("e", "b.pdf"), &wrong);
     assert!(!knows(&layouts));
     assert_eq!(layouts[0].rules.len(), 2, "The others stay");
 }
@@ -213,4 +225,113 @@ fn merged_vendors_keep_both_layouts() {
     assert_eq!(layouts.len(), 1, "The same one is kept once");
     combine(&mut layouts, others);
     assert_eq!(layouts.len(), 2);
+}
+
+#[test]
+fn spaces_in_an_amount() {
+    let layouts = first();
+    for (total, value) in [
+        ("1 240,50", Some("1240.5")),
+        ("1\u{a0}240,50", Some("1240.5")),
+        ("12\u{202f}001 240,50", Some("12001240.5")),
+        ("1.240,50", Some("1240.5")),
+        ("1'240.50", Some("1240.5")),
+        ("75,-", Some("75")),
+        ("75,--", Some("75")),
+        ("€ 75,10", Some("75.1")),
+        ("2026 240,50", None),
+        ("1 24,50", None),
+        ("1  240,50", None),
+    ] {
+        let found = found(&layouts, &page("AB-2", "04.12.2026", 2, total));
+        assert_eq!(
+            found.get(&Name::Amount).map(String::as_str),
+            value,
+            "{total}"
+        );
+    }
+}
+
+#[test]
+fn a_row_of_a_table_is_never_the_total() {
+    let bare = |items: &[&str], total: &str| {
+        let rows: String = items
+            .iter()
+            .map(|price| format!("Hosting                       {price}\n"))
+            .collect();
+        format!("Muster Betrieb\nTätigkeit                     Preis\n{rows}                              {total}\nVielen Dank\nGruß\n")
+    };
+    let mut layouts = Vec::new();
+    for (items, total) in [(vec!["20,00", "40,00"], "60,00"), (vec!["50,00"], "50,-")] {
+        let value = total[..2].to_owned();
+        let facts = typed(&[(Name::Amount, &value)]);
+        learn(
+            &mut layouts,
+            &read(&bare(&items, total)),
+            ("a", "a.pdf"),
+            &facts,
+        );
+    }
+    assert_eq!(layouts, []);
+}
+
+#[test]
+fn no_bank_code_is_kept() {
+    let text = page("AB-1001", "03.11.2026", 2, "119,00");
+    let text = format!("{text}BIC: GIBAATWWXXX\nRLNWATWW\nRECHNUNG\n");
+    let saved = serde_json::to_string(&taught(&text, &FIRST)).unwrap();
+    assert!(!saved.contains("atww") && !saved.contains("bic"), "{saved}");
+    assert!(saved.contains("rechnung"));
+}
+
+#[test]
+fn many_different_services_are_still_the_same_layout() {
+    let text = |number: usize| {
+        let word = |index: usize| ["Alpha", "Beta", "Gamma", "Delta", "Ypsilon"][index % 5];
+        let rows: String = (0..15)
+            .map(|row| {
+                let name = format!("{} {}", word(row + number), word(row * number + row / 5));
+                format!(
+                    "{name}x{}                    10,0{}\n",
+                    word(row * 3 + number),
+                    row % 10
+                )
+            })
+            .collect();
+        let text = page(&format!("AB-{number}"), "03.11.2026", 0, "150,45");
+        text.replace("Preis\n", &format!("Preis\n{rows}"))
+    };
+    let mut layouts = taught(&text(1), &[(Name::InvoiceId, "AB-1")]);
+    for number in 2..14 {
+        let value = format!("AB-{number}");
+        assert_eq!(found(&layouts, &text(number))[&Name::InvoiceId], value);
+        let facts = typed(&[(Name::InvoiceId, &value)]);
+        learn(
+            &mut layouts,
+            &read(&text(number)),
+            (&value, "b.pdf"),
+            &facts,
+        );
+    }
+    assert_eq!(layouts.len(), 1);
+}
+
+#[test]
+fn a_place_is_proven_after_two_more_invoices() {
+    let mut layouts = first();
+    let next = read(&page("AB-2044", "04.12.2026", 2, "50,00"));
+    let right = typed(&[(Name::InvoiceId, "AB-2044")]);
+    let proven = |layouts: &[Layout]| suggest(layouts, &next)[&Name::InvoiceId].1;
+    for id in ["b", "b", "c"] {
+        assert!(!proven(&layouts));
+        learn(&mut layouts, &next, (id, "b.pdf"), &right);
+    }
+    assert!(proven(&layouts));
+    learn(
+        &mut layouts,
+        &next,
+        ("d", "d.pdf"),
+        &typed(&[(Name::InvoiceId, "x")]),
+    );
+    assert!(!proven(&layouts));
 }

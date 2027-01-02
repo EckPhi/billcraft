@@ -28,6 +28,8 @@ pub enum Hold {
     Payment,
     /// A value is somewhere else than on the earlier invoices.
     Differs,
+    /// A value comes from a place that a person did not confirm often enough.
+    Unproven,
     /// The values can't be saved as they were read.
     Values,
     CreditNote,
@@ -55,6 +57,9 @@ impl Hold {
             Self::Payment => "It is not clear how this invoice is paid.",
             Self::Differs => {
                 "It shows a value at another place than earlier invoices of this vendor."
+            }
+            Self::Unproven => {
+                "It has a value from a remembered place that you have not confirmed on two more invoices yet."
             }
             Self::Values => "BillCraft could not save the values that it read.",
             Self::CreditNote => "It may be a credit note.",
@@ -366,6 +371,11 @@ fn holds(
     check(
         differing.is_some_and(|fields| !fields.is_empty()),
         Hold::Differs,
+    );
+    let unproven = found.data["unproven_places"].as_array();
+    check(
+        unproven.is_some_and(|fields| !fields.is_empty()),
+        Hold::Unproven,
     );
     let question = crate::type_check::open(old) == Some(crate::type_check::Open::Question);
     let heading = !found.data["invoice_detail_suggestions"]["credit_note"].is_null();

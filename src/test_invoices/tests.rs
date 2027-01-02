@@ -349,7 +349,7 @@ async fn learned(language: Language, format: Format, tools: &Tools) -> Result<Ve
             };
             let facts = Name::ALL.into_iter().filter_map(fact).collect();
             assert!(
-                learn(&mut layouts, &read, "first.pdf", &facts),
+                learn(&mut layouts, &read, ("first", "first.pdf"), &facts),
                 "{:?} {}",
                 read.error,
                 read.text
@@ -358,7 +358,7 @@ async fn learned(language: Language, format: Format, tools: &Tools) -> Result<Ve
         }
         let found = suggest(&layouts, &read);
         for name in Name::ALL {
-            let (value, known) = (found.get(&name), known(invoice, name));
+            let (value, known) = (found.get(&name).map(|found| &found.0), known(invoice, name));
             match (value, &known) {
                 (Some(value), Some(known)) if name.same(&value.value, known) => {}
                 (None, None) => {}

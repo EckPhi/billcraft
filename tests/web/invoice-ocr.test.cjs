@@ -1052,20 +1052,21 @@ test('a click on one of several equal values says which one it was', async () =>
 test('a value from the place on earlier invoices says so, and a contradiction leaves the choice', async () => {
   const { ctx, nodes, requests, receive } = harness();
   const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
-  const doc = { id: 'places', provider: 'scan', type: 'invoice', status: 'pending', vendor: 'Muster', vendor_id: 'v1', invoice_id: '', date: '', amount: null };
+  const doc = { id: 'places', provider: 'email', type: 'invoice', status: 'pending', vendor: 'Muster', vendor_id: 'v1', invoice_id: '', date: '2027-01-02', amount: null };
   const review = {};
   const pane = ctx.docPane(doc, null, review);
   const printed = (value) => ({ value, evidence: { page: 1 } });
   const remembered = (value) => ({ ...printed(value), remembered: true });
-  receive({ invoice_suggestions: { invoice_id: remembered('RE-5'), date: printed('2026-12-31'), currency: printed('EUR') },
+  receive({ invoice_suggestions: { invoice_id: remembered('RE-5'), currency: printed('EUR') },
     invoice_detail_suggestions: { details: { fields: { payment_method: { value: 'transfer', vendor: true } } } },
-    differing_places: { amount: [printed('99'), remembered('88.2')],
+    differing_places: { date: [printed('2026-12-01'), remembered('2026-12-15')], amount: [printed('99'), remembered('88.2')],
       'fields.service_start': [printed('2026-11-01'), remembered('2026-12-01')], 'fields.service_end': [printed('2026-11-30'), remembered('2026-12-31')] } });
   const value = (name) => ctx.picker.targets.get(name).value();
-  assert.deepEqual(['invoice_id', 'amount', 'service_start'].map(value), ['RE-5', '', '']);
+  assert.deepEqual(['invoice_id', 'amount', 'service_start', 'date'].map(value), ['RE-5', '', '', ''], 'the day it arrived is no answer');
   assert.match(text(pane), /Learned/);
   assert.match(text(pane), /Page 1 shows 99\. Use it.*shows, where earlier invoices of this vendor have it, 88\.2\. Use it/);
   const use = (label) => nodes.findLast((node) => node.attrs?.['aria-label'] === label).attrs.onclick();
+  use('Use printed value 2026-12-01 for Date');
   use('Use remembered value 88.2 for Invoice total');
   use('Use remembered value 2026-12-01 for Service from');
   assert.deepEqual(['amount', 'service_start', 'service_end'].map(value), ['88.2', '2026-12-01', '2026-12-31']);

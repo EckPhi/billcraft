@@ -2227,9 +2227,11 @@ function docPane(d, extra, review, sourceLabel) {
       const input = f[name];
       sources[name].replaceChildren();
       suggested[name] = suggestion;
-      if (!suggestion) continue;
       // Until the first save, a file from an email or an upload has the day it arrived.
       const arrival = name === "date" && ["email", "local"].includes(d.provider) && !d.invoice_id && !savedSources.date && !retained?.values.date;
+      // The page shows two days, so a person has to choose.
+      if (differing[name] && arrival && d.status === "pending" && !edited.has(name)) input.value = "";
+      if (!suggestion) continue;
       if (d.status === "pending" && (!input.value || arrival) && !edited.has(name) && !reviewed.has(name)
         && (name !== "amount" || !Object.hasOwn(savedDetails, "total"))) {
         input.value = suggestion.value;
