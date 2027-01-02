@@ -69,7 +69,7 @@ jobs:
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 15
-        run: scripts/ci-apt-install.sh cmake poppler-utils tesseract-ocr tesseract-ocr-deu libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+        run: scripts/ci-apt-install.sh cmake libxml2-utils poppler-utils tesseract-ocr tesseract-ocr-deu libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Install PDF tools on macOS
         if: runner.os == 'macOS'
@@ -224,7 +224,7 @@ jobs:
 
       - name: Install browser test dependencies
         timeout-minutes: 15
-        run: scripts/ci-apt-install.sh cmake poppler-utils xvfb
+        run: scripts/ci-apt-install.sh cmake libxml2-utils poppler-utils xvfb
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -364,7 +364,7 @@ jobs:
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 15
-        run: scripts/ci-apt-install.sh cmake poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+        run: scripts/ci-apt-install.sh cmake libxml2-utils poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Cache Clippy dependencies
         uses: Swatinem/rust-cache@v2
@@ -389,7 +389,7 @@ jobs:
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 15
-        run: scripts/ci-apt-install.sh cmake poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
+        run: scripts/ci-apt-install.sh cmake libxml2-utils poppler-utils libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev
 
       - name: Install prebuilt Tarpaulin
         env:

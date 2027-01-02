@@ -1,4 +1,4 @@
-use super::{columns, credit, layout, period, Evidence, Suggestion};
+use super::{columns, credit, discount, layout, period, Evidence, Suggestion};
 use crate::invoice_details::{
     balance_label, label_key, payable_label, printed_decimal, subtotal_label, total_label,
     weak_label, AccountField, Details, Field, Fields, ItemField, TaxField,
@@ -17,6 +17,9 @@ pub(crate) struct DetailedSuggestions {
     /// The document names different credited invoices, so none is suggested.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub several_credited: bool,
+    /// The pages print different cash discounts, or one that is not for the whole invoice.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unclear_discount: bool,
     /// The heading of a credit note. It can mean something else, so a person has to decide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credit_note: Option<Evidence>,
@@ -51,6 +54,7 @@ impl DetailedSuggestions {
             && self.collection_notices.is_empty()
             && !self.several_periods
             && !self.several_credited
+            && !self.unclear_discount
             && self.credit_note.is_none()
     }
 
@@ -80,8 +84,31 @@ impl DetailedSuggestions {
         }
     }
 
+    /// Like the service period: the discount and its last day belong together.
+    fn merge_discount(&mut self, other: &mut Self) {
+        let take = |fields: &mut Fields<Field, Suggestion>| {
+            let [value, until] =
+                [Field::Discount, Field::DiscountDate].map(|key| fields.remove(&key).flatten());
+            value.zip(until)
+        };
+        let known = take(&mut self.details.fields);
+        let new = take(&mut other.details.fields);
+        let values = |pair: &(Suggestion, Suggestion)| (pair.0.value.clone(), pair.1.value.clone());
+        let differ = known.as_ref().zip(new.as_ref());
+        let differ = differ.is_some_and(|(known, new)| values(known) != values(new));
+        self.unclear_discount |= other.unclear_discount || differ;
+        if self.unclear_discount {
+            return;
+        }
+        if let Some((value, until)) = known.or(new) {
+            self.details.fields.insert(Field::Discount, Some(value));
+            self.details.fields.insert(Field::DiscountDate, Some(until));
+        }
+    }
+
     pub fn with_local(mut self, mut local: Self) -> Self {
         self.merge_period(&mut local);
+        self.merge_discount(&mut local);
         self.credit_note = self.credit_note.or(local.credit_note.take());
         // Two readings with different numbers prove neither.
         let numbers = [&self, &local].map(|found| {
@@ -595,6 +622,12 @@ pub(super) fn unlabelled_total(pages: &[layout::Page]) -> Option<(String, Eviden
     payable.or_else(|| weak.value().filter(proven))
 }
 
+/// The date of the invoice, from which a number of days counts.
+fn from_layout_date(pages: &[&layout::Page]) -> Option<chrono::NaiveDate> {
+    let pages: Vec<_> = pages.iter().map(|page| (*page).clone()).collect();
+    super::from_layout(&pages).get("date")?.value.parse().ok()
+}
+
 pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions {
     let mut result = DetailedSuggestions::default();
     let mut table = None;
@@ -608,6 +641,7 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
     let mut pages: Vec<_> = pages.iter().collect();
     pages.sort_by_key(|page| page.number);
     let first = pages.first().map(|page| page.number);
+    let issued = from_layout_date(&pages);
     for page in pages {
         if prior.is_some_and(|number| page.number != number + 1) {
             table = None;
@@ -617,6 +651,21 @@ pub(crate) fn details_from_layout(pages: &[layout::Page]) -> DetailedSuggestions
         let mut saw_iban_label = false;
         let texts: Vec<_> = invoice_lines(page).map(|line| line.text.as_str()).collect();
         let pairs = columns::pairs(&texts);
+        for (at, line) in invoice_lines(page).enumerate() {
+            let next = texts.get(at + 1).copied().unwrap_or_default();
+            let mut own = DetailedSuggestions::default();
+            match discount::read(&line.text, next, issued) {
+                discount::Reading::Nothing => continue,
+                discount::Reading::Unclear => own.unclear_discount = true,
+                discount::Reading::Found(value, until) => {
+                    let found = |value: String| Some(suggestion(value, line, page.number));
+                    let fields = &mut own.details.fields;
+                    fields.insert(Field::Discount, found(value.text()));
+                    fields.insert(Field::DiscountDate, found(until.to_string()));
+                }
+            }
+            result.merge_discount(&mut own);
+        }
         for (line, pairs) in invoice_lines(page).zip(&pairs) {
             let text = line.text.trim();
             if text.is_empty() {

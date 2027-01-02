@@ -119,6 +119,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.documents.clear();
         state.missed_mails.clear();
         state.mail_reminders.clear();
+        state.payment_files.clear();
         state.runs.clear();
         state.last_scheduled_run = None;
         for integration in &mut state.integrations {
@@ -188,6 +189,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             org.vat_number.clear();
             org.skip_before.clear();
             org.export_pattern = Default::default();
+            org.payment_accounts.clear();
             org.payment_ocr = Default::default();
             org.ocr_page_usage.clear();
         }

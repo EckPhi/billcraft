@@ -7,6 +7,8 @@ use crate::financial::link::State as Posting;
 pub struct Due {
     /// Why nothing should be paid now.
     pub stop: Option<&'static str>,
+    /// Nothing is left to pay, or never was. Otherwise `stop` is something to clear up.
+    pub settled: bool,
     /// What the ERP still has open.
     pub open: Option<Money>,
     /// The total in the ERP, if it reports what is open.
@@ -51,6 +53,7 @@ fn judge(link: Option<&link::Link>, view: Option<&PaymentView>) -> Due {
         _ => None,
     };
     if due.stop.is_some() {
+        due.settled = due.stop != Some(UNCLEAR);
         return due;
     }
     let exact = |money: Option<&Money>| money.and_then(Exact::of);
@@ -69,6 +72,7 @@ fn judge(link: Option<&link::Link>, view: Option<&PaymentView>) -> Due {
             (Some(open), Some(left)) if above(open, left) => Some(UNCLEAR),
             _ => None,
         };
+        due.settled = open.is_none();
         let total = exact(Some(&settled.total));
         due.part = open
             .zip(total)

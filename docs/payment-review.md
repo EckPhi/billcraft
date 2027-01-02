@@ -406,6 +406,39 @@ BillCraft says that it could not compare the account. If BillCraft
 does not know whether the invoice is paid, for example without an ERP, the code is still offered with a warning. A code has
 room for either the structured reference or the remittance text. If both are saved, it has the reference.
 
+## Pay several invoices at once
+
+**Pay Invoices** lists the accepted invoices that are saved as **Transfer** and not yet paid, sorted by the next deadline.
+Choose invoices, the account that pays and the execution date, and check the total. **Create file** then saves and
+downloads one SEPA credit transfer file (pain.001). Upload it to your online banking and approve it there.
+
+BillCraft creates the file itself and never sends it to a bank. An invoice in a file does not count as paid. Only the ERP
+reports payments. Creating a file, taking it back and changing the accounts need the right to edit, and
+only a person in the web interface can do it, no key or program.
+
+- **Same rules as the QR code.** An invoice that could not have a [QR code to pay](#qr-code-to-pay) cannot be in a file
+  either, and **Left out** says why. So only confirmed IBANs get into a file, and never while it is open which IBAN is
+  right, or whether the invoice is a duplicate. If the ERP has less open than the saved amount, the file has the lower
+  amount. Warnings, such as a vendor without a saved IBAN, are shown in the list. **Choose all** skips these invoices. If
+  you choose one yourself, you have to confirm that you checked it.
+- **What you saw is what you get.** If the payee, IBAN, amount or a warning changed since the list was loaded, BillCraft creates no
+  file and shows the list again.
+- **Cash discount.** BillCraft reads a clear cash discount ("3 % Skonto bis 12.12.2026", "2 % within 10 days") and e-invoice
+  data. If the text is not clear, for example with two steps or for a part of the invoice, the field stays empty
+  and the invoice says so. You can enter a percentage or an amount and its last day under **Edit**. The list shows the last day and the lower
+  amount and uses it if the execution date is not later. You can choose the full amount instead. There is no discount if a part of the
+  invoice is already paid. The discount only lowers the amount in the file. Book the difference in the ERP, or the invoice stays
+  partly paid there. An invoice that was accepted without saving the discount, for example with an earlier version, says so in the list.
+- **Only once.** An invoice in a file is marked with its date, **Choose all** skips it, and paying it again needs your confirmation.
+  If you did not upload a file, choose **Not uploaded** to take it back. Delete it at the bank first if it is already
+  there. The QR code of an invoice in a file warns you too.
+- **Execution date.** Weekends and bank holidays of the European payment system are refused, because banks don't transfer
+  on these days.
+- **File version.** Each account has its own. The default is pain.001.001.09 from 2019. If your bank refuses it,
+  choose pain.001.001.03 from 2009 under **Edit accounts**. Both are checked against the official format, but not every bank
+  accepts every detail, so start with one small invoice.
+- **Letters.** The file has only letters that every bank accepts, such as "ae" for "ä" and "e" for "é".
+
 ## Customize the Mistral invoice template
 
 Install Mistral OCR and open its settings under **Settings → Plugins → Text recognition**, then open
