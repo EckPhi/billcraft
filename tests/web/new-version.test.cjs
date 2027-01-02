@@ -210,6 +210,19 @@ test('a new server can use its own sign-in page, and needs a name', () => {
   assert.equal(el.setup.hidden, true);
 });
 
+test('the popup closes when the app has finished it, also after another click', () => {
+  const { el, submit, reply } = setupPopup({ lock: 'touch_id', lock_on: true });
+  el['add-server'].onclick();
+  Object.assign(el.url, { value: office.url });
+  el.name.value = 'Office';
+  reply(submit(), { server: office });
+  el['setup-page'].onclick();
+  const finish = submit();
+  el['setup-back'].onclick();
+  reply(finish, { finished: true });
+  assert.deepEqual([el.setup.hidden, el.header.inert], [true, false]);
+});
+
 test('the lock is only offered once, and not on a computer that cannot ask', () => {
   for (const state of [{ lock: null }, { lock: 'windows_hello', lock_on: false }]) {
     const { window, sent, submit, reply } = setupPopup(state);

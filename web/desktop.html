@@ -355,9 +355,10 @@ window.setup = reply => {
     if (!setup && !state.locked) openSetup({ step: "sign-in", again: true, ...reply.again });
     return;
   }
+  // The app has already closed the popup, also if this answers an older attempt.
+  if (reply.finished) { if (setup) closeSetup(true); return; }
   if (!setup || reply.attempt !== attempts) return;
-  if (reply.finished) closeSetup(true);
-  else if (reply.server) {
+  if (reply.server) {
     setup.server = reply.server;
     if (setup.id) { send({ action: "save", id: setup.id, name: setup.name, url: reply.server.url }); closeSetup(); }
     else if (reply.server.protected) showStep("sign-in"); else signedIn();

@@ -803,7 +803,8 @@ pub fn run(
                                     Err(error) => return refuse(&error.to_string()),
                                 },
                             };
-                            if let Some(on) = finish.lock { profiles.set_lock(on); }
+                            // Turning an active lock off needs an answer, which this popup does not ask for.
+                            if let Some(on) = finish.lock.filter(|on| *on || profiles.lock_on.is_none()) { profiles.set_lock(on); }
                             signed_in = None;
                             own_page = finish.sign_in.is_none().then(|| finish.url.clone());
                             generation += 1;
