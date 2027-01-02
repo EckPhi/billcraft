@@ -415,7 +415,13 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         "source": source, "file": "plugins-v2/billcraft-paperless.zip",
         "version": paperless_version, "sha256": paperless_release["sha256"],
     });
-    let (status, installed) = call(&router, Method::POST, "/api/plugins/install", install).await?;
+    let (status, installed) = call(
+        &router,
+        Method::POST,
+        "/api/plugins/install",
+        install.clone(),
+    )
+    .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(installed["id"], paperless_id);
     store.read(|state| {
@@ -427,6 +433,17 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
         *fixture.requests.lock().unwrap(),
         [URL, &index_bundle, paperless_url, &paperless_bundle]
     );
+    // Another organization gets the same release without downloading it again.
+    store.update(|state| {
+        let mut other = state.organizations[0].clone();
+        other.id = "other".into();
+        state.organizations.push(other);
+    });
+    let request = serde_json::from_value(install)?;
+    let copy = crate::plugin_store::install_selected(&store, "other", request).await?;
+    assert_eq!(copy.id, paperless_id);
+    assert_eq!(fixture.requests.lock().unwrap().len(), 4);
+    store.update(|state| state.organizations.truncate(1));
 
     let preview_base = "/api/plugins/billcraft-lexware/preview?operation=update";
     let stale = format!(

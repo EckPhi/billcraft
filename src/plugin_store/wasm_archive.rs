@@ -6,6 +6,7 @@ use std::io::{Cursor, Read};
 pub const MAX_MODULE: usize = 1024 * 1024;
 const MAX_MANIFEST: usize = 64 * 1024;
 
+#[derive(Clone)]
 pub struct Package {
     pub definition: Value,
     pub module: Vec<u8>,

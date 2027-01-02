@@ -1034,9 +1034,8 @@ pub async fn install_selected(
             .compatible(&catalog_index::host_version())
             .context("No compatible official plugin release")?;
         release.ensure_selected(request.version.as_deref(), request.sha256.as_deref())?;
-        let client = store.official_plugins.client()?;
         (
-            plugin.download(&client, release).await?,
+            store.official_plugins.package(plugin, release).await?,
             release.location().to_owned(),
         )
     } else {
@@ -1559,8 +1558,7 @@ async fn preview_official(
         .update(&installed.version)
         .context("There is no compatible update")?;
     release.ensure_selected(version, sha256)?;
-    let client = store.official_plugins.client()?;
-    let package = plugin.download(&client, release).await?;
+    let package = store.official_plugins.package(plugin, release).await?;
     let mut diff = String::new();
     append_diff(
         "",
