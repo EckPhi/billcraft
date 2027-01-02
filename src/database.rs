@@ -617,6 +617,7 @@ fn migrate(db: &mut Connection) -> Result<()> {
     tx.execute_batch(crate::people::SCHEMA)?;
     crate::people::migrate(&tx)?;
     tx.execute_batch(crate::people::devices::SCHEMA)?;
+    tx.execute_batch(crate::people::sign_ins::SCHEMA)?;
     tx.execute_batch(crate::payment::key::SCHEMA)?;
     crate::financial::link::storage::migrate(&tx)?;
     if version < 10 {

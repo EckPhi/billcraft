@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 const HOME: &str = "https://billcraft.example.com";
 
 /// A device that holds one passkey and answers like a browser.
-struct Device {
+pub(super) struct Device {
     key: SigningKey,
     person: String,
     uses: u32,
@@ -104,7 +104,7 @@ impl Server {
             .await
     }
 
-    async fn add_passkey(&self, cookie: &str) -> Device {
+    pub(super) async fn add_passkey(&self, cookie: &str) -> Device {
         let start = "/api/account/passkeys/start";
         let started = self
             .post_from(HOME, cookie, start, json!({"password": PASSWORD}))

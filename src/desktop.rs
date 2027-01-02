@@ -315,6 +315,8 @@ pub fn run(
     let mut toolbar_context = WebContext::new(Some(context_dir.clone()));
     let mut context = WebContext::new(Some(context_dir));
     let content_builder = WebViewBuilder::new_with_web_context(&mut context)
+        // The sign-in page then offers to stay signed in, and the list of devices names the app.
+        .with_initialization_script("window.billcraftDesktopApp = true")
         .with_navigation_handler(move |url| {
             if is_built_in(&url) || within_instance(&navigation_base.borrow(), &url) {
                 true

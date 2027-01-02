@@ -100,11 +100,20 @@ pub(super) async fn sign_in_start(State(web): S, headers: HeaderMap) -> ApiResul
 pub(super) struct SignInAnswer {
     id: String,
     answer: AuthenticationResponse,
+    #[serde(flatten)]
+    browser: Browser,
 }
 
-pub(super) async fn sign_in(State(web): S, Json(body): Json<SignInAnswer>) -> Response {
+pub(super) async fn sign_in(
+    State(web): S,
+    headers: HeaderMap,
+    Json(body): Json<SignInAnswer>,
+) -> Response {
     match passkey_person(&web, &body) {
-        Ok(Some(person)) => signed_in(&web, Some((person.id, person.stamp)), true),
+        Ok(Some(person)) => {
+            let person = Some((person.id, person.stamp));
+            signed_in(&web, &headers, &body.browser, person, true)
+        }
         Ok(None) => wrong_password("This passkey does not sign in here").await,
         Err(error) => {
             eprintln!("Could not check a passkey: {error:#}");

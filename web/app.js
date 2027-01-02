@@ -6945,12 +6945,13 @@ function accountPage() {
       await api("PUT", "/api/account/password", { current: current.value, new: next.value });
       for (const input of [current, next, again]) input.value = "";
       toast(tr("Password changed. Your other devices have to sign in again."));
+      $(".sign-in-places")?.refresh().catch(fail);
     } catch (error) { fail(error); } finally { change.disabled = false; }
   } }, tr("Change password"));
   body.append(h("div", { class: "rows" }, rowItem(tr("Name"), tr("An administrator can change it."), h("span", {}, person.name)), rowItem(tr("Role"), ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role])), languageRow()),
     h("section", { class: "settings-section" }, h("div", { class: "section-title" }, icon("key"), tr("Password")),
       h("div", { class: "rows" }, rowItem(tr("Current password"), null, current), rowItem(tr("New password"), tr("At least 10 characters."), secretField(next)), rowItem(tr("Repeat the new password"), null, again)),
-      h("div", { class: "row", style: "margin-top:14px" }, change)), ...signInWays(), ownKeys());
+      h("div", { class: "row", style: "margin-top:14px" }, change)), ...signInWays(), signInPlaces(), ownKeys());
   return main;
 }
 
@@ -7026,7 +7027,7 @@ async function newPasskey(options) {
     excludeCredentials: (options.excludeCredentials || []).map((key) => ({ ...key, id: toBytes(key.id) })) });
   return { response, transports: response.getTransports?.() || [] };
 }
-async function signInWithPasskey() {
+async function signInWithPasskey(browser) {
   const send = async (path, body) => {
     const reply = await fetch(instancePath(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await reply.json().catch(() => null);
@@ -7036,7 +7037,7 @@ async function signInWithPasskey() {
   const { id, options } = await send("/api/login/passkey/start", {});
   const key = await askDevice("get", { ...options, challenge: toBytes(options.challenge) });
   const { authenticatorData, clientDataJSON, signature, userHandle } = key.response;
-  await send("/api/login/passkey", { id, answer: { id: toText(key.rawId), authenticatorData: toText(authenticatorData), clientDataJSON: toText(clientDataJSON),
+  await send("/api/login/passkey", { ...browser, id, answer: { id: toText(key.rawId), authenticatorData: toText(authenticatorData), clientDataJSON: toText(clientDataJSON),
     signature: toText(signature), userHandle: userHandle ? toText(userHandle) : null } });
 }
 
@@ -7090,6 +7091,8 @@ async function codesDialog(saved) {
 function signInWays() {
   const passkeys = h("div", { class: "rows" }), codes = h("div", { class: "rows" });
   const load = async () => {
+    // A change here can end sign-ins. Only the account page lists them.
+    $(".sign-in-places")?.refresh().catch((error) => { if (!error.data?.needsSecondStep) fail(error); });
     const found = await api("GET", "/api/account/devices");
     const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch((error) => { if (!error.data?.needsSecondStep) fail(error); }); return reply; };
     // What is left after one of them is gone. Administrators never get by with the password alone.
@@ -7109,6 +7112,28 @@ function signInWays() {
   queueMicrotask(() => load().catch(fail));
   return [h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Passkeys")), passkeys),
     h("section", { class: "settings-section", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Second step after the password")), codes)];
+}
+
+/** Where the person is signed in. They can sign out their other devices from here. */
+function signInPlaces() {
+  const list = h("div", { class: "rows", "aria-live": "polite" });
+  const others = h("button", { class: "btn sm danger", hidden: true, onclick: () => confirmBox(tr("Sign out all other devices"), tr("You stay signed in here. Everywhere else, you have to sign in again."), tr("Sign out"), () => end("/api/account/sign-ins")) }, tr("Sign out all other devices"));
+  const load = async () => {
+    const found = await api("GET", "/api/account/sign-ins");
+    others.hidden = found.length < 2;
+    list.replaceChildren(...found.map((place) => {
+      const browser = place.browser === "BillCraft" ? tr("BillCraft app") : place.browser || tr("Unknown browser");
+      const name = place.system ? tr`${browser} on ${place.system}` : browser;
+      const facts = tr`Signed in ${fmtTime(place.created_at)} · Last used ${fmtTime(place.used_at)}`;
+      return rowItem(name, place.stay ? facts : tr`${facts} · Until the browser closes`, place.current ? h("span", { class: "badge green" }, tr("This device"))
+        : h("button", { class: "btn sm danger", "aria-label": tr`Sign out ${name}`, onclick: (event) => { event.target.disabled = true; end(`/api/account/sign-ins/${encodeURIComponent(place.id)}`).catch(fail); } }, tr("Sign out")));
+    }));
+  };
+  const end = async (path) => { try { await api("DELETE", path); toast(tr("Signed out")); } finally { await load(); } };
+  const section = h("section", { class: "settings-section sign-in-places", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Signed-in devices"), h("span", { class: "spacer" }), others), list);
+  // `signInWays` on the same page loads it, and again after each change.
+  section.refresh = load;
+  return section;
 }
 
 /** The settings that an editor can get a right to. The first level is what every editor has. */
@@ -9778,12 +9803,15 @@ function showLogin() {
   const pw = h("input", { type: "password", placeholder: tr("Password"), "aria-label": tr("Password"), autocomplete: "current-password", style: "width:100%;margin:12px 0" });
   // Someone else can sign in here than before.
   const signedIn = () => { S.state = null; start(); };
+  // The window of the desktop app belongs to one person, so it stays signed in unless they say no.
+  const stay = checkbox(tr("Stay signed in"), !!window.billcraftDesktopApp);
+  const browser = () => ({ stay: stay.input.checked, desktop_app: !!window.billcraftDesktopApp });
   let code = null, sending = false;
   const go = async () => {
     if (sending || code && !code.value.trim()) return;
     sending = true;
     try {
-      const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value, code: code?.value }) });
+      const r = await fetch(instancePath("/api/login"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: name?.value || "", password: pw.value, code: code?.value, ...browser() }) });
       if (r.ok) return signedIn();
       const reply = await r.json();
       if (!reply.needsCode || code) throw new Error(serverText(reply.error) || tr("Login Failed"));
@@ -9797,13 +9825,13 @@ function showLogin() {
   };
   const passkey = account.passkeys && passkeysWork() ? h("button", { class: "btn", style: "width:100%;justify-content:center;margin-top:8px", onclick: async () => {
     passkey.disabled = true;
-    try { await signInWithPasskey(); signedIn(); } catch (e) { fail(e); } finally { passkey.disabled = false; }
+    try { await signInWithPasskey(browser()); signedIn(); } catch (e) { fail(e); } finally { passkey.disabled = false; }
   } }, icon("key"), tr("Sign in with a passkey")) : null;
   const enter = (e) => { if (e.key === "Enter") go(); };
   name?.addEventListener("keydown", enter);
   pw.addEventListener("keydown", enter);
   const hint = h("div", { class: "muted small" }, !name ? tr("Enter the password of this server.") : account.serverPassword ? tr("Enter your name and password. To create a new administrator, leave the name empty and enter the password of this server.") : tr("Enter your name and password."));
-  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("Welcome to BillCraft")), hint, name, pw, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, tr("Sign in")), passkey, languageChoice({ style: "margin-top:16px" }))));
+  showInsteadOfPage(h("div", { class: "login" }, h("div", { class: "card" }, h("img", { src: iconUrl(), alt: "" }), h("h2", {}, tr("Welcome to BillCraft")), hint, name, pw, stay, h("button", { class: "btn primary", style: "width:100%;justify-content:center", onclick: go }, tr("Sign in")), passkey, languageChoice({ style: "margin-top:16px" }))));
   (name || pw).focus();
 }
 
@@ -9815,10 +9843,12 @@ async function refreshLogin() {
   const field = (label) => $(`.login input[aria-label="${label}"]`);
   if (field(tr("Code"))) return;
   const typed = [tr("Name"), tr("Password")].map((label) => [label, field(label)?.value]);
+  const stays = $(".login .check input")?.checked;
   account = { ...account, ...now };
   loginVisible = false;
   showLogin();
   for (const [label, value] of typed) if (value && field(label)) field(label).value = value;
+  if (stays !== undefined && $(".login .check input")) $(".login .check input").checked = stays;
 }
 
 /** Someone entered the server password, which only creates an administrator. */

@@ -123,7 +123,7 @@ pub(super) fn needs_code(db: &Connection, person: &str) -> Result<bool> {
 }
 
 /// Administrators with a passkey or codes, in the table `people`.
-const SECURED: &str = "role = 'admin' AND (id IN (SELECT person FROM person_passkeys)
+pub(super) const SECURED: &str = "role = 'admin' AND (id IN (SELECT person FROM person_passkeys)
     OR id IN (SELECT person FROM person_codes))";
 
 fn has_secured(db: &Connection) -> Result<bool> {

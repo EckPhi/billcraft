@@ -1,19 +1,7 @@
 //! Who sends a request, and what that person may do.
 use super::*;
-use crate::people::{Person, Role};
+use crate::people::{sign_ins::SignedIn, Person, Role};
 use axum::http::{HeaderValue, Method};
-
-/// How long a sign-in lasts, in the browser and on the server.
-pub(super) const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
-
-pub(super) struct Session {
-    /// The ID and stamp of the person. None if someone entered the server password, and has no
-    /// sign-in of their own yet.
-    pub person: Option<(String, String)>,
-    /// Whether the person used a passkey or a code, or set one up since.
-    pub second_step: bool,
-    pub since: Instant,
-}
 
 /// Slows down guessing.
 pub(super) struct Slowdown {
@@ -188,6 +176,7 @@ const READER: Routes = &[
             "/api/credit-links/{}",
             "/api/supplier-providers",
             "/api/account/devices",
+            "/api/account/sign-ins",
             "/api/account/keys",
             "/api/v1/invoices",
             "/api/v1/payments",
@@ -218,7 +207,14 @@ const READER: Routes = &[
             "/api/account/keys/{}",
         ],
     ),
-    ("DELETE", &["/api/account/keys/{}"]),
+    (
+        "DELETE",
+        &[
+            "/api/account/keys/{}",
+            "/api/account/sign-ins",
+            "/api/account/sign-ins/{}",
+        ],
+    ),
 ];
 const EDITOR: Routes = &[
     (
@@ -460,19 +456,15 @@ pub(super) fn caller(
     if !protected(web).map_err(failed)? {
         return Ok(Some(Caller::Server));
     }
-    let (person, second_step) = {
-        let mut sessions = web.sessions.lock().unwrap();
-        let Some(token) = session_cookie(headers) else {
-            return Ok(None);
-        };
-        let Some(session) = sessions.get(&token) else {
-            return Ok(None);
-        };
-        if session.since.elapsed().as_secs() >= SESSION_SECONDS {
-            sessions.remove(&token);
-            return Ok(None);
-        }
-        (session.person.clone(), session.second_step)
+    let Some(token) = session_cookie(headers) else {
+        return Ok(None);
+    };
+    let Some(SignedIn {
+        person,
+        second_step,
+    }) = web.app.store.signed_in(&token).map_err(failed)?
+    else {
+        return Ok(None);
     };
     match person {
         None => {

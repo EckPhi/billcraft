@@ -29,7 +29,8 @@ function harness() {
       focus() { document.activeElement = this; },
       keydown(key) { return listeners.keydown({ key }); },
     };
-    if (tag === 'input') inputs.push(el);
+    if (attrs.type === 'checkbox') context.stay = Object.assign(el, { checked: attrs.checked });
+    else if (tag === 'input') inputs.push(el);
     return el;
   };
   return { context, inputs, timers, requests, root };
@@ -208,4 +209,22 @@ test('the language of a person and of the browser come together', async () => {
   vm.runInContext('S.ui.inboxInvoiceDrafts.set("org/invoice", {})', app.context);
   assert.equal((await choose())[0], 0, 'unsaved changes are not dropped without a question');
   assert.equal(asked.length, 1);
+});
+
+test('the sign-in page sends whether to stay signed in, and the desktop app stays by default', async () => {
+  for (const desktop of [false, true]) {
+    const app = harness();
+    if (desktop) app.context.window.billcraftDesktopApp = true;
+    const sent = [];
+    app.context.fetch = (path, options) => { sent.push(JSON.parse(options.body)); return new Promise(() => {}); };
+    app.context.showLogin();
+    const [password] = app.inputs, { stay } = app.context;
+    assert.equal(stay.checked, desktop);
+    stay.checked = true;
+    password.value = 'secret';
+    password.keydown('Enter');
+    await new Promise(setImmediate);
+    assert.equal(sent[0].stay, true);
+    assert.equal(sent[0].desktop_app, desktop);
+  }
 });
