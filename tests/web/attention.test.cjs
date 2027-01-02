@@ -51,6 +51,28 @@ test('a missing invoice leads to the vendor, but only for people who can edit it
   assert.equal(button(missing(), 'Edit vendor'), undefined);
 });
 
+test('a payment reminder names its email and payment, and a person can correct it', async () => {
+  const { context } = harness();
+  const answers = [];
+  let reloads = 0;
+  context.fail = (error) => { throw error; };
+  context.answerReminder = async (id, answer) => { answers.push([id, { ...answer }]); };
+  context.chooseReminderInvoices = (reminder) => answers.push(['choose', reminder.id]);
+  const reminder = { id: 'r1', document: 'p1', certainty: 'certain', invoices: [{ id: 'a', number: 'A-1' }], subject: 'Mahnung' };
+  const row = (extra) => context.issueRow(issue({ id: 'payment_reminder:r1', kind: 'payment_reminder', amount: null, due: '2026-12-15', detail: 'On 2026-12-01 the vendor sent a payment reminder',
+    payment: 'It was paid on 2026-11-30 according to the ERP', reminder: { ...reminder, ...extra } }), actions.decide, async () => { reloads += 1; });
+  assert.match(text(row()), /Acme.*sent a payment reminder.*It was paid on.*Email: Mahnung.*pay by 2026-12-15/);
+  assert.equal(button(row(), 'Open reminder').attrs.href, '/api/documents/p1/pdf');
+  assert.ok(!button(row(), 'It is a payment reminder'));
+  button(row(), 'Change invoices…').attrs.onclick();
+  await button(row({ certainty: 'question' }), 'It is a payment reminder').attrs.onclick();
+  await button(row(), 'Not a payment reminder').attrs.onclick();
+  assert.deepEqual(answers, [['choose', 'r1'], ['r1', { is_reminder: true }], ['r1', { is_reminder: false }]]);
+  assert.equal(reloads, 2);
+  assert.ok(button(row({ invoices: [], document: null }), 'Choose invoice…'));
+  assert.ok(!button(row({ document: null }), 'Open reminder'));
+});
+
 test('a key that expires leads to the page of its plugin', () => {
   const { context } = harness();
   context.pluginSetupPath = (id) => '#/settings/plugin/' + id;

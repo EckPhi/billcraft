@@ -191,13 +191,13 @@ pub fn stop_accept(doc: &mut Document) {
 }
 
 /// Only the letters and digits, because spaces and dashes are often lost.
-fn key(number: &str) -> String {
+pub(crate) fn key(number: &str) -> String {
     let known = number.chars().filter(|c| c.is_alphanumeric());
     known.flat_map(char::to_uppercase).collect()
 }
 
 /// The numbers of a document: the saved one, and the one in the PDF if it counts.
-fn numbers(doc: &Document) -> impl Iterator<Item = &str> {
+pub(crate) fn numbers(doc: &Document) -> impl Iterator<Item = &str> {
     let read = doc
         .same_invoice
         .as_ref()

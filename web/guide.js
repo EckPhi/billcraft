@@ -39,6 +39,8 @@ const newStops = () => [
     text: tr("With your own key, a program works in your name. You choose what it may do.") },
   { version: "2.17.0", when: can("admin") && S.state.passwordProtected, path: "#/settings/people", mark: () => firstShown(".page .rows"), title: tr("More rights for editors"),
     text: tr("An editor can get rights to single settings, such as tags or integrations, without becoming an administrator.") },
+  { version: "2.18.0", path: "#/attention", mark: () => firstShown(".page-head"), title: tr("Reminders from your vendors"),
+    text: tr("BillCraft recognizes payment reminders in emails and lists them here with their invoice. Settings → Notifications can send you a message about them.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */

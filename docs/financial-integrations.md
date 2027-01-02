@@ -459,7 +459,7 @@ The `data` of `find_vendors`:
 - `version` rises only with a change that an ERP module could misunderstand. The ERP must ignore sections and fields that it does not know, and show an unknown `kind` in a general way.
 - `count` is complete. `entries` holds the first 50.
 - `id` stays the same while the entry is open, and is unique in its section.
-- `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `vendor_sync`, `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_unknown`, `type_question`, `same_invoice`, `higher_price`, `missing_tag`, `missing_pdf`, `missing_total`, `missing_invoice`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
+- `kind` is `review` in the Inbox, `erp_sync` for ERP records, and one of these for issues: `vendor_sync`, `overdue`, `partly_paid`, `no_due_date`, `overpaid`, `payment_reminder`, `payment_unknown`, `type_question`, `same_invoice`, `higher_price`, `missing_tag`, `missing_pdf`, `missing_total`, `missing_invoice`, `export_failed`, `monthly_export`, `bank_data`, `collection` or `plugin_missing`.
 - `title` is the vendor, or else the name of the export destination, integration or plugin. `invoice_number` is the file name if there is no number yet. `month` belongs to a monthly export. `amount` is the total in the Inbox, and the open or overpaid amount of an issue. Everything except `id`, `kind`, `count` and `entries` can be null.
 - `url` starts with http or https and contains no credential. It is null without an address. For `bank_data` it opens the list.
 

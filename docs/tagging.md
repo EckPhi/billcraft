@@ -246,7 +246,8 @@ the reply contains bank data.
 #### Open issues
 
 **Open Issues** in the main menu lists everything that needs a person: unpaid, partly paid and
-overpaid invoices, missing tags, PDFs and totals, regular invoices that did not arrive, failed exports, months that wait for a review, ERP keys that expire soon, ERP records
+overpaid invoices, missing tags, PDFs and totals, regular invoices that did not arrive, payment
+reminders from vendors, failed exports, months that wait for a review, ERP keys that expire soon, ERP records
 that need a decision, bank data that is not recent, and integrations that could not collect. It is
 calculated from the current data each time, so a solved issue disappears by itself.
 
@@ -257,6 +258,9 @@ calculated from the current data each time, so a solved issue disappears by itse
   known. **Settings → General → Days until
   overdue** adds days to that.
 - A **missing invoice** is one that a vendor usually sends and that did not arrive, see below.
+- A **payment reminder** is an email in which a vendor asks for money, see
+  [Payment reminders](payment-review.md#payment-reminders). If the ERP reports its invoice as paid, the issue says so with
+  the booking date, because the two may have crossed. It stays until somebody acknowledges or ignores it.
 - **Acknowledge** says that somebody knows about an issue. **Ignore** needs a reason and also leaves
   the amount out of the totals. Both apply until something about the issue changes, for example the
   open amount or the reason of a failure. A decision also ends when the issue is solved. BillCraft
@@ -319,6 +323,7 @@ hour of the day.
   later once a day. If some of its issues are solved by then, the shorter message gets a new `id`.
   Newer issues wait for the next message. If nobody can tell whether a message arrived, for example
   after an error 500 or 502 of a webhook or service, only you can send it again.
+- **Payment reminders** tells about reminders from your vendors. Like all kinds, it is off until you turn it on.
 - **Backups** tells about a [scheduled backup](setup.md#scheduled-backups) that failed or is overdue. All organizations share
   one schedule, so turn this on for one of them.
 - A restored installation sends nothing until you save these settings again.

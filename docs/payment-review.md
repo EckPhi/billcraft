@@ -41,6 +41,27 @@ numbers, is treated like this:
 The Inbox shows which decision was used. To see or remove the decisions, open the vendor under **Vendors**. They count
 only for this vendor and stay on your computer.
 
+### Payment reminders
+
+A payment reminder is no invoice, but you should know about it. BillCraft recognizes one in German and English, as a PDF
+or as the text of an email, and lists it under **Open Issues**. It is never accepted, exported or sent to the ERP.
+
+- **Its invoice.** BillCraft links it to the invoice of the same vendor with the number that the reminder names. Several
+  invoices are possible. If the invoice is not in BillCraft, the issue says so, because then the invoice itself is missing.
+  If no link is clear, choose **Choose invoice…**.
+- **Level, fee and new deadline** appear if the reminder prints them clearly. Otherwise they stay empty. A period such as
+  “within 7 days” gives no date. A fee does not change the amount of the invoice.
+- **Already paid?** If the ERP reports the invoice as paid, the issue says so with the booking date.
+- **Not clear?** Then the issue asks you. Answer **It is a payment reminder** or **Not a payment reminder**. For a PDF, you
+  can also choose **It is an invoice** in the Inbox.
+
+The invoice shows its reminders too. To hear about them, turn on **Payment reminders** under **Settings →
+Notifications**. An answer to a reminder is not one, so BillCraft leaves out emails whose subject starts with “Re:” or “AW:”.
+PDFs that you upload are not checked for reminders. Emails from before this version are only read after **Read emails
+again**, but PDFs in the Inbox that BillCraft already took for a reminder are listed right away.
+
+### When this happens
+
 Auto Accept therefore starts a moment after an email arrives, once the text is read. Nothing is deleted. A credit
 note counts as an invoice here, unless its e-invoice data says that it is a credit note.
 

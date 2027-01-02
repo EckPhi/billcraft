@@ -33,6 +33,7 @@ mod mcp_tests;
 mod missing_totals;
 mod notifications;
 mod payment;
+mod payment_reminders;
 #[cfg(test)]
 mod payment_tests;
 mod people;
@@ -559,6 +560,18 @@ fn router_with_rescue(
         .route(
             "/api/integrations/{id}/test-invoices",
             get(test_invoices::results).delete(test_invoices::delete),
+        )
+        .route(
+            "/api/documents/{id}/payment-reminders",
+            get(payment_reminders::of_document),
+        )
+        .route(
+            "/api/payment-reminders/{id}/choices",
+            get(payment_reminders::choices),
+        )
+        .route(
+            "/api/payment-reminders/{id}",
+            post(payment_reminders::answer),
         )
         .route("/api/missed-mails", get(missed_mails))
         .route("/api/missed-mails/{id}/dismiss", post(missed_mail_dismiss))
@@ -1728,6 +1741,7 @@ async fn org_delete(State(web): S, Path(id): Path<String>) -> ApiResult {
             s.vendors.retain(|v| v.org_id != id);
             s.integrations.retain(|i| i.org_id != id);
             s.missed_mails.retain(|mail| mail.org_id != id);
+            s.mail_reminders.retain(|mail| mail.org_id != id);
             s.destinations.retain(|d| d.org_id != id);
             s.tags.retain(|t| t.org_id != id);
             s.tag_groups.retain(|g| g.org_id != id);
@@ -2035,6 +2049,17 @@ async fn docs_status(
             docs.cloned().collect()
         });
         check_automatic_accept(&web, &docs)?;
+    }
+    let reminder = b.status == DocStatus::Accepted
+        && web.app.store.read(|s| {
+            let mut docs = s.documents.iter().filter(|doc| b.ids.contains(&doc.id));
+            docs.any(crate::payment_reminder::refuses_accept)
+        });
+    if reminder {
+        return Err(err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "This is a payment reminder. If it is an invoice, choose “It is an invoice” first",
+        ));
     }
     web.app
         .store

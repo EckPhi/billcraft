@@ -801,6 +801,9 @@ async fn questions(client: &ApiClient, all: bool) -> Result<Output> {
             about.join(" "),
             str_of(&issue["detail"])
         );
+        if let Some(payment) = issue["payment"].as_str() {
+            text += &format!(". {payment}");
+        }
     }
     Ok(Output {
         value: json!({ "questions": issues }),
