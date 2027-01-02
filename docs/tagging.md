@@ -46,6 +46,37 @@ If your organization uses an ERP connection, **Settings → ERP Mappings** links
 and can exclude invoices with a tag, for example *Private*. See
 [Mappings and preview](financial-integrations.md#mappings-and-preview). Exports ignore both.
 
+### Dividing an invoice
+
+Some invoices belong to several tags of one group, for example an insurance for two houses. In the
+invoice, choose **Divide…** in the list of the group. Tick the tags and enter a percentage or an
+amount for each one, or use **Equal parts**. The dialog shows what each part is before you save.
+
+- The shares apply to the whole invoice, not to single line items. They have to add up to 100 %, or
+  to the total. A percentage has at most two decimal places. An invoice can be divided by one group,
+  and by one tag at most in each of the others.
+- The total and each tax are divided. Each part is the rounded sum of the shares up to it, minus the
+  one before, in the order of the tags. So the parts always add up, and none is a cent or more
+  away from its exact value. The net amount of a part is its total without its taxes.
+- If you entered amounts and the total changes later, BillCraft shows a warning and neither sends nor exports
+  the invoice by month until you divide it again. Percentages apply to the new total.
+- **Save these shares for other invoices** keeps percentages under a name. You find them under
+  **Settings → Tags → Saved shares**, and a tagging rule can divide invoices by them. Each
+  invoice has its own copy, so a later change applies only to new invoices. For older ones that a
+  rule divided, use **Re-evaluate invoice tags**.
+- Choosing a single tag in the group ends the division. A tag or group that divides an invoice, or
+  that saved shares use, cannot be deleted.
+- A credit note is divided in the same way.
+
+In the ERP, a divided invoice is one record with its parts, see
+[Mappings and preview](financial-integrations.md#mappings-and-preview). In folder patterns, its group is
+called `Shared`. Exporters get all tags of the shares.
+
+`POST /api/documents/{id}/shares` takes `basis` (`percent` or `amount`) and `parts`, a list of
+`{tag, share}`, or the ID of saved shares as `saved`. With `"dry_run": true` it only returns the parts.
+`POST /api/saved-shares` and `PATCH` or `DELETE /api/saved-shares/{id}` take `name` and `parts`. `GET /api/tags`
+returns them as `shares`.
+
 ### Finding invoices by tag
 
 The invoice list filters by the tags invoices show, after rules and your changes are combined:
@@ -188,7 +219,12 @@ which repeats on each line. `other_months` names the other months with a confirm
 same invoice at the time of the export, so a later payment in another month leads to a correction. The manifest is written last, so a month folder without one
 is not finished. Export it again to complete it.
 
-The last column, `document_type`, is `invoice` or `credit_note`. For a credit note, `allocated_amount` and
+A [divided invoice](#dividing-an-invoice) is in the folder `Shared`, once. The manifest has one line for each payment and tag,
+with the part of the tag in `allocated_amount` and `bank_amount`, so you can still add them up. Several payments of an invoice
+together give exactly its parts. If a package has such an invoice, a last column `payment_amount` has the whole
+payment, which repeats on each of its lines.
+
+The column `document_type` is `invoice` or `credit_note`. For a credit note, `allocated_amount` and
 `invoice_total` are negative. The column is empty on lines that are not `exported`.
 
 If a supplier's name comes from a company register, `supplier_source` has the credit of the register,
@@ -369,7 +405,10 @@ Webhook exports add a `classification` object while retaining the existing invoi
 - `version`: `1`.
 - `tags`: effective tags as `{id, name, group_id}`; ungrouped tags have `group_id: null`.
 - `groups`: `{id, name, requirement, tag}` for each group in the organization. `tag` is the
-  effective tag object or `null` for an unassigned group.
+  effective tag object or `null` for an unassigned group. A group by which the invoice is divided has
+  `"shared": true` and no `tag`.
+- `shares`, only for a divided invoice: `group_id` and `parts`, each with `tag_id`, `tag`, `percent`, `total`
+  and `net`.
 - `missing_groups`: required-but-empty groups as `{id, name, requirement}`.
 
 Names describe the export-time snapshot; IDs provide stable identity. Hidden automatic choices

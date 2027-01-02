@@ -250,7 +250,13 @@ async fn draft(
                     "The ERP adapter changed. Preview the invoice again.",
                 ));
             }
-            check_capabilities(session, draft.kind, job.candidate.update).await?;
+            check_capabilities(
+                session,
+                draft.kind,
+                !draft.shares.is_empty(),
+                job.candidate.update,
+            )
+            .await?;
         }
         review(store, job, revision).await?;
     }
@@ -266,7 +272,11 @@ async fn draft(
             .map_err(|error| StepFailure::review(original_error(error)))?;
     }
     match ask(session, Request::upsert(draft.clone())).await? {
-        Some(Data::UpsertInvoice(version) | Data::UpsertCreditNote(version)) => {
+        Some(
+            Data::UpsertInvoice(version)
+            | Data::UpsertCreditNote(version)
+            | Data::UpsertDividedInvoice(version),
+        ) => {
             save_draft(job, version);
             Ok(())
         }
@@ -302,6 +312,7 @@ async fn review(store: &Arc<Store>, job: &Job, revision: &str) -> Result<(), Ste
 async fn check_capabilities(
     session: &Session<'_>,
     kind: InvoiceKind,
+    divided: bool,
     update: bool,
 ) -> Result<(), StepFailure> {
     let capabilities = session
@@ -310,10 +321,14 @@ async fn check_capabilities(
         .map_err(StepFailure::from_service)?;
     if matches!(capabilities, Some((Data::Capabilities(operations), _))
         if REQUIRED.iter().all(|op| operations.contains(op))
+            && (!divided || operations.contains(&Operation::UpsertDividedInvoice))
             && (kind.is_invoice() || operations.contains(&Operation::UpsertCreditNote))
             && (!update || operations.contains(&Operation::ReadInvoice)))
     {
         return Ok(());
+    }
+    if divided {
+        return Err(StepFailure::review("The ERP adapter must support divided invoices, draft recovery, original upload and duplicate search."));
     }
     if !kind.is_invoice() {
         return Err(StepFailure::review("The ERP adapter must support credit notes, draft recovery, original upload and duplicate search."));

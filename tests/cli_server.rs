@@ -328,6 +328,49 @@ async fn an_invoice_is_reviewed_without_the_web_page() {
     assert_eq!(saved["details"]["fields"]["subtotal"], "100.00");
     assert_eq!(saved["details"]["tax_breakdown"][0]["tax_amount"], "20.00");
 
+    // The tag of a part cannot be removed, and then nothing else is saved either.
+    let send = async |path: &str, body: Value| -> Value {
+        let request = reqwest::Client::new()
+            .post(format!("{}{path}", server.url))
+            .header("cookie", &cookie)
+            .header("x-org", &org)
+            .json(&body);
+        let reply = request.send().await.unwrap().error_for_status().unwrap();
+        reply.json().await.unwrap()
+    };
+    let group = send("/api/tag-groups", json!({"name": "Flat"})).await["id"].clone();
+    let mut parts = Vec::new();
+    for name in ["North", "South"] {
+        let tag = send("/api/tags", json!({"name": name, "group_id": group})).await;
+        parts.push(json!({"tag": tag["id"], "share": "50"}));
+    }
+    let shares = json!({"basis": "percent", "parts": parts});
+    send(&format!("/api/documents/{id}/shares"), shares).await;
+    let remove = [
+        "invoices",
+        "set",
+        id,
+        "--number",
+        "A-2",
+        "--remove-tag",
+        "north",
+    ];
+    cli.fails(&remove, 2, "rejected");
+    let shown = cli.json(&["invoices", "show", id], 0);
+    assert_eq!(shown["invoice"]["invoice_id"], "A-1");
+    assert_eq!(shown["tags"].as_array().unwrap().len(), 3);
+    // Another tag of the group ends the division.
+    let other = [
+        "invoices",
+        "set",
+        id,
+        "--remove-tag",
+        "north",
+        "--tag",
+        "south",
+    ];
+    assert_eq!(cli.json(&other, 0)["tags"].as_array().unwrap().len(), 2);
+
     let accepted = cli.json(&["invoices", "accept", id], 0);
     assert_eq!(accepted["changed"], 1);
     // Accepting it again is no error, even if a value was removed since.

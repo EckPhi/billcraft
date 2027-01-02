@@ -378,6 +378,11 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
 .tabs button.active { border-color: var(--green); color: var(--fg); font-weight: 600; }
 .pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; background: var(--accent); color: var(--muted-fg); }
 .notice { border: 1px solid var(--amber); background: var(--amber-soft); color: var(--fg); padding: 10px 14px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
+.shares { display: grid; grid-template-columns: minmax(0, auto) auto auto; gap: 2px 14px; justify-content: start; font-size: 13px; margin: 4px 0; }
+.shares .num, .share-rows .num { text-align: right; font-variant-numeric: tabular-nums; }
+.share-rows { display: grid; grid-template-columns: minmax(0, 1fr) 90px auto minmax(70px, auto); gap: 6px 8px; align-items: center; max-height: 45vh; overflow: auto; }
+.share-rows label { display: flex; gap: 8px; align-items: center; font-weight: normal; margin: 0; overflow-wrap: anywhere; }
+.share-rows input[type="text"] { text-align: right; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { border: 1px solid var(--border); border-radius: 99px; padding: 3px 10px; cursor: pointer; background: var(--bg); font-size: 13px; }
 .chip.active { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }

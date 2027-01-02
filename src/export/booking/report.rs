@@ -151,7 +151,13 @@ fn blocks(run: &Run, org: &str) -> Vec<Block> {
                 .join(" "),
             item.vendor.clone(),
             number(item.kind, &item.invoice_number),
-            item.tag.name.clone(),
+            if item.shares.is_empty() {
+                item.tag.name.clone()
+            } else {
+                let parts = item.shares.iter();
+                let parts = parts.map(|part| format!("{}: {}", part.tag.name, money(&part.paid)));
+                parts.collect::<Vec<_>>().join("; ")
+            },
             money(&item.paid),
             item.total.as_ref().map(money).unwrap_or_default(),
             item.other_months.join(" "),

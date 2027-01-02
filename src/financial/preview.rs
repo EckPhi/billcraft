@@ -2,8 +2,9 @@
 //! classification rules as exports, and asks the ERP only what those rules leave open.
 use super::bank::amount::Exact;
 use super::contract::{
-    Data, DateRange, InvoiceDraft, InvoiceKind, InvoiceMatch, InvoiceSnapshot, InvoiceState,
-    MatchBasis, Money, PaymentDetails, RecordKind, Request, Scope, TagMapping, TaxLine,
+    Data, DateRange, DraftShare, InvoiceDraft, InvoiceKind, InvoiceMatch, InvoiceSnapshot,
+    InvoiceState, MatchBasis, Money, PaymentDetails, RecordKind, Request, Scope, TagMapping,
+    TaxLine,
 };
 use super::link;
 use super::mapping::{resolve_tags, resolve_vendor, Choices, Resolution, TagKey};
@@ -148,6 +149,15 @@ pub(super) enum Reason {
     },
     /// The adapter only knows invoices.
     CreditNotesUnsupported,
+    /// The adapter cannot divide an invoice among several records.
+    SharesUnsupported,
+    /// The shares were entered as amounts, and do not add up to the total any more.
+    SharesMismatch,
+    /// How the invoice would be divided in the ERP.
+    Shares {
+        group: String,
+        parts: Vec<ShownShare>,
+    },
     /// Probably a credit note with the wrong type.
     NegativeTotal,
     /// The document may be a credit note, and a person has not decided yet.
@@ -207,6 +217,16 @@ pub(super) enum Reason {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+pub(super) struct ShownShare {
+    tag: String,
+    /// The label of its ERP record, if it has one.
+    record: Option<String>,
+    percent: String,
+    total: Money,
+    net: Option<Money>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(super) struct Existing {
     #[serde(skip_serializing_if = "InvoiceKind::is_invoice")]
     kind: InvoiceKind,
@@ -256,12 +276,22 @@ struct Judged {
     number: String,
     tags: Vec<EffectiveTag>,
     requirements: HashMap<String, (String, Requirement)>,
+    /// The group and the parts, if the invoice is divided and can be sent.
+    shares: Option<(String, Vec<crate::shares::Part>)>,
     findings: Vec<Finding>,
 }
 
 impl Judged {
     fn status(&self) -> Status {
         highest(&self.findings)
+    }
+
+    fn parts(&self) -> &[crate::shares::Part] {
+        self.shares.as_ref().map_or(&[], |(_, parts)| parts)
+    }
+
+    fn divides(&self, tag: &EffectiveTag) -> bool {
+        self.parts().iter().any(|part| part.tag == tag.id)
     }
 }
 
@@ -284,8 +314,13 @@ fn undecided(state: &State, doc: &Document, text: &dyn Fn() -> PdfText) -> Optio
     Some(finding(Reason::UndecidedRules { exclusion }))
 }
 
-/// `credit_notes` says whether the adapter can create them.
-fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> PdfText) -> Judged {
+/// `able` says what the adapter can create.
+fn judge(
+    state: &State,
+    doc: &Document,
+    able: transfer::Able,
+    text: &dyn Fn() -> PdfText,
+) -> Judged {
     let catalog = Catalog::of(state);
     let classification = Classification::of(catalog, doc);
     let mut judged = Judged {
@@ -297,6 +332,7 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
         }),
         number: doc.invoice_id.trim().to_owned(),
         findings: Vec::new(),
+        shares: None,
         requirements: classification
             .groups
             .into_iter()
@@ -343,7 +379,7 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
         }));
         return judged;
     };
-    if kind == InvoiceKind::CreditNote && !credit_notes {
+    if kind == InvoiceKind::CreditNote && !able.credit_notes {
         findings.push(block(Reason::CreditNotesUnsupported));
         return judged;
     }
@@ -380,8 +416,24 @@ fn judge(state: &State, doc: &Document, credit_notes: bool, text: &dyn Fn() -> P
             findings.push(block(Reason::NegativeTotal));
         }
         Some(amount) if known_currency => {
-            if let Err(error) = draft_amounts(doc, kind, &amount, currency) {
-                findings.push(block(error.into()));
+            match (
+                draft_amounts(doc, kind, &amount, currency),
+                catalog.shares(&doc.org_id, &doc.tags),
+            ) {
+                (Err(error), _) => findings.push(block(error.into())),
+                (Ok(_), None) => {}
+                (Ok(_), Some(_)) if !able.shares => {
+                    findings.push(block(Reason::SharesUnsupported));
+                }
+                (Ok((total, _, taxes)), Some(shares)) => {
+                    let parts = shares
+                        .amounts(&total, &taxes)
+                        .filter(|_| shares.problem(Some(&total)).is_none());
+                    match parts {
+                        Some(parts) => judged.shares = Some((shares.group.clone(), parts)),
+                        None => findings.push(block(Reason::SharesMismatch)),
+                    }
+                }
             }
         }
         Some(_) => {}
@@ -503,7 +555,7 @@ fn snapshot(
 ) -> Result<Snapshot, Error> {
     let record = seen_used(db, org, revision)?;
     let choices = Choices::load(db, org, &record)?;
-    let credit_notes = transfer::credit_notes(state, org, &record);
+    let able = transfer::able(state, org, &record);
     let invoices: BTreeMap<_, _> = documents(state, org, ids)
         .map(|doc| {
             // The database is already locked. Text that cannot be loaded decides no rule.
@@ -515,7 +567,7 @@ fn snapshot(
                     },
                 )
             };
-            (doc.id.clone(), judge(state, doc, credit_notes, &text))
+            (doc.id.clone(), judge(state, doc, able, &text))
         })
         .collect();
     if invoices.len() != ids.len() {
@@ -880,20 +932,29 @@ impl Lookups {
         let Resolution::Mapped { record } = self.vendors.get(judged.vendor.as_ref()?)? else {
             return None;
         };
-        let mut tags: Vec<_> = judged
-            .tags
-            .iter()
-            .filter_map(|tag| {
-                let Some(Resolution::Mapped { record }) = self.tags.get(&tag.id) else {
-                    return None;
-                };
-                Some(TagMapping {
-                    tag: tag.id.clone(),
-                    group: tag.group_id.clone(),
-                    target: transfer::record_id(scope, RecordKind::TagTarget, &record.id),
-                })
+        let mapping = |tag: &EffectiveTag| {
+            let Some(Resolution::Mapped { record }) = self.tags.get(&tag.id) else {
+                return None;
+            };
+            Some(TagMapping {
+                tag: tag.id.clone(),
+                group: tag.group_id.clone(),
+                target: transfer::record_id(scope, RecordKind::TagTarget, &record.id),
             })
-            .collect();
+        };
+        let mut shares = Vec::new();
+        for part in judged.parts() {
+            let tag = judged.tags.iter().find(|tag| tag.id == part.tag)?;
+            shares.push(DraftShare {
+                // A part without a record would be missing in the ERP.
+                tag: mapping(tag)?,
+                percent: part.percent.clone(),
+                total: part.total.clone(),
+                taxes: part.taxes.clone(),
+            });
+        }
+        let whole = judged.tags.iter().filter(|tag| !judged.divides(tag));
+        let mut tags: Vec<_> = whole.filter_map(mapping).collect();
         tags.sort_by(|first, second| first.tag.cmp(&second.tag));
         let kind = InvoiceKind::of(&doc.doc_type)?;
         let amount = total(doc)?;
@@ -912,6 +973,7 @@ impl Lookups {
             expected: None,
             vendor: transfer::record_id(scope, RecordKind::Vendor, &record.id),
             tags,
+            shares,
             invoice_number: judged.number.clone(),
             invoice_date: doc.date.parse().ok()?,
             posting_date: None,
@@ -954,16 +1016,44 @@ impl Lookups {
                 .group_id
                 .as_ref()
                 .and_then(|group| judged.requirements.get(group));
-            findings.push(Finding {
-                level: severity(
+            let level = match judged.divides(tag) {
+                // The ERP would get only a part of the costs.
+                true => Status::Blocked,
+                false => severity(
                     group
                         .map(|(_, requirement)| *requirement)
                         .unwrap_or_default(),
                 ),
+            };
+            findings.push(Finding {
+                level,
                 reason: Reason::Tag {
                     tag: tag.name.clone(),
                     group: group.map(|(name, _)| name.clone()),
                     resolution,
+                },
+            });
+        }
+        if let Some((group, parts)) = &judged.shares {
+            let parts = parts.iter().map(|part| {
+                let tag = judged.tags.iter().find(|tag| tag.id == part.tag);
+                ShownShare {
+                    tag: tag.map(|tag| tag.name.clone()).unwrap_or_default(),
+                    record: match self.tags.get(&part.tag) {
+                        Some(Resolution::Mapped { record }) => Some(record.label.clone()),
+                        _ => None,
+                    },
+                    percent: part.percent.clone(),
+                    total: part.total.clone(),
+                    net: part.net.clone(),
+                }
+            });
+            let group = judged.requirements.get(group);
+            findings.push(Finding {
+                level: Status::Ready,
+                reason: Reason::Shares {
+                    group: group.map(|(name, _)| name.clone()).unwrap_or_default(),
+                    parts: parts.collect(),
                 },
             });
         }
@@ -1102,7 +1192,7 @@ fn tax_signs(
 /// The reviewed total, subtotal and tax lines in the direction of a draft, for the read API. Without
 /// a clear reading of the taxes, there is only the total. The tax lines are also missing if nobody
 /// recorded them.
-pub(super) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Option<Vec<TaxLine>>) {
+pub(crate) fn amounts(doc: &Document) -> (Option<Money>, Option<Money>, Option<Vec<TaxLine>>) {
     let Some(amount) = total(doc) else {
         return (None, None, None);
     };
@@ -1311,6 +1401,12 @@ fn stamp(doc: &Document, judged: &Judged, choices: &Choices) -> String {
     if doc.doc_type == "refund" {
         value["kind"] = "credit_note".into();
     }
+    if !judged.parts().is_empty() {
+        let parts = judged.parts().iter();
+        value["shares"] = parts
+            .map(|part| serde_json::json!([part.tag, part.percent, part.total, part.taxes]))
+            .collect();
+    }
     crate::store::hex(&Sha256::digest(value.to_string()))
 }
 
@@ -1366,7 +1462,7 @@ pub(super) struct Locals<'a> {
     db: &'a rusqlite::Connection,
     pub choices: Choices,
     scope: Scope,
-    credit_notes: bool,
+    able: transfer::Able,
     docs: HashMap<&'a str, &'a Document>,
 }
 
@@ -1382,7 +1478,7 @@ impl<'a> Locals<'a> {
             db,
             choices: Choices::load(db, org, record)?,
             scope: scope(org, record),
-            credit_notes: transfer::credit_notes(state, org, record),
+            able: transfer::able(state, org, record),
             docs: state
                 .documents
                 .iter()
@@ -1398,7 +1494,7 @@ impl<'a> Locals<'a> {
             crate::database::pdf_text(self.db, &doc.org_id, &doc.pdf_sha256)
                 .unwrap_or(PdfText::Pending)
         };
-        let judged = judge(self.state, doc, self.credit_notes, &text);
+        let judged = judge(self.state, doc, self.able, &text);
         let stamp = (judged.status() < Status::Blocked).then(|| stamp(doc, &judged, &self.choices));
         let mut findings = judged.findings.clone();
         let mut draft = None;

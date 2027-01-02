@@ -96,7 +96,7 @@ test('every reason has its own text', () => {
   assert.ok(codes.length > 15);
   const app = harness(() => null);
   for (const code of codes) {
-    const text = app.context.erpFinding({ code, level: 'warning', resolution: { status: 'unmapped' }, records: [], values: [], tag: 'T', group: 'G' });
+    const text = app.context.erpFinding({ code, level: 'warning', resolution: { status: 'unmapped' }, records: [], values: [], parts: [], tag: 'T', group: 'G' });
     assert.notEqual(text, code);
   }
 });

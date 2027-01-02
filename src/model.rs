@@ -230,12 +230,63 @@ pub struct TagAssignments {
     /// after a missing-tool or partial result has released the automatic export hold.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_text: Option<String>,
+    /// A person divided the invoice among tags of a group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shares: Option<Shares>,
+    /// A tagging rule did. A person's choice in the group, or other shares, take precedence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_shares: Option<Shares>,
 }
 
 impl TagAssignments {
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
     }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareBasis {
+    #[default]
+    Percent,
+    /// Parts of the total, without a sign.
+    Amount,
+}
+
+/// The part of an invoice that one tag gets.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    pub tag: String,
+    /// An exact decimal.
+    pub share: String,
+}
+
+/// How one invoice is divided, see `crate::shares`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Shares {
+    pub group: String,
+    pub basis: ShareBasis,
+    pub parts: Vec<Share>,
+    /// The saved shares that these are a copy of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
+    /// The tagging rule that chose them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+}
+
+/// Percentages under a name, for people and tagging rules.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedShares {
+    pub id: String,
+    pub org_id: String,
+    pub name: String,
+    pub group: String,
+    pub parts: Vec<Share>,
+    pub created_at: DateTime<Utc>,
 }
 
 /// What happens when an invoice has no tag from a group.
@@ -301,6 +352,9 @@ pub struct TaggingRule {
     pub conditions: Vec<Condition>,
     /// Tags to assign, at most one per group.
     pub tags: Vec<String>,
+    /// The ID of saved shares to divide the invoice by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shares: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1094,6 +1148,8 @@ pub struct State {
     /// Tagging rules of every organization; per organization in priority order.
     #[serde(default)]
     pub tagging_rules: Vec<TaggingRule>,
+    #[serde(default)]
+    pub saved_shares: Vec<SavedShares>,
     #[serde(default)]
     pub runs: Vec<RunRecord>,
     #[serde(default)]

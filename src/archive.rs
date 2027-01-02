@@ -134,6 +134,7 @@ fn selected_state(mut state: State, contents: Contents) -> State {
         state.plugins = Default::default();
         state.destinations.clear();
         state.tagging_rules.clear();
+        state.saved_shares.clear();
         state.notifications.clear();
         for doc in &mut state.documents {
             // These classifications are detached from their rules in an invoice-only backup.
@@ -158,7 +159,13 @@ fn selected_state(mut state: State, contents: Contents) -> State {
             .iter()
             .flat_map(|doc| {
                 let a = &doc.tags;
-                a.automatic.iter().chain(&a.manual).chain(&a.excluded)
+                let shares = a.shares.iter().chain(&a.automatic_shares);
+                let parts = shares.flat_map(|shares| shares.parts.iter().map(|part| &part.tag));
+                a.automatic
+                    .iter()
+                    .chain(&a.manual)
+                    .chain(&a.excluded)
+                    .chain(parts)
             })
             .collect();
         state.tags.retain(|tag| used.contains(&tag.id));

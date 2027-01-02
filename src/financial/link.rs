@@ -2,9 +2,10 @@
 //! the ERP owns its record, so an edit in the ERP stops updates until a person decides.
 pub(crate) mod storage;
 
+use super::bank::amount::Exact;
 use super::contract::{
     Assignment, Data, InvoiceContent, InvoiceDraft, InvoiceKind, InvoiceSnapshot, InvoiceState,
-    Money, RecordId, RecordKind, RecordVersion, Request, Scope, Settlement,
+    Money, RecordId, RecordKind, RecordVersion, Request, Scope, Settlement, ShareContent,
 };
 use super::mapping::Choices;
 use super::preview::{Finding, Local, Locals, Status as Eligibility};
@@ -15,6 +16,7 @@ use crate::model::DocStatus;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -292,7 +294,20 @@ fn content(draft: &InvoiceDraft) -> InvoiceContent {
         kind: draft.kind,
         credited_invoice: draft.credited_invoice.clone(),
         vendor: Some(draft.vendor.clone()),
-        tags: draft.tags.iter().map(|tag| tag.target.clone()).collect(),
+        tags: draft
+            .tags
+            .iter()
+            .chain(draft.shares.iter().map(|share| &share.tag))
+            .map(|tag| tag.target.clone())
+            .collect(),
+        shares: draft
+            .shares
+            .iter()
+            .map(|share| ShareContent {
+                target: share.tag.target.clone(),
+                total: share.total.clone(),
+            })
+            .collect(),
         invoice_number: Some(draft.invoice_number.clone()),
         invoice_date: Some(draft.invoice_date),
         posting_date: draft.posting_date,
@@ -305,11 +320,12 @@ fn content(draft: &InvoiceDraft) -> InvoiceContent {
     }
 }
 
-const FIELDS: [&str; 17] = [
+const FIELDS: [&str; 18] = [
     "kind",
     "credited_invoice",
     "vendor",
     "tags",
+    "shares",
     "invoice_number",
     "invoice_date",
     "posting_date",
@@ -325,22 +341,49 @@ const FIELDS: [&str; 17] = [
     "remittance",
 ];
 
-/// Comparable text for each field with a value. `100` and `100.00` are the same amount.
-fn values(content: &InvoiceContent) -> BTreeMap<&'static str, String> {
-    let money = |money: &Money| {
-        let amount = match money.amount.contains('.') {
-            true => money.amount.trim_end_matches('0').trim_end_matches('.'),
-            false => &money.amount,
-        };
-        format!("{amount} {}", money.currency)
+/// `100` and `100.00` are the same amount.
+fn amount(money: &Money) -> String {
+    let amount = match money.amount.contains('.') {
+        true => money.amount.trim_end_matches('0').trim_end_matches('.'),
+        false => &money.amount,
     };
+    format!("{amount} {}", money.currency)
+}
+
+/// The amount on each record. Several tags can have the same one, and then nothing is divided if it
+/// is the only one.
+fn shares(shares: &[ShareContent]) -> Option<String> {
+    let mut sums: BTreeMap<&str, (Exact, &Money)> = BTreeMap::new();
+    for share in shares {
+        let part = Exact::of(&share.total)?;
+        let entry = sums.entry(&share.target.id);
+        match entry {
+            Entry::Vacant(entry) => {
+                entry.insert((part, &share.total));
+            }
+            Entry::Occupied(mut entry) => entry.get_mut().0 = entry.get().0.plus(part)?,
+        }
+    }
+    if sums.len() < 2 {
+        return None;
+    }
+    let parts = sums.into_iter().map(|(id, (sum, money))| {
+        let sum = sum.money(&money.currency, money.scale)?;
+        // The record comes last, because an ID can contain anything.
+        Some(format!("{} = {id}", amount(&sum)))
+    });
+    Some(parts.collect::<Option<Vec<_>>>()?.join("; "))
+}
+
+/// Comparable text for each field with a value.
+fn values(content: &InvoiceContent) -> BTreeMap<&'static str, String> {
     let mut tags: Vec<_> = content.tags.iter().map(|tag| tag.id.as_str()).collect();
     tags.sort_unstable();
     tags.dedup();
     let list = |parts: Vec<String>| (!parts.is_empty()).then(|| parts.join("; "));
     let taxes = content.taxes.iter().map(|line| {
         let rate = line.rate.as_ref().map(|rate| format!("{rate} %"));
-        let amounts = [&line.taxable, &line.amount].map(|part| part.as_ref().map(money));
+        let amounts = [&line.taxable, &line.amount].map(|part| part.as_ref().map(amount));
         let parts = rate.into_iter().chain(amounts.into_iter().flatten());
         parts.collect::<Vec<_>>().join(" / ")
     });
@@ -354,6 +397,7 @@ fn values(content: &InvoiceContent) -> BTreeMap<&'static str, String> {
         content.credited_invoice.clone(),
         content.vendor.as_ref().map(|vendor| vendor.id.clone()),
         list(tags.into_iter().map(str::to_owned).collect()),
+        shares(&content.shares),
         content.invoice_number.clone(),
         content.invoice_date.map(|date| date.to_string()),
         content.posting_date.map(|date| date.to_string()),
@@ -361,8 +405,8 @@ fn values(content: &InvoiceContent) -> BTreeMap<&'static str, String> {
         content
             .service_period
             .map(|period| format!("{} – {}", period.from, period.through)),
-        content.total.as_ref().map(money),
-        content.subtotal.as_ref().map(money),
+        content.total.as_ref().map(amount),
+        content.subtotal.as_ref().map(amount),
         list(taxes.collect()),
         payment.payee,
         payment.iban,
@@ -405,6 +449,13 @@ impl Names {
         match field {
             "vendor" => name(value),
             "tags" => value.split("; ").map(name).collect::<Vec<_>>().join(", "),
+            "shares" => {
+                let parts = value.split("; ").map(|part| match part.split_once(" = ") {
+                    Some((amount, id)) => format!("{}: {amount}", name(id)),
+                    None => part.to_owned(),
+                });
+                parts.collect::<Vec<_>>().join(", ")
+            }
             _ => value.to_owned(),
         }
     }

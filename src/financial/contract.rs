@@ -310,6 +310,27 @@ impl InvoiceKind {
     }
 }
 
+/// The part of a divided invoice that falls on one tag. All parts together are exactly the invoice.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftShare {
+    pub tag: TagMapping,
+    /// At most two decimal places. All parts add up to 100.
+    pub percent: String,
+    pub total: Money,
+    /// One entry for each line of `taxes`, or `None` if that one has no amount. The net amount is the
+    /// total without them.
+    pub taxes: Vec<Option<Money>>,
+}
+
+/// The part of an invoice that the ERP has on one record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareContent {
+    pub target: RecordId,
+    pub total: Money,
+}
+
 /// The amounts of a credit note are what the supplier credits, so they are positive like those of
 /// an invoice. Only a part in the opposite direction is negative.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -325,7 +346,11 @@ pub struct InvoiceDraft {
     pub idempotency_key: String,
     pub expected: Option<RecordVersion>,
     pub vendor: RecordId,
+    /// Without those in `shares`.
     pub tags: Vec<TagMapping>,
+    /// What falls on each tag of a divided invoice. Empty for all others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<DraftShare>,
     pub invoice_number: String,
     pub invoice_date: NaiveDate,
     pub posting_date: Option<NaiveDate>,
@@ -354,7 +379,11 @@ pub struct InvoiceContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credited_invoice: Option<String>,
     pub vendor: Option<RecordId>,
+    /// All records, also those in `shares`.
     pub tags: Vec<RecordId>,
+    /// Only for an invoice that BillCraft sent with shares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<ShareContent>,
     pub invoice_number: Option<String>,
     pub invoice_date: Option<NaiveDate>,
     pub posting_date: Option<NaiveDate>,
@@ -463,6 +492,9 @@ pub enum Operation {
     /// Separate from invoices, so that an adapter or ERP module that only knows invoices refuses a
     /// credit note instead of storing it as an invoice.
     UpsertCreditNote,
+    /// An invoice or credit note that is divided among several tags. Separate as well, so that an adapter
+    /// or ERP module that does not know shares refuses it instead of leaving them out.
+    UpsertDividedInvoice,
     LookupInvoiceWrite,
     AttachOriginal,
     FindInvoices,
@@ -492,7 +524,10 @@ impl Operation {
     pub(super) fn is_write(self) -> bool {
         matches!(
             self,
-            Self::UpsertInvoice | Self::UpsertCreditNote | Self::AttachOriginal
+            Self::UpsertInvoice
+                | Self::UpsertCreditNote
+                | Self::UpsertDividedInvoice
+                | Self::AttachOriginal
         )
     }
 }
@@ -509,6 +544,7 @@ pub enum Request {
     Health,
     UpsertInvoice(Box<InvoiceDraft>),
     UpsertCreditNote(Box<InvoiceDraft>),
+    UpsertDividedInvoice(Box<InvoiceDraft>),
     LookupInvoiceWrite {
         document: String,
         idempotency_key: String,
@@ -710,6 +746,9 @@ pub struct RequestResult {
 impl Request {
     /// The write for a draft of either kind.
     pub(super) fn upsert(draft: InvoiceDraft) -> Self {
+        if !draft.shares.is_empty() {
+            return Self::UpsertDividedInvoice(Box::new(draft));
+        }
         match draft.kind {
             InvoiceKind::Invoice => Self::UpsertInvoice(Box::new(draft)),
             InvoiceKind::CreditNote => Self::UpsertCreditNote(Box::new(draft)),
@@ -722,6 +761,7 @@ impl Request {
             Self::Health => Operation::Health,
             Self::UpsertInvoice(_) => Operation::UpsertInvoice,
             Self::UpsertCreditNote(_) => Operation::UpsertCreditNote,
+            Self::UpsertDividedInvoice(_) => Operation::UpsertDividedInvoice,
             Self::LookupInvoiceWrite { .. } => Operation::LookupInvoiceWrite,
             Self::AttachOriginal { .. } => Operation::AttachOriginal,
             Self::FindInvoices { .. } => Operation::FindInvoices,
@@ -745,9 +785,9 @@ impl Request {
 
     pub(super) fn write_identity(&self) -> Option<(&str, &str)> {
         match self {
-            Self::UpsertInvoice(draft) | Self::UpsertCreditNote(draft) => {
-                Some((&draft.document, &draft.idempotency_key))
-            }
+            Self::UpsertInvoice(draft)
+            | Self::UpsertCreditNote(draft)
+            | Self::UpsertDividedInvoice(draft) => Some((&draft.document, &draft.idempotency_key)),
             Self::LookupInvoiceWrite {
                 document,
                 idempotency_key,
@@ -900,6 +940,7 @@ pub enum Data {
     Health(Health),
     UpsertInvoice(RecordVersion),
     UpsertCreditNote(RecordVersion),
+    UpsertDividedInvoice(RecordVersion),
     /// The original write result, if retained by the provider for this key.
     LookupInvoiceWrite(Option<RecordVersion>),
     AttachOriginal(Attachment),

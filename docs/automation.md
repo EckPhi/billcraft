@@ -524,6 +524,7 @@ rows that a complete copy, without filters, does not contain.
 | `number`, `invoice_date`, `due_date` | As reviewed in BillCraft |
 | `vendor` | `id` and `name` |
 | `tags` | The tags that apply, after rules and manual changes, each with `id`, `name` and `group` (`id` and `name`, or `null`). Buildings, cost centers and categories are tags in their groups |
+| `shares` | Only for an invoice that is divided among several tags: its `group`, and `parts` with `tag`, `percent`, `total` and `net` for each. Add up these instead of `total` if you need the costs of one building |
 | `service_period` | `{"from", "through"}` for the whole invoice |
 | `item_service_periods` | The different periods of its line items |
 | `total`, `net`, `tax` | The amounts of the document. `tax` is the sum of `tax_lines` |

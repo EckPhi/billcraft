@@ -643,6 +643,21 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
         labels.join(", ")
     };
     text += &format!("\nTags: {shown}");
+    if let Some(parts) = doc["shares"]["parts"].as_array() {
+        let parts = parts.iter().map(|part| {
+            format!(
+                "{} {} % = {}",
+                str_of(&part["tag"]),
+                or_dash(&part["percent"]),
+                or_dash(&part["total"])
+            )
+        });
+        text += &format!("\nDivided: {}", parts.collect::<Vec<_>>().join(", "));
+    }
+    if !doc["shares"]["problem"].is_null() {
+        text +=
+            "\nWarning: the shares do not add up to the total any more. Divide the invoice again";
+    }
     if !missing.is_empty() {
         text += &format!("\nMissing: {}", missing.join(", "));
     }
@@ -754,9 +769,18 @@ async fn set(client: &ApiClient, id: &str, mut change: Change) -> Result<Output>
     let (mut add, mut remove) = (Vec::new(), Vec::new());
     if !change.add.is_empty() || !change.remove.is_empty() {
         let (tags, _) = tags(client).await?;
-        let id = |name: &String| find(&tags, name, "tag", tag_names);
-        add = change.add.iter().map(id).collect::<Result<Vec<_>>>()?;
-        remove = change.remove.iter().map(id).collect::<Result<Vec<_>>>()?;
+        let tag = |name: &String| find(&tags, name, "tag", tag_names);
+        add = change.add.iter().map(tag).collect::<Result<Vec<_>>>()?;
+        remove = change.remove.iter().map(tag).collect::<Result<Vec<_>>>()?;
+        let body = json!({"ids": [id], "add": add, "remove": remove, "dry_run": true});
+        let plan = post(client, "/api/documents/tags", body).await?;
+        if plan["still_divided"].as_u64() > Some(0) {
+            return fail(
+                Rejected,
+                "Nothing was changed: the invoice is divided with a tag to remove. \
+                 Change its shares in BillCraft instead",
+            );
+        }
     }
     let path = format!("/api/documents/{id}");
     if !change.fields.is_empty() {

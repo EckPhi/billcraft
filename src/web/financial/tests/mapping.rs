@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 mod transfer;
 
-const OPERATIONS: [&str; 20] = [
+const OPERATIONS: [&str; 21] = [
     "capabilities",
     "search_records",
     "resolve_vendor",
@@ -20,6 +20,7 @@ const OPERATIONS: [&str; 20] = [
     "find_invoices",
     "upsert_invoice",
     "upsert_credit_note",
+    "upsert_divided_invoice",
     "lookup_invoice_write",
     "read_invoice",
     "attach_original",
@@ -309,6 +310,7 @@ impl Books {
                 Operation::FindInvoices,
                 Operation::ReadInvoice,
                 Operation::UpsertCreditNote,
+                Operation::UpsertDividedInvoice,
             ]),
             contract::Request::SearchRecords { kind, text } => {
                 let records = match kind {
@@ -417,8 +419,10 @@ impl Books {
                 Data::FindInvoices(matches.chain(sent).collect())
             }
             contract::Request::UpsertInvoice(draft)
-            | contract::Request::UpsertCreditNote(draft) => {
+            | contract::Request::UpsertCreditNote(draft)
+            | contract::Request::UpsertDividedInvoice(draft) => {
                 let done = |version| match draft.kind {
+                    _ if !draft.shares.is_empty() => Data::UpsertDividedInvoice(version),
                     InvoiceKind::Invoice => Data::UpsertInvoice(version),
                     InvoiceKind::CreditNote => Data::UpsertCreditNote(version),
                 };
@@ -430,7 +434,18 @@ impl Books {
                     kind: draft.kind,
                     credited_invoice: draft.credited_invoice.clone(),
                     vendor: Some(draft.vendor.clone()),
-                    tags: draft.tags.iter().map(|tag| tag.target.clone()).collect(),
+                    tags: {
+                        let parts = draft.shares.iter().map(|share| &share.tag);
+                        let tags = draft.tags.iter().chain(parts);
+                        tags.map(|tag| tag.target.clone()).collect()
+                    },
+                    shares: {
+                        let parts = draft.shares.iter().map(|share| contract::ShareContent {
+                            target: share.tag.target.clone(),
+                            total: share.total.clone(),
+                        });
+                        parts.collect()
+                    },
                     invoice_number: Some(draft.invoice_number.clone()),
                     invoice_date: Some(draft.invoice_date),
                     due_date: draft.due_date,

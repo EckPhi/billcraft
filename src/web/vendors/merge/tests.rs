@@ -153,6 +153,7 @@ async fn everything_moves_and_the_inbox_stays() {
                 enabled: true,
                 conditions: conditions.collect(),
                 tags: vec![tag.clone()],
+                shares: None,
                 created_at: chrono::Utc::now(),
             });
         }

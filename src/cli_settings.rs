@@ -507,6 +507,10 @@ async fn rules(client: &ApiClient) -> Result<Output> {
         true => vendors(client).await?.unwrap_or_default(),
         false => Vec::new(),
     };
+    let saved = match rules.iter().any(|rule| rule["shares"].is_string()) {
+        true => list(get(client, "/api/tags").await?["shares"].take())?,
+        false => Vec::new(),
+    };
     let mut text = format!("{} rules", rules.len());
     for (index, rule) in rules.iter_mut().enumerate() {
         let conditions = rule["conditions"].as_array().into_iter().flatten();
@@ -521,7 +525,13 @@ async fn rules(client: &ApiClient) -> Result<Output> {
             })
             .collect();
         let labels = rule["tags"].as_array().into_iter().flatten();
-        let labels: Vec<&str> = labels.map(|id| name_of(&tags, id, "label")).collect();
+        let mut labels: Vec<&str> = labels.map(|id| name_of(&tags, id, "label")).collect();
+        let divided = match rule["shares"].is_string() {
+            true => format!("divided by {}", name_of(&saved, &rule["shares"], "name")),
+            false => String::new(),
+        };
+        let tag_labels = json!(labels);
+        labels.extend((!divided.is_empty()).then_some(divided.as_str()));
         text += &format!(
             "\n  {}. {}  {}{}\n      if {}\n      then {}",
             index + 1,
@@ -539,7 +549,7 @@ async fn rules(client: &ApiClient) -> Result<Output> {
                 labels.join(", ")
             },
         );
-        let (labels, conditions) = (json!(labels), json!(conditions));
+        let (labels, conditions) = (tag_labels, json!(conditions));
         rule["position"] = json!(index + 1);
         rule["tag_labels"] = labels;
         rule["summary"] = conditions;
