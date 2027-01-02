@@ -1226,7 +1226,7 @@ function pdfTextLabel(t) {
 
 function fieldSource(d, selected, label, org, title = tr("Invoice source")) {
   if (!selected) return ""; // replaceChildren(null) would print "null"
-  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice") }[selected.kind];
+  const name = { manual: tr("Manual"), ocr: "OCR", qr: "QR", e_invoice: tr("E-invoice"), vendor: tr("Vendor default") }[selected.kind];
   const evidence = placeOfSource(selected);
   return h("span", { class: "invoice-source field-source", "aria-label": tr`Source for ${label}` },
     name ? h("span", { class: "badge", "data-field-source": selected.kind }, name) : null,
@@ -1239,6 +1239,7 @@ function fieldSource(d, selected, label, org, title = tr("Invoice source")) {
 const placeOfSource = (source) => !source || source.kind === "e_invoice" ? null : source.evidence || (source.page ? { page: source.page } : null);
 
 function invoiceCandidateSource(candidate) {
+  if (candidate.vendor) return { kind: "vendor" };
   return { kind: candidate.e_invoice ? "e_invoice" : candidate.ocr ? "ocr" : "pdf_text", evidence: candidate.evidence };
 }
 
@@ -1349,7 +1350,7 @@ function sameInvoiceNote(d, beforeAnswer) {
 }
 
 function invoiceSourcePatch(source) {
-  if (source?.kind === "manual") return { kind: "manual" };
+  if (["manual", "vendor"].includes(source?.kind)) return { kind: source.kind };
   if (["ocr", "pdf_text", "e_invoice"].includes(source?.kind)) {
     return { kind: source.kind, page: source.evidence?.page ?? source.page };
   }
@@ -2398,6 +2399,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
   let layout = null;
   let layoutKey;
   const scalarInputs = {};
+  const usualPayment = h("div", { class: "suggestion usual-payment", hidden: true });
   const scalarSources = {};
   const scalarControls = {};
   const changedFields = new Set();
@@ -2423,6 +2425,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       const source = knownSource(name, Object.hasOwn(selected, path) ? selected[path] : savedSources[path], latest?.candidate(name), scalarInputs[name].value);
       indicator.replaceChildren(fieldSource(d, source, label, sourceOrg));
       paintHint(name);
+      if (name === "payment_method") drawUsualPayment();
     };
     const input = makeInput(label, kind, draft?.fields?.[name] ?? "", () => {
       // The dates of a period belong together, so a later suggestion must not replace only one.
@@ -2462,13 +2465,49 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
         rememberDraft();
       },
     });
-    scalarControls[scalarPaths[name]] = field(label, h("div", { "data-field": name }, input, indicator, suggestions));
+    scalarControls[scalarPaths[name]] = field(label, h("div", { "data-field": name }, input, indicator, suggestions, name === "payment_method" ? usualPayment : null));
+  };
+  // Why the usual way of the vendor does not count here, or an offer to remember another one.
+  const drawUsualPayment = () => {
+    const input = scalarInputs.payment_method;
+    const vendor = S.vendors.find((known) => known.id === d.vendor_id);
+    const source = Object.hasOwn(selected, "fields.payment_method") ? selected["fields.payment_method"] : savedSources["fields.payment_method"];
+    const value = input.value;
+    const usual = latest?.usual;
+    let content = [];
+    if (!vendor || pointless("payment_method")) content = [];
+    else if (!value && ["differs", "unread"].includes(usual?.state)) {
+      const method = PAYMENT_METHODS[usual.method], says = PAYMENT_METHODS[usual.document];
+      content = [usual.state === "unread" ? tr`Usual for ${vendor.name}: ${method}. BillCraft could not read all of this invoice, so check how it is paid.`
+        : says ? tr`Usual for ${vendor.name}: ${method}. This invoice says something else: ${says}. Check it and choose.`
+        : usual.document === "open" ? tr`Usual for ${vendor.name}: ${method}. But this invoice still expects money. Check it and choose.`
+        : tr`Usual for ${vendor.name}: ${method}. But this invoice names another way to pay. Check it and choose.`,
+      usual.words ? h("div", { class: "muted" }, tr`“${usual.words}”`) : null];
+    } else if (value && source?.kind === "manual" && value !== (vendor.usual_payment || "") && can("editor")) {
+      const before = vendor.usual_payment;
+      content = [before ? tr`New invoices of ${vendor.name} can start with “${PAYMENT_METHODS[value]}” instead of “${PAYMENT_METHODS[before]}”.` : tr`New invoices of ${vendor.name} can start with “${PAYMENT_METHODS[value]}”.`, " ",
+        h("button", { type: "button", class: "source-link", onclick: async () => {
+          try {
+            if (currentOrg !== sourceOrg) throw new Error(tr("The organization changed. Open the invoice again."));
+            await api("PATCH", `/api/vendors/${vendor.id}`, { usual_payment: value, expected: { usual_payment: before || "" } });
+            // The reason was about the earlier default.
+            if (latest) latest.usual = null;
+            toast(tr`${vendor.name} updated`);
+          } catch (error) { fail(error); }
+          // After a conflict, the offer has to show the vendor as it is now.
+          await reload("vendors");
+          drawUsualPayment();
+        } }, tr("Remember"))];
+    }
+    usualPayment.replaceChildren(...content.filter(Boolean));
+    usualPayment.hidden = !content.length;
   };
   // The number of an original invoice means nothing for an ordinary invoice, and nobody pays a credit note.
   const pointless = (name) => name === (isCreditNote ? "payment_method" : "credited_invoice");
   const differs = (name) => {
     const candidate = latest?.candidate(name);
-    if (!candidate || pointless(name)) return null;
+    // The document does not show the usual way of the vendor.
+    if (!candidate || candidate.vendor || pointless(name)) return null;
     return sameValue(name, candidate.value, scalarInputs[name].value) ? null : candidate;
   };
   const paintHint = (name) => {
@@ -2789,6 +2828,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
         prefill(name);
         scalarSources[name].paint();
       }
+      drawUsualPayment();
       showByType();
     },
     receive(data, org) {
@@ -2802,7 +2842,7 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
       }
       const saved = data.invoice_details || {};
       const candidates = data.invoice_detail_suggestions?.details || {};
-      latest = { saved: saved.fields || {},
+      latest = { saved: saved.fields || {}, usual: data.usual_payment, reading: Boolean(data.invoice_text_pending || data.text_pending),
         candidate: (name) => layout && !layout.includes(scalarPaths[name]) ? null : candidates.fields?.[name] };
       for (const [name, input] of Object.entries(scalarInputs)) {
         const { paint } = scalarSources[name];
@@ -2842,6 +2882,10 @@ function invoiceDetailEditor(d, basicControls, draft, draftSources = {}, remembe
     patch(forSave = true) {
       const patch = {};
       const edited = fields().filter(([name, input]) => forSave || changedFields.has(name) || input.value !== (prefilled[name] ?? ""));
+      // A choice that stays empty is a decision too, so a default that the vendor gets later must not fill it in.
+      const open = forSave && d.status === "pending" && d.vendor_id && latest && !latest.reading && !pointless("payment_method")
+        && !scalarInputs.payment_method.value && !Object.hasOwn(latest.saved, "payment_method");
+      if (open && !edited.some(([name]) => name === "payment_method")) edited.push(["payment_method", scalarInputs.payment_method]);
       if (edited.length) patch.fields = Object.fromEntries(edited.map(([name, input]) => [name, input.value.trim() || null]));
       for (const group of groups) {
         if (forSave ? group.hasChanges() : group.edited()) patch[group.name] = group.values();
@@ -2979,7 +3023,7 @@ function paymentPanel(d, receiveInvoiceSuggestions, section, automatic = false, 
     if (automatic && reviewInUse()) { scheduleRefresh(); return; }
     if (receiveInvoiceSuggestions) {
       receiveInvoiceSuggestions(data, sourceOrg);
-      if (d.status === "pending" && (data.invoice_text_pending || ["queued", "processing"].includes(data.status))) {
+      if (d.status === "pending" && (data.invoice_text_pending || data.text_pending || ["queued", "processing"].includes(data.status))) {
         scheduleRefresh();
       }
     }
@@ -3303,7 +3347,7 @@ function payTo({ d, data, draft, notices, collected, readings, evidenceNodes, us
       body.replaceChildren(h("p", { class: "muted small" }, method === "paid" ? tr("Nothing is left to pay.")
         : tr`The vendor collects the amount${due ? tr`, due on ${fmtDate(due)}` : ""}. You don't need to transfer anything.`),
         // The sentence that says so, because a wrong choice would leave the invoice open.
-        ...(says?.value === method && !says.e_invoice ? [h("p", { class: "small" }, tr`The invoice says: “${says.evidence.quote}”`)] : []));
+        ...(says?.value === method && !says.e_invoice && !says.vendor ? [h("p", { class: "small" }, tr`The invoice says: “${says.evidence.quote}”`)] : []));
       slots.picks?.changed();
       return;
     }
@@ -8882,6 +8926,8 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
   if (rhythm) inputs.rhythm = rhythm;
   const price = vendor ? sel(vendor.price_notice || "on", PRICE_NOTICES, { "aria-label": tr("Much higher invoices") }) : null;
   if (price) inputs.price_notice = price;
+  const usual = vendor ? sel(vendor.usual_payment || "", [["", tr("No default")], ...Object.entries(PAYMENT_METHODS)], { "aria-label": tr("Usually paid by") }) : null;
+  if (usual) inputs.usual_payment = usual;
   const addresses = () => inputs.sender_addresses.value.split(/[,\n]+/).map((value) => value.trim()).filter(Boolean);
   const inputField = (key, hint) => field(labels[key], inputs[key], hint);
   const entered = () => {
@@ -8915,6 +8961,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
     inputField("domains", tr("Use one domain per line. Shared domain matches go to Inbox review.")),
     rhythm ? field(tr("Regular invoices"), rhythm, tr("BillCraft lists an invoice under Open Issues when it does not arrive in time.")) : null,
     price ? field(tr("Much higher invoices"), price, tr("BillCraft compares each invoice with the earlier ones of the vendor.")) : null,
+    usual ? field(tr("Usually paid by"), usual, tr("New invoices start with it if they say nothing clear. Saved invoices stay as they are.")) : null,
     vendor ? mailDecisions(vendor) : null,
   ];
   modal(vendor ? tr("Edit vendor") : tr("Add vendor"), body, [{
@@ -8955,7 +9002,7 @@ function vendorForm({ vendor, detected, sender, assign } = {}) {
 }
 
 const MERGE_LABELS = { name: tr("Name"), contact_email: tr("Contact email"), website: tr("Website"), postal_address: tr("Postal address"), tax_id: tr("Tax ID"), vat_id: tr("VAT ID"),
-  bank: tr("Default bank account"), acceptance: tr("Email invoices"), rhythm: tr("Regular invoices"), price_notice: tr("Much higher invoices") };
+  bank: tr("Default bank account"), acceptance: tr("Email invoices"), rhythm: tr("Regular invoices"), price_notice: tr("Much higher invoices"), usual_payment: tr("Usually paid by") };
 const ACCEPTANCE_LABELS = { manual_review: tr("Manual review"), auto_accepted: tr("Auto accepted"), ignored: tr("Ignored") };
 
 // What a merge does apart from the details that the person chooses.
@@ -8989,6 +9036,7 @@ function mergeVendors(vendor) {
   const shown = (field, values) => field === "acceptance" ? ACCEPTANCE_LABELS[values[0]]
     : field === "rhythm" ? new Map(RHYTHMS).get(values[0] || "automatic")
     : field === "price_notice" ? new Map(PRICE_NOTICES).get(values[0] || "on")
+    : field === "usual_payment" ? PAYMENT_METHODS[values[0]] || tr("No default")
     : field === "bank" ? [printIban(values[0]), values[1]].filter(Boolean).join(" · ") : values[0];
   const draw = () => {
     const { keep, duplicate } = review;
@@ -8997,7 +9045,8 @@ function mergeVendors(vendor) {
       ...review.differences.map(({ field: name, keep: mine, duplicate: other, fuller }) => {
         // The setting for emails then applies to those of both vendors, so only manual review is a default.
         const manual = mine[0] === "manual_review" ? "keep" : other[0] === "manual_review" ? "duplicate" : undefined;
-        choices[name] = name === "acceptance" ? manual : fuller || "keep";
+        // A wrong way to pay can mean paying twice, so nobody gets one by accident.
+        choices[name] = name === "acceptance" ? manual : fuller || (name === "usual_payment" ? undefined : "keep");
         return options(`merge-${name}`, MERGE_LABELS[name], [["keep", shown(name, mine), keep.name], ["duplicate", shown(name, other), duplicate.name]],
           choices[name], (side) => { choices[name] = side; });
       }),
@@ -9036,7 +9085,8 @@ function mergeVendors(vendor) {
     if (currentOrg !== org) throw new Error(tr("The organization changed. Open the merge again."));
     if (!review) throw new Error(tr("Choose the duplicate first."));
     if (review.erp.some(({ key }) => !erp[key])) throw new Error(tr("Choose which ERP vendor to keep."));
-    if (review.differences.some(({ field: name }) => !choices[name])) throw new Error(tr("Choose what happens with email invoices."));
+    const open = review.differences.find(({ field: name }) => !choices[name])?.field;
+    if (open) throw new Error(open === "usual_payment" ? tr("Choose how the vendor is usually paid.") : tr("Choose what happens with email invoices."));
     const { version, duplicate } = review;
     let merged;
     // The details that were confirmed must not change while they are sent.

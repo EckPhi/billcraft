@@ -53,6 +53,7 @@ billcraft questions answer ISSUE_ID --decision ignore --reason "Paid in cash"
 
 billcraft vendors list
 billcraft vendors set Acme --website acme.example
+billcraft vendors set Acme --usual-payment direct_debit   # or transfer, paid, none
 billcraft tags list
 
 billcraft erp list
@@ -72,6 +73,8 @@ billcraft erp retry ID
 - `invoices accept` accepts nothing if one of the invoices has no vendor, number, date, total or
   currency. `invoices show` lists what BillCraft found in the PDF as `suggestions`. `--incomplete`
   accepts them anyway.
+- `invoices show` has `usual_payment` if the vendor has a usual way to pay and nobody saved one for the invoice. With
+  the state `differs`, the document says something else, so read it before you set `--payment`.
 - Read the warnings of `invoices show` before you accept: `price_notice` for a total much higher than usual,
   `other_iban` and `not_invoice`. An invoice that shows another IBAN than those saved for its vendor can only be
   accepted by a person in the web interface, and `invoices set --vendor` refuses it for an accepted invoice. An invoice with a price notice that a program accepted is listed under
