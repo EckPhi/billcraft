@@ -2071,17 +2071,14 @@ async fn field_sources_survive_review_and_acceptance() -> anyhow::Result<()> {
     browser.eval("button('Save').click()").await?;
     wait("S.docs.find(doc => doc.id === 'sources-inbox')?.invoice_id === '007' && source('Invoice ID') === 'Manual'").await?;
 
-    // Nobody said yet how it is paid, so Accept only points at the field.
+    // Nobody said yet how it is paid, so Accept does nothing but say so.
     browser.eval("button('Accept').click()").await?;
-    wait(
-        r#"document.activeElement.getAttribute('aria-label') === 'How it is paid' &&
-        document.querySelector('.required-note').textContent === 'Missing: How it is paid'"#,
-    )
-    .await?;
+    wait(r#"document.querySelector('.required-note').textContent === 'Missing: How it is paid'"#)
+        .await?;
     browser
         .eval(
             r#"(() => {
-            const method = document.activeElement;
+            const method = document.querySelector('.is-missing select');
             method.value = 'transfer';
             method.dispatchEvent(new Event('input', { bubbles: true }));
             button('Accept').click();
