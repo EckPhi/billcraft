@@ -83,6 +83,7 @@ async fn headless_and_serve_start_authenticated_web_interface_without_a_window()
         for script in [
             "paths.js",
             "language.js",
+            "guide.js",
             "languages/de.js",
             "languages/messages.de.js",
         ] {

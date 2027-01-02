@@ -463,6 +463,16 @@ async fn changes_to_a_person_count_at_once() {
     assert_eq!(choose("<b>").await.status, StatusCode::BAD_REQUEST);
     let saved = server.app.store.person(&id).unwrap().unwrap();
     assert_eq!(saved.language, "de");
+    let guide = |version: &str| {
+        let seen = json!({ "version": version });
+        server.send(&cookie, "PUT", "/api/account/guide", None, seen)
+    };
+    assert_eq!(guide("2.17.0").await.status, StatusCode::OK);
+    for wrong in ["", "2.17", "2.17.x", "2.17.0.1", "2..0"] {
+        assert_eq!(guide(wrong).await.status, StatusCode::BAD_REQUEST);
+    }
+    let saved = server.app.store.person(&id).unwrap().unwrap();
+    assert_eq!(saved.guide, "2.17.0");
     let new = json!({"current": "long enough", "new": "even longer than before"});
     let new = server.send(&cookie, "PUT", own, None, new).await;
     assert_eq!(new.status, StatusCode::OK);
@@ -532,14 +542,19 @@ fn names_and_passwords_are_checked() {
 }
 
 #[test]
-fn people_of_an_earlier_version_have_no_language_yet() {
+fn people_of_an_earlier_version_have_no_language_yet_and_only_see_what_is_new() {
     let server = Server::new(None);
     let id = server.add("Person", "reader", &["first"]);
     let store = &server.app.store;
-    let older = "ALTER TABLE people DROP COLUMN language;";
+    let older = "ALTER TABLE people DROP COLUMN language;
+        ALTER TABLE people DROP COLUMN guide;";
     store.db.lock().unwrap().execute_batch(older).unwrap();
     crate::database::open(&store.dir, crate::secrets::Keys::None).unwrap();
-    assert_eq!(store.person(&id).unwrap().unwrap().language, "");
+    let person = store.person(&id).unwrap().unwrap();
+    assert_eq!((&*person.language, &*person.guide), ("", "2.16.0"));
+    // New people still get the welcome guide.
+    let id = server.add("New", "reader", &["first"]);
+    assert_eq!(store.person(&id).unwrap().unwrap().guide, "");
 }
 
 #[tokio::test]

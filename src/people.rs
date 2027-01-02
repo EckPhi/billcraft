@@ -16,7 +16,8 @@ pub const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS people (
         id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, sign_in_name TEXT UNIQUE NOT NULL,
         role TEXT NOT NULL, all_organizations INTEGER NOT NULL, password TEXT NOT NULL,
-        stamp TEXT NOT NULL, created_at TEXT NOT NULL, language TEXT NOT NULL DEFAULT ''
+        stamp TEXT NOT NULL, created_at TEXT NOT NULL, language TEXT NOT NULL DEFAULT '',
+        guide TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS person_organizations (
         person TEXT NOT NULL REFERENCES people(id), org TEXT NOT NULL,
@@ -38,13 +39,21 @@ pub const RIGHTS: &[&str] = &[
 
 /// Adds what the first version of the table did not have.
 pub fn migrate(db: &Connection) -> Result<()> {
-    let exists: bool = db.query_row(
-        "SELECT count(*) > 0 FROM pragma_table_info('people') WHERE name = 'rights'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !exists {
-        db.execute_batch("ALTER TABLE people ADD COLUMN rights TEXT NOT NULL DEFAULT '[]';")?;
+    for (column, default) in [("rights", "[]"), ("guide", "")] {
+        let exists: bool = db.query_row(
+            "SELECT count(*) > 0 FROM pragma_table_info('people') WHERE name = ?1",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            db.execute_batch(&format!(
+                "ALTER TABLE people ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}';"
+            ))?;
+            if column == "guide" {
+                // They know BillCraft already, so they get what is new and not the welcome guide.
+                db.execute("UPDATE people SET guide = '2.16.0'", [])?;
+            }
+        }
     }
     Ok(())
 }
@@ -93,6 +102,8 @@ pub struct Person {
     pub created_at: String,
     /// Two letters, such as "de". Empty until the person chooses a language.
     pub language: String,
+    /// The version up to which the person has seen or refused the guide. Empty until then.
+    pub guide: String,
     /// New with every password, so that sign-ins with an earlier one end.
     #[serde(skip)]
     pub stamp: String,
@@ -183,7 +194,7 @@ fn matches(password: &str, hash: &str) -> bool {
 
 fn load(db: &Connection, column: &str, value: &str) -> Result<Option<Person>> {
     let sql = format!(
-        "SELECT id, name, role, all_organizations, created_at, stamp, language, rights FROM people
+        "SELECT id, name, role, all_organizations, created_at, stamp, language, rights, guide FROM people
          WHERE {column} = ?1"
     );
     let person = db.query_row(&sql, [value], row).optional()?;
@@ -205,6 +216,7 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
         rights: serde_json::from_str(&row.get::<_, String>(7)?).map_err(|error| {
             rusqlite::Error::FromSqlConversionFailure(7, Type::Text, error.into())
         })?,
+        guide: row.get(8)?,
     })
 }
 
@@ -266,7 +278,7 @@ impl Store {
     pub fn people(&self) -> Result<Vec<Person>> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let mut found = db.prepare(
-            "SELECT id, name, role, all_organizations, created_at, stamp, language, rights FROM people
+            "SELECT id, name, role, all_organizations, created_at, stamp, language, rights, guide FROM people
              ORDER BY sign_in_name",
         )?;
         let found = found.query_map([], row)?;
@@ -459,6 +471,21 @@ impl Store {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         let sql = "UPDATE people SET language = ?2 WHERE id = ?1";
         db.execute(sql, [id, language])?;
+        Ok(())
+    }
+
+    /// Saves up to which version the person knows the guide, so that it is not offered again.
+    pub fn saw_guide(&self, id: &str, version: &str) -> Result<()> {
+        let numbers: Vec<_> = version.split('.').collect();
+        ensure!(
+            numbers.len() == 3
+                && numbers.iter().all(|part| {
+                    (1..=6).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+                }),
+            "Unknown version"
+        );
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        db.execute("UPDATE people SET guide = ?2 WHERE id = ?1", [id, version])?;
         Ok(())
     }
 

@@ -312,6 +312,7 @@ fn router_with_rescue(
         .route("/api/people/{id}/devices", delete(devices::reset))
         .route("/api/account/password", put(people::change_password))
         .route("/api/account/language", put(people::choose_language))
+        .route("/api/account/guide", put(people::saw_guide))
         .route("/api/account/devices", get(devices::list))
         .route("/api/account/passkeys/start", post(devices::add_start))
         .route("/api/account/passkeys", post(devices::add))
@@ -634,6 +635,15 @@ fn router_with_rescue(
                 (
                     [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
                     include_str!("../web/paths.js"),
+                )
+            }),
+        )
+        .route(
+            "/guide.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                    include_str!("../web/guide.js"),
                 )
             }),
         )
@@ -1163,7 +1173,7 @@ async fn state(
     s["person"] = match &caller {
         Caller::Server | Caller::Setup => Value::Null,
         Caller::Person(person) | Caller::Unsecured(person) => {
-            json!({"id": person.id, "name": person.name, "language": person.language})
+            json!({"id": person.id, "name": person.name, "language": person.language, "guide": person.guide})
         }
     };
     s["running"] = json!(app.is_running());

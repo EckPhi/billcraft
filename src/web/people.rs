@@ -134,6 +134,27 @@ pub(super) async fn choose_language(
     ok()
 }
 
+#[derive(Deserialize)]
+pub(super) struct Guide {
+    version: String,
+}
+
+/// A person has seen or refused the guide up to this version, on all their devices.
+pub(super) async fn saw_guide(
+    State(web): S,
+    Extension(caller): Extension<Caller>,
+    Json(seen): Json<Guide>,
+) -> ApiResult {
+    // Without a sign-in, only the browser remembers it.
+    if let Caller::Person(person) = caller {
+        let store = &web.app.store;
+        store
+            .saw_guide(&person.id, &seen.version)
+            .map_err(refused)?;
+    }
+    ok()
+}
+
 pub(super) fn storage(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
     err(StatusCode::INTERNAL_SERVER_ERROR, error)
 }

@@ -1,6 +1,6 @@
 # Translating BillCraft
 
-The web interface is written in English. The English text in `web/app.js` is the key of its translation in `web/languages/<code>.js`. A text without a translation appears in English.
+The web interface is written in English. The English text in `web/app.js` and `web/guide.js` is the key of its translation in `web/languages/<code>.js`. A text without a translation appears in English.
 
 People choose their language under **Your account**, **Settings** or on the sign-in page. BillCraft saves it with their sign-in, so that it applies on their other devices too. Without a sign-in, the browser remembers it. Until someone chooses a language, BillCraft follows the browser, and is English if it does not have the browser's language.
 

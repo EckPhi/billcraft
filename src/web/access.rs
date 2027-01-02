@@ -214,6 +214,7 @@ const READER: Routes = &[
         &[
             "/api/account/password",
             "/api/account/language",
+            "/api/account/guide",
             "/api/account/keys/{}",
         ],
     ),
@@ -650,6 +651,7 @@ mod tests {
                     rights: vec![right.into()],
                     created_at: String::new(),
                     language: String::new(),
+                    guide: String::new(),
                     stamp: String::new(),
                 })
                 .unwrap()
