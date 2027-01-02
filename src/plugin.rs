@@ -1775,6 +1775,7 @@ impl PluginRun {
             type_check: info.type_check,
             same_invoice: None,
             accepted_by_person: false,
+            auto_accepted: false,
         };
         match self.app.store.store_document(doc, &pdf) {
             Ok(saved) => {

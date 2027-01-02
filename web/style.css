@@ -765,3 +765,4 @@ dialog.modal-back::backdrop { background: rgba(12, 10, 9, .45); }
   :is(.pay-left, .pay-files) .rowi { flex-wrap: wrap; }
   :is(.pay-left, .pay-files) .rowi > div:first-child { flex-basis: 100% !important; }
 }
+.auto-accept-offer p, .modal .notice p { margin-top: 0; }

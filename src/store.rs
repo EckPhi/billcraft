@@ -614,7 +614,6 @@ pub(crate) fn migrate(s: &mut State) {
             timezone: String::new(),
             overdue_after_days: 0,
             price_notice_percent: crate::price_notice::PERCENT,
-            price_notice_holds: false,
             export_pattern: s.settings.export_pattern.clone(),
             payment_accounts: Vec::new(),
             created_at: Utc::now(),

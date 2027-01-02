@@ -36,6 +36,9 @@ pub struct EmailMeta {
     pub message_id: String,
     #[serde(default)]
     pub forwarded_by: Option<String>,
+    /// A mail server reported that the sender address is probably forged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forged: bool,
     /// Whether the attachment is an invoice; `None` for emails from before this check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<crate::mail_check::MailCheck>,
@@ -157,6 +160,9 @@ pub struct Document {
     /// A person accepted it in the Inbox and saw the notice about its price there, if it had one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accepted_by_person: bool,
+    /// Auto Accept took it from the Inbox, and no person decided about it since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_accepted: bool,
 }
 
 /// Metadata key for the name of a mailed or uploaded file. It is not an invoice number.
@@ -342,6 +348,9 @@ pub struct Vendor {
     /// How the vendor is usually paid, as a person said. New invoices start with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usual_payment: Option<crate::invoice_details::PaymentMethod>,
+    /// A person does not want the offer to turn on Auto Accept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_accept_declined: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -361,6 +370,7 @@ impl Vendor {
             rhythm: Default::default(),
             price_notice: Default::default(),
             usual_payment: None,
+            auto_accept_declined: false,
             created_at: Utc::now(),
         }
     }
@@ -1021,9 +1031,6 @@ pub struct Organization {
     /// From how many percent above the usual amount BillCraft points out an invoice. 0: never.
     #[serde(default = "default_price_notice_percent")]
     pub price_notice_percent: u16,
-    /// Auto Accept leaves such an invoice to a person.
-    #[serde(default)]
-    pub price_notice_holds: bool,
     #[serde(default)]
     pub export_pattern: ExportPattern,
     /// The accounts that pay, for payment files.

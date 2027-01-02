@@ -220,7 +220,7 @@ of the server as for [tags](#managing-tags-and-tagging-rules).
 ```sh
 billcraft organizations list
 billcraft organizations set Acme --timezone Europe/Vienna --skip-before 2026-01-01
-billcraft organizations set Acme --price-notice 30 --price-notice-holds yes
+billcraft organizations set Acme --price-notice 30
 billcraft organizations add "Acme Rentals" --vat-id ATU12345678
 ```
 

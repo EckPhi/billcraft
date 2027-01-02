@@ -65,9 +65,10 @@ fn ready(
         }
     }
     let mut notes = offer.notes;
-    // Invoices that nobody opened, such as those from Auto Accept, have no saved discount.
+    // Invoices that nobody opened, such as those from earlier versions, have no saved discount.
     if !doc.invoice_details.fields.contains_key(&Field::Discount) {
-        let read = &payment::review_data(web, doc)?["invoice_detail_suggestions"];
+        let read = &payment::review_data(&web.app.store, doc).map_err(storage_failure)?
+            ["invoice_detail_suggestions"];
         if !read["details"]["fields"]["discount"].is_null() || read["unclear_discount"] == true {
             notes.push(code::Note::info("The invoice mentions a cash discount that is not saved. Open the invoice to check it."));
         }

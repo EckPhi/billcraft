@@ -367,6 +367,8 @@ impl Store {
     }
     pub fn fail_payment(&self, job: &PendingJob, error: &str) -> Result<()> {
         self.db.lock().unwrap().execute("UPDATE payment_analysis SET status='failed',error=?4,updated_at=datetime('now') WHERE org_id=?1 AND pdf_sha256=?2 AND fingerprint=?3",params![job.org,job.hash,job.fingerprint,error])?;
+        // Auto Accept waited for the result.
+        self.rules_wanted.notify_one();
         Ok(())
     }
     pub fn set_payment_operation(&self, job: &PendingJob, operation: &str) -> Result<()> {

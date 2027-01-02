@@ -53,7 +53,7 @@ fn compared(web: &Web, org: &str, id: &str) -> ApiResult {
             continue;
         };
         let text = web.app.store.pdf_text(&doc).map_err(storage_failure)?;
-        let found = payment::review_data(web, &doc)?;
+        let found = payment::review_data(&web.app.store, &doc).map_err(storage_failure)?;
         let analyzed = !found["analysis"].is_null();
         let (state, fields) = match &text {
             PdfText::Pending if !analyzed => ("waiting", Vec::new()),

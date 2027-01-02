@@ -51,6 +51,8 @@ const newStops = () => [
     text: tr("An open invoice shows which required fields are empty. You can accept it once they are set, including how it is paid.") },
   { version: "2.18.0", when: can("editor"), path: "#/payments", mark: () => firstShown(".pay-table", ".page-head"), title: tr("Pay several invoices at once"),
     text: tr("Choose invoices, download one file and upload it to your bank. The list also shows until when a cash discount counts.") },
+  { version: "2.18.0", when: can("editor"), path: "#/inbox", mark: () => firstShown(".auto-accept-offer", ".page-head"), title: tr("Less to click for known vendors"),
+    text: tr("After three invoices of a vendor without a correction, BillCraft offers here to accept the next ones by itself. Anything unusual still waits for you, and says why.") },
 ];
 
 /** The numbers of a version, without the name of a test build, such as [2, 17, 0]. */

@@ -481,6 +481,7 @@ fn document(app: &App, integration: &Integration, planned: &Planned, run_id: &st
         type_check: None,
         same_invoice: None,
         accepted_by_person: false,
+        auto_accepted: false,
     };
     match planned.arrival {
         Arrival::Inbox => {
@@ -498,6 +499,7 @@ fn document(app: &App, integration: &Integration, planned: &Planned, run_id: &st
                 subject: format!("{title} {}", invoice.number),
                 message_id: format!("{}@{}", doc.id, supplier.domain),
                 forwarded_by: None,
+                forged: false,
                 check: Some(Default::default()),
             });
         }
