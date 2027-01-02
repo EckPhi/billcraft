@@ -7048,7 +7048,7 @@ function signInWays() {
   const passkeys = h("div", { class: "rows" }), codes = h("div", { class: "rows" });
   const load = async () => {
     // A change here can end sign-ins. Only the account page lists them.
-    $(".sign-in-places")?.refresh().catch(fail);
+    $(".sign-in-places")?.refresh().catch((error) => { if (!error.data?.needsSecondStep) fail(error); });
     const found = await api("GET", "/api/account/devices");
     const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch((error) => { if (!error.data?.needsSecondStep) fail(error); }); return reply; };
     // What is left after one of them is gone. Administrators never get by with the password alone.
