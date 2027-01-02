@@ -1058,6 +1058,9 @@ pub struct State {
     /// Emails that point to an invoice, but have no file with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missed_mails: Vec<crate::missed_mail::MissedMail>,
+    /// Emails that are payment reminders. A PDF has its reminder in the check of its document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mail_reminders: Vec<crate::payment_reminder::MailReminder>,
     #[serde(default)]
     pub plugins: crate::plugin_store::installed::Plugins,
     #[serde(default)]

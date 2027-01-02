@@ -1933,7 +1933,7 @@ function invoicePane(d) {
       typeCheckNote(d, beforeAnswer), sameInvoiceNote(d, beforeAnswer), priceNotice(d), vendorUpdate.element)),
     h("iframe", { src: `/api/documents/${d.id}/pdf#toolbar=0&view=FitH`, title: tr("Invoice viewer") }),
     h("div", { class: "meta" }, facts, code, editable(
-      field(tr("Tags"), tagEditor(d)), creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)),
+      field(tr("Tags"), tagEditor(d)), remindersLine(d.id), creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)),
       h("div", { class: "muted small invoice-origin" }, h("div", {}, tr`Added via ${providerLabel(d)} · ${fmtTime(d.created_at)}`, d.email ? tr` · From: ${d.email.from_name} <${d.email.from_address}> · ${d.email.subject || tr("No subject")}` : ""),
         pdfTextLine(d))));
 }
@@ -2137,7 +2137,8 @@ function docPane(d, extra, review, sourceLabel) {
   };
   const showMissing = () => {
     // Saved values arrive with the details of the payment.
-    if (!paymentEvidence) return;
+    // A payment reminder needs none of them.
+    if (!paymentEvidence || reminderState(d) === "certain") return;
     const all = required(), missing = all.filter((one) => one.missing);
     for (const { element, input, missing } of all) {
       element.classList.toggle("is-missing", missing);
@@ -2419,7 +2420,7 @@ function docPane(d, extra, review, sourceLabel) {
         }), priceNotice(d), typeQuestion, paymentNotices, vendorUpdate.element),
         picker.element, detailEditor.parts.main, payment,
         h("div", {}, tags.element, Object.values(folds).map((fold) => fold.element), reading.element),
-        extra?.window ? null : [creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)])),
+        extra?.window ? null : [remindersLine(d.id), creditLinksLine(d.id), erpPaymentLine(d.id), erpLines(d.id), invoiceExports(d)])),
       h("div", { class: "review-bar" }, saveError, only("editor", requiredNote), h("div", { class: "row" }, more, h("span", { class: "spacer" }), only("editor", [extra?.before,
         h("button", { class: extra?.window ? "btn primary" : "btn", onclick: () => save() }, tr("Save")), extra?.accept])))));
   summarize();
@@ -4010,11 +4011,25 @@ function priceNote(d) {
   return tr`${amount(found.total)} is ${found.percent} % higher than the last ${found.count} invoices of this vendor. Usually it is ${amount(found.usual)}, so this is ${amount(found.difference)} more.`;
 }
 
+const REMINDER_LEVELS = { first: tr("First reminder"), second: tr("Second reminder"), third: tr("Third reminder"), fourth: tr("Fourth reminder"), last: tr("Last reminder") };
+/** What a payment reminder says, as far as BillCraft could read it. */
+const reminderFacts = (r) => [REMINDER_LEVELS[r.level], r.fee && tr`Fee ${r.currency ? exactMoney({ amount: r.fee, currency: r.currency }) : r.fee}`, r.deadline && tr`pay by ${fmtDate(r.deadline)}`].filter(Boolean).join(" · ");
+/** Whether a PDF from an email is a payment reminder ("certain") or may be one ("question"). */
+function reminderState(d) {
+  const check = d.email?.check, found = check?.reminder;
+  if (!found || found.rejected || d.status === "accepted" || d.deleted_at) return null;
+  if (check.verdict === "not_invoice" && !found.unsure) return "certain";
+  return ["not_invoice", "uncertain"].includes(check.verdict) && d.status === "pending" ? "question" : null;
+}
+
 /** Why BillCraft is not sure about a PDF from an email. Nothing for invoices and other sources. */
 function mailCheckNote(d) {
   const check = d.email?.check;
   // Only the Inbox is checked.
   if (check?.verdict === "waiting") return d.status === "pending" ? h("span", { class: "small muted" }, tr("Checking if it is an invoice…")) : null;
+  const state = reminderState(d);
+  if (state === "certain") return h("span", { class: "small" }, h("span", { class: "badge amber" }, tr("Payment reminder")), " ", reminderFacts(check.reminder) || serverText(check.reason));
+  if (state === "question") return h("span", { class: "small" }, tr("It may be a payment reminder."), " ", serverText(check.reason));
   if (check?.verdict === "uncertain") return h("span", { class: "small" }, trParts`Not sure if it is an invoice. ${serverText(check.reason)}`, check.remembered ? ` ${serverText(check.remembered)}` : null);
   if (notAnInvoice(d)) return h("span", { class: "small" }, serverText(check.reason));
   const vendor = S.vendors.find((v) => v.id === d.vendor_id);
@@ -4190,6 +4205,12 @@ function inboxPage() {
     await reload("docs", "state", "vendors");
     render();
   };
+  const isReminder = async (d) => {
+    if (selected === d && selectedReview.retainDraft?.() === false) return;
+    await answerReminder(d.id, { is_reminder: true }, tr("Saved as a payment reminder. It is listed under Open Issues."));
+    await reload("docs", "state");
+    render();
+  };
   split.append(left); body.append(split);
   for (const [vid, docs] of Object.entries(groups)) {
     const vendor = S.vendors.find((v) => v.id === vid);
@@ -4238,6 +4259,7 @@ function inboxPage() {
         d === docs[0] ? vendorActions : null,
         // An open invoice has these buttons in its form.
         reviewing || !can("editor") ? null : [inboxView.others ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isInvoice(d); } }, tr("It is an invoice")) : null,
+          reminderState(d) === "question" ? h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return isReminder(d); } }, tr("It is a payment reminder")) : null,
           h("button", { class: "btn sm", onclick: (e) => { e.stopPropagation(); return ignore(d); } }, tr("Ignore")),
           inboxView.others ? null : h("button", { class: "btn sm primary", onclick: (e) => { e.stopPropagation(); return acceptInboxInvoice(d, null, open); } }, tr("Accept"))]));
     }
@@ -4252,9 +4274,11 @@ function inboxPage() {
     const pane = docPane(selected, {
       close,
       before: [h("button", { class: "btn", onclick: () => ignore(selected) }, tr("Ignore")),
-        inboxView.others ? h("button", { class: "btn", onclick: () => isInvoice(selected) }, tr("It is an invoice")) : null],
-      confirm: selected.email?.check?.verdict === "uncertain" ? h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, tr("It is an invoice")) : null,
-      accept: h("button", { class: "btn primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, tr("Accept")),
+        inboxView.others ? h("button", { class: "btn", onclick: () => isInvoice(selected) }, tr("It is an invoice")) : null,
+        inboxView.others && reminderState(selected) !== "certain" ? h("button", { class: "btn", onclick: () => isReminder(selected) }, tr("It is a payment reminder")) : null],
+      confirm: selected.email?.check?.verdict === "uncertain" ? h("div", { class: "row" }, h("button", { class: "btn sm", onclick: () => isInvoice(selected) }, tr("It is an invoice")),
+        h("button", { class: "btn sm", onclick: () => isReminder(selected) }, tr("It is a payment reminder"))) : null,
+      accept: reminderState(selected) === "certain" ? null : h("button", { class: "btn primary", onclick: () => acceptInboxInvoice(selected, selectedReview) }, tr("Accept")),
     }, selectedReview, sources.get(selected.id).label);
     pane.setAttribute("aria-label", tr("Invoice review"));
     split.append(h("section", { class: "inbox-review", "data-invoice": selected.id, "data-org": currentOrg }, pane));
@@ -4291,7 +4315,7 @@ function itemText(it) {
 // Everything that needs a person. The server calculates it from current facts on every request.
 const ISSUE_KINDS = {
   overdue: [tr("Overdue"), "red"], partly_paid: [tr("Partly paid"), "amber"], not_due: [tr("Not due yet"), ""], no_due_date: [tr("Unpaid without a due date"), "amber"],
-  overpaid: [tr("Overpaid"), "amber"], payment_unknown: [tr("Payment unknown"), "amber"], type_question: [tr("Invoice or credit note?"), "amber"], same_invoice: [tr("Same invoice twice?"), "amber"], higher_price: [tr("Higher than usual"), "amber"], missing_tag: [tr("Missing tag"), "amber"], missing_pdf: [tr("Missing PDF"), "red"], missing_total: [tr("No total"), "amber"], missing_invoice: [tr("Missing invoice"), "amber"],
+  overpaid: [tr("Overpaid"), "amber"], payment_reminder: [tr("Payment reminder"), "red"], payment_unknown: [tr("Payment unknown"), "amber"], type_question: [tr("Invoice or credit note?"), "amber"], same_invoice: [tr("Same invoice twice?"), "amber"], higher_price: [tr("Higher than usual"), "amber"], missing_tag: [tr("Missing tag"), "amber"], missing_pdf: [tr("Missing PDF"), "red"], missing_total: [tr("No total"), "amber"], missing_invoice: [tr("Missing invoice"), "amber"],
   export_failed: [tr("Export failed"), "red"], monthly_export: [tr("Monthly export"), "amber"], erp_sync: [tr("ERP record"), "amber"], vendor_sync: [tr("Vendor in the ERP"), "amber"], erp_key: [tr("ERP key expires"), "red"], bank_data: [tr("Bank data"), "amber"], collection: [tr("Collecting"), "red"], plugin_missing: [tr("Plugin not installed"), "red"], backup: [tr("Backup"), "red"],
 };
 const ISSUE_SHOW = [["open", tr("Open")], ["acknowledged", tr("Acknowledged")], ["ignored", tr("Ignored")], ["", tr("All")]];
@@ -4364,7 +4388,7 @@ function issueList(data, view, { redraw, decide, reload }) {
     const rows = shown.filter((issue) => issue.kind === kind);
     return rows.length ? h("section", { style: "margin-bottom:16px" }, h("div", { class: "section-title" }, label, " ", h("span", { class: `badge ${color}` }, rows.length),
         kind === "missing_total" && can("editor") ? h("button", { class: "btn sm", style: "margin-left:8px", onclick: () => fillTotals(reload) }, tr("Fill in totals")) : null),
-      h("div", { class: "rows" }, rows.map((issue) => issueRow(issue, decide)))) : null;
+      h("div", { class: "rows" }, rows.map((issue) => issueRow(issue, decide, reload)))) : null;
   });
   return [
     payments ? h("p", {}, trn(payments.settled, "{0} invoice is paid, {1} open, and {2} unknown.", "{0} invoices are paid, {1} open, and {2} unknown.", payments.settled, payments.open, payments.unknown),
@@ -4422,8 +4446,17 @@ async function fillTotals(saved) {
   } }], true);
 }
 
-function issueRow(issue, decide) {
-  const invoice = issue.document ? [h("b", {}, issue.vendor || tr("Unknown Vendor")), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : issue.kind === "missing_invoice" ? h("b", {}, issue.vendor) : null;
+/** What a person can say about a payment reminder in the list of open issues. */
+function reminderActions(reminder, reload) {
+  const answer = (is_reminder, done) => h("button", { class: "btn sm", onclick: () => answerReminder(reminder.id, { is_reminder }, done).then(reload).catch(fail) },
+    is_reminder ? tr("It is a payment reminder") : tr("Not a payment reminder"));
+  return [reminder.document ? h("a", { class: "btn sm", href: `/api/documents/${encodeURIComponent(reminder.document)}/pdf`, target: "_blank", rel: "noreferrer" }, tr("Open reminder")) : null,
+    only("editor", [h("button", { class: "btn sm", onclick: () => chooseReminderInvoices(reminder, reload) }, reminder.invoices.length ? tr("Change invoices…") : tr("Choose invoice…")),
+      reminder.certainty === "question" ? answer(true, tr("Saved as a payment reminder")) : null, answer(false, tr("This is no longer listed as a payment reminder"))])];
+}
+
+function issueRow(issue, decide, reload) {
+  const invoice = issue.document ? [h("b", {}, issue.vendor || tr("Unknown Vendor")), ` ${issue.invoice_number || ""} `, issue.invoice_date ? h("span", { class: "muted" }, fmtDate(issue.invoice_date)) : null] : ["missing_invoice", "payment_reminder"].includes(issue.kind) ? h("b", {}, issue.vendor) : null;
   const last = issue.decisions.at(-1);
   const link = (label, href, allowed = can("admin")) => allowed ? h("a", { class: "btn sm", href }, label) : null;
   const target = () => {
@@ -4453,10 +4486,13 @@ function issueRow(issue, decide) {
   return h("div", { class: "rowi", "data-entry": issue.id }, h("div", { class: "t" },
     invoice ? h("div", {}, invoice) : null,
     h("div", { class: invoice ? "small" : "" }, issue.doubt ? ERP_PAYMENT_DOUBT[issue.doubt] || serverText(issue.detail) : serverText(issue.detail)),
-    issue.amount || issue.due ? h("div", { class: "small" }, [issue.amount ? issue.kind === "overpaid" ? tr`${exactMoney(issue.amount)} difference` : tr`${exactMoney(issue.amount)} open` : null, issue.due ? tr`due ${fmtDate(issue.due)}` : null].filter(Boolean).join(" · ")) : null,
+    issue.payment ? h("div", { class: "small" }, h("b", {}, serverText(issue.payment))) : null,
+    issue.reminder?.subject ? h("div", { class: "d" }, tr`Email: ${issue.reminder.subject}`) : null,
+    issue.amount || issue.due ? h("div", { class: "small" }, [issue.amount ? issue.kind === "overpaid" ? tr`${exactMoney(issue.amount)} difference` : tr`${exactMoney(issue.amount)} open` : null, issue.due ? issue.reminder ? tr`pay by ${fmtDate(issue.due)}` : tr`due ${fmtDate(issue.due)}` : null].filter(Boolean).join(" · ")) : null,
     issue.tags.length ? h("div", { class: "chips" }, issue.tags.map((tag) => h("span", { class: "pill" }, tag.name))) : null,
     last?.applies && issue.state !== "open" ? h("div", { class: "d" }, `${issue.state === "ignored" ? tr("Ignored") : tr("Acknowledged")} ${fmtTime(last.at)}${last.reason ? `: ${last.reason}` : ""}`) : null,
-    last && !last.applies ? h("div", { class: "d" }, tr`Open again, because something changed since ${fmtTime(last.at)}.`) : null),
+    last && !last.applies ? h("div", { class: "d" }, tr`Open again, because something changed since ${fmtTime(last.at)}.`) : null,
+    issue.reminder ? h("div", { class: "row", style: "margin-top:8px;flex-wrap:wrap" }, reminderActions(issue.reminder, reload)) : null),
   issue.url ? h("a", { href: issue.url, target: "_blank", rel: "noreferrer" }, tr("Open in ERP")) : null,
   issue.kind === "erp_sync" ? link(tr("Open ERP Sync"), // The invoice itself may be gone.
     `#/open/${encodeURIComponent(currentOrg)}/erp_records/${encodeURIComponent(issue.document || issue.id.slice(issue.kind.length + 1))}`, opens("erp-sync")) : null,
@@ -5985,6 +6021,59 @@ function creditLinksContent(view) {
   ];
 }
 
+async function answerReminder(id, answer, done) {
+  await api("POST", `/api/payment-reminders/${encodeURIComponent(id)}`, answer);
+  toast(done);
+}
+/** The invoices of a payment reminder, chosen by a person. */
+function chooseReminderInvoices(reminder, saved) {
+  const chosen = new Map(reminder.invoices.map((entry) => [entry.id, entry]));
+  const list = h("div", { class: "rows", style: "max-height:45vh;overflow:auto" });
+  const row = (entry) => h("label", { class: "rowi" }, h("input", { type: "checkbox", checked: chosen.has(entry.id), onchange: (e) => { if (e.target.checked) chosen.set(entry.id, entry); else chosen.delete(entry.id); } }),
+    h("div", { class: "t" }, h("div", {}, h("b", {}, entry.vendor || tr("Unknown Vendor")), ` ${entry.number}`), h("div", { class: "small muted" }, [fmtDate(entry.date), money(entry)].filter(Boolean).join(" · "))));
+  let request = 0;
+  const load = async () => {
+    const now = ++request;
+    try {
+      const found = await api("GET", `/api/payment-reminders/${encodeURIComponent(reminder.id)}/choices?search=${encodeURIComponent(search.value.trim())}`);
+      if (now !== request) return;
+      // What is ticked stays visible, also if the search does not find it.
+      const hidden = [...chosen.values()].filter((entry) => !found.some((other) => other.id === entry.id));
+      const rows = [...hidden, ...found];
+      list.replaceChildren(...(rows.length ? rows.map(row) : [h("p", { class: "muted" }, tr("No invoice matches"))]));
+    } catch (error) { if (now === request) list.replaceChildren(h("p", { class: "notice", role: "alert" }, error.message)); }
+  };
+  const search = inp("", { type: "search", placeholder: tr("Vendor or invoice number"), "aria-label": tr("Search invoices"), style: "width:100%;margin:12px 0", oninput: load });
+  modal(tr("Invoices of this reminder"), [
+    h("p", {}, tr("Tick the invoices that the reminder is about. Without a tick, BillCraft looks for them by their numbers.")), search, list,
+  ], [{ label: tr("Save"), class: "primary", onclick: async () => {
+    await answerReminder(reminder.id, { invoices: [...chosen.keys()] }, tr("Invoices saved"));
+    await saved();
+  } }]);
+  load();
+}
+/** The reminders about an invoice. */
+function remindersLine(id) {
+  const org = currentOrg;
+  const panel = h("div", { class: "reminders", hidden: true, role: "status" });
+  const load = async () => {
+    const view = await api("GET", `/api/documents/${encodeURIComponent(id)}/payment-reminders`).catch(() => null);
+    if (!view || org !== currentOrg || !panel.isConnected) return;
+    const entry = (r) => h("div", { class: "small" }, h("b", {}, r.certainty === "question" ? tr`Maybe a payment reminder of ${fmtDate(r.date)}` : tr`Payment reminder of ${fmtDate(r.date)}`),
+      reminderFacts(r) ? ` · ${reminderFacts(r)}` : null, h("div", { class: "muted" }, [r.from, r.subject].filter(Boolean).join(" · ")),
+      h("div", { class: "row" }, r.document ? h("a", { class: "btn sm", href: `/api/documents/${encodeURIComponent(r.document)}/pdf`, target: "_blank", rel: "noreferrer" }, tr("Open PDF")) : null,
+        only("editor", h("button", { type: "button", class: "btn sm", onclick: () => chooseReminderInvoices(r, load) }, tr("Change invoices…")))));
+    const own = view.own && view.own.certainty === "certain" ? h("div", { class: "small" },
+      view.own.invoices.length ? tr`About ${listText(view.own.invoices.map((named) => named.number))}` : tr("It is not clear which invoice it is about."),
+      view.own.missing.length ? ` ${tr`BillCraft does not have ${listText(view.own.missing)}.`}` : null,
+      only("editor", h("div", { class: "row" }, h("button", { type: "button", class: "btn sm", onclick: () => chooseReminderInvoices(view.own, load) }, tr("Change invoices…"))))) : null;
+    panel.hidden = !own && !view.about.length;
+    panel.replaceChildren(...[own && field(tr("Invoices of this reminder"), own), view.about.length ? field(tr("Payment reminders"), h("div", {}, view.about.map(entry))) : null].filter(Boolean));
+  };
+  queueMicrotask(load);
+  return panel;
+}
+
 function creditLinksLine(id) {
   const org = currentOrg;
   const panel = h("div", { class: "small", hidden: true, role: "status" });
@@ -6251,6 +6340,7 @@ function notificationForm(data, redraw, body) {
     monthly_export: toggle(tr("Monthly exports"), tr("A month is incomplete, failed, or changed after its export."), settings.monthly_export),
     collection: toggle(tr("Collecting invoices"), tr("An integration failed, or its sign-in expired."), settings.collection),
     missing_invoices: toggle(tr("Missing invoices"), tr("A regular invoice of a vendor did not arrive."), settings.missing_invoices),
+    payment_reminders: toggle(tr("Payment reminders"), tr("A vendor sent a payment reminder by email."), settings.payment_reminders),
     backup: toggle(tr("Backups"), tr("The scheduled backup of the whole installation failed or is overdue."), settings.backup),
     other: toggle(tr("Missing data and other failures"), tr("Missing tags, PDFs and due dates, failed exports, ERP records, ERP keys that expire and old bank data."), settings.other),
   };
@@ -6271,7 +6361,7 @@ function notificationForm(data, redraw, body) {
   const values = () => ({
     channel: channel.value, recipient: recipient.value, url: address("webhook", url), service: address("service", service), hour: Number(hour.value),
     before_due: kinds.before.input.checked ? Number(days.value) : null, overdue: kinds.overdue.input.checked,
-    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, missing_invoices: kinds.missing_invoices.input.checked, backup: kinds.backup.input.checked, other: kinds.other.input.checked, details: details.input.checked,
+    monthly_export: kinds.monthly_export.input.checked, collection: kinds.collection.input.checked, missing_invoices: kinds.missing_invoices.input.checked, payment_reminders: kinds.payment_reminders.input.checked, backup: kinds.backup.input.checked, other: kinds.other.input.checked, details: details.input.checked,
     language: messageLanguage.value,
   });
   const run = (work, done) => async (event) => {
@@ -6308,7 +6398,7 @@ function notificationForm(data, redraw, body) {
     h("p", { class: "muted" }, trParts`BillCraft sends one message a day at most, and only if there is something new under ${h("a", { href: "#/attention" }, tr("Open Issues"))}. It tells you about an issue once, and again if it changes. Reminders about payments wait while the bank data is not recent.`),
     settings.paused ? h("p", { class: "notice" }, tr("Notifications are paused, because this installation was restored from a backup. Save these settings to turn them on again.")) : null,
     h("div", { class: "section-title" }, tr("Tell me about")),
-    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field(tr("Days before the due date"), days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.backup, kinds.other),
+    h("div", { class: "card", style: "display:grid;gap:12px" }, kinds.before, field(tr("Days before the due date"), days), kinds.overdue, kinds.monthly_export, kinds.collection, kinds.missing_invoices, kinds.payment_reminders, kinds.backup, kinds.other),
     h("div", { class: "section-title" }, tr("How")),
     noServer,
     h("div", { class: "rows" }, rowItem(tr("Channel"), null, channel), email, chat, hook, inLanguage, rowItem(tr("Not before"), tr("Hour of the day, from 0 to 23."), hour)),

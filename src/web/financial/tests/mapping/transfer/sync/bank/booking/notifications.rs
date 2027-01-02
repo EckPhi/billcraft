@@ -575,6 +575,47 @@ async fn a_missing_invoice_is_only_told_on_request() {
 }
 
 #[tokio::test]
+async fn a_payment_reminder_is_told_on_request_and_says_what_is_paid() {
+    let office = Office::new().await;
+    let hook = Hook::new().await;
+    let fixture = &office.world.fixture;
+    let done = office.invoice("done").await;
+    office.pay("p1", day(1, 4), &done, "-100.00");
+    office.world.refresh().await;
+    office.check().await;
+    office.world.paid("done", "paid").await;
+    let mail = json!({
+        "id": "r1", "org_id": fixture.org, "integration_id": "m1", "message_id": "a@b",
+        "from_name": "Example Energy", "from_address": "billing@example.com",
+        "subject": "Zahlungserinnerung", "date": "2026-12-01", "created_at": "2026-12-01T00:00:00Z",
+        "reminder": {"level": "second", "fee": "5.00", "currency": "EUR", "invoices": ["done"]},
+    });
+    let mail = serde_json::from_value(mail).unwrap();
+    fixture
+        .store
+        .update(|state| state.mail_reminders.push(mail));
+    let issue = office.issue("payment_reminder:r1").await.unwrap();
+    let paid = format!("It was paid on {} according to the ERP", day(1, 4));
+    let paid = format!("{paid}. The reminder can have crossed with the payment");
+    assert_eq!(issue["payment"], paid, "{issue}");
+    assert_eq!(issue["document"], "done");
+
+    let others = json!({"collection": true, "other": true, "overdue": true});
+    office.notify(&hook, others).await;
+    office.later(0, 0).await;
+    let told = |body: &Value| body.to_string().contains("payment_reminder");
+    assert!(!hook.take().iter().any(|(_, body)| told(body)));
+    let on = json!({"payment_reminders": true, "details": true});
+    office.notify(&hook, on).await;
+    office.later(1, 0).await;
+    let messages = hook.take();
+    assert_eq!(messages.len(), 1);
+    let count = json!([{"kind": "payment_reminder", "count": 1}]);
+    assert_eq!(messages[0].1["counts"], count);
+    assert!(messages[0].1["issues"].to_string().contains(&paid));
+}
+
+#[tokio::test]
 async fn a_failed_backup_is_only_told_on_request() {
     let office = Office::new().await;
     let hook = Hook::new().await;

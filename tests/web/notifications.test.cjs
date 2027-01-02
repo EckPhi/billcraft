@@ -35,7 +35,7 @@ function harness() {
 }
 
 const rest = { services: ['ntfy', 'Slack'] };
-const settings = (extra) => ({ channel: 'webhook', recipient: '', url: '********', service: '', hour: 7, before_due: null, overdue: false, monthly_export: true, collection: false, missing_invoices: false, backup: false, other: false, details: false, paused: false, ...extra });
+const settings = (extra) => ({ channel: 'webhook', recipient: '', url: '********', service: '', hour: 7, before_due: null, overdue: false, monthly_export: true, collection: false, missing_invoices: false, payment_reminders: false, backup: false, other: false, details: false, paused: false, ...extra });
 
 test('saving keeps a secret address unless a person enters another one', async () => {
   const { context, calls, button, labelled } = harness();

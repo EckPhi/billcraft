@@ -240,6 +240,18 @@ mod tests {
                 "Choices loaded (Account: 3 choices; Team: 2 choices)",
                 "Auswahl geladen (Account: 3 Möglichkeiten; Team: 2 Möglichkeiten)",
             ),
+            (
+                "On 2026-12-01 the vendor sent a payment reminder for these invoices: 4711, 4712. \
+                 It is the second reminder. A fee of 5.00 EUR was added",
+                "Am 01.12.2026 hat der Lieferant eine Zahlungserinnerung zu diesen Rechnungen \
+                 geschickt: 4711, 4712. Es ist die zweite Mahnung. Dazu kommt eine Gebühr von \
+                 5.00 EUR",
+            ),
+            (
+                "It was paid on 2026-11-30 according to the ERP. The reminder can have crossed with the payment",
+                "Laut ERP wurde sie am 30.11.2026 bezahlt. Die Zahlungserinnerung kann sich mit der \
+                 Zahlung überschnitten haben",
+            ),
             // Names stay, also if they are the same as a message.
             ("Missing tag: Unpaid", "Fehlendes Schlagwort: Unpaid"),
             ("The invoice is already paid", "Die Rechnung ist schon bezahlt"),
