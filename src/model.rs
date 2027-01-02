@@ -339,6 +339,9 @@ pub struct Vendor {
     /// Whether BillCraft points out invoices that cost much more than usual.
     #[serde(default)]
     pub price_notice: crate::price_notice::PriceNotice,
+    /// How the vendor is usually paid, as a person said. New invoices start with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usual_payment: Option<crate::invoice_details::PaymentMethod>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -357,6 +360,7 @@ impl Vendor {
             mail_decisions: Vec::new(),
             rhythm: Default::default(),
             price_notice: Default::default(),
+            usual_payment: None,
             created_at: Utc::now(),
         }
     }

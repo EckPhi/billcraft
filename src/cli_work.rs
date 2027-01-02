@@ -41,6 +41,7 @@ pub const VALUES: &[&str] = &[
     "--address",
     "--tax-id",
     "--vat-id",
+    "--usual-payment",
     "--erp",
 ];
 
@@ -268,6 +269,14 @@ pub fn parse(args: &mut Args, words: &[&str]) -> Result<Option<Work>> {
                     change.insert(field.into(), value.into());
                 }
             }
+            if let Some(usual) = args.take("--usual-payment") {
+                ensure!(
+                    ["transfer", "direct_debit", "paid", "none"].contains(&usual.as_str()),
+                    "Choose --usual-payment transfer, direct_debit, paid or none"
+                );
+                let usual = if usual == "none" { "" } else { &usual };
+                change.insert("usual_payment".into(), usual.into());
+            }
             ensure!(!change.is_empty(), "Say what to change; use --help");
             Work::Vendor {
                 vendor: (*vendor).into(),
@@ -409,6 +418,9 @@ pub async fn run(client: &ApiClient, work: Work) -> Result<Output> {
             let mut text = format!("{} vendors", vendors.len());
             for vendor in &vendors {
                 text += &format!("\n  {}  {}", str_of(&vendor["name"]), str_of(&vendor["id"]));
+                if let Some(usual) = vendor["usual_payment"].as_str() {
+                    text += &format!("  usually paid: {usual}");
+                }
             }
             Ok(Output {
                 value: json!({ "vendors": vendors }),
@@ -639,6 +651,24 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
     if let Some(percent) = doc["price_notice"]["percent"].as_f64() {
         text += &format!("\nWarning: the total is {percent} % higher than usual");
     }
+    let usual = &review["usual_payment"];
+    if let Some(method) = usual["method"].as_str().filter(|_| doc["type"] != "refund") {
+        text += &match str_of(&usual["state"]) {
+            "used" => format!("\nUsually paid: {method}. Save it with --payment {method}"),
+            "unread" => {
+                format!("\nWarning: usually paid: {method}, but BillCraft could not read all of the PDF to check that")
+            }
+            _ => match str_of(&usual["document"]) {
+                "open" => format!(
+                    "\nWarning: usually paid: {method}, but the invoice still expects money"
+                ),
+                "other" => {
+                    format!("\nWarning: usually paid: {method}, but the invoice names another way")
+                }
+                other => format!("\nWarning: usually paid: {method}, but the invoice says {other}"),
+            },
+        };
+    }
     if doc["type_question"] == true {
         text += "\nQuestion: is it an invoice or a credit note?";
     }
@@ -653,6 +683,7 @@ async fn show(client: &ApiClient, id: &str) -> Result<Output> {
             "invoice": doc, "tags": labels, "missing": missing, "details": review["invoice_details"],
             "reading": review["status"], "suggestions": review["invoice_suggestions"],
             "detail_suggestions": review["invoice_detail_suggestions"],
+            "usual_payment": usual,
             "field_sources": review["invoice_field_sources"], "erp": erp,
         }),
         text,

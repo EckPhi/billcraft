@@ -970,3 +970,80 @@ test('how an invoice is paid is filled in, saved and left out of credit notes', 
   receive(result);
   assert.equal(choice().value, '');
 });
+
+/** An open invoice of a vendor, with what the server says about the usual way to pay. */
+function paidBy(vendor, data, doc = {}) {
+  const app = harness();
+  const { ctx, nodes, requests } = app;
+  const text = (node) => typeof node === 'object' && node ? node.children.flat(Infinity).map(text).join('') : String(node ?? '');
+  ctx.S.vendors = [{ id: 'v1', name: 'Stadtwerke', ...vendor }];
+  const draw = () => {
+    ctx.docPane({ id: 'debit', status: 'pending', type: 'invoice', vendor_id: 'v1', metadata: {}, ...doc }, undefined, {});
+    app.receive({ invoice_details: {}, ...data });
+  };
+  draw();
+  const choice = () => nodes.findLast((n) => n.attrs['aria-label'] === 'How it is paid' && n.tag === 'select');
+  return { ...app, draw, choice, note: () => text(nodes.findLast((n) => n.attrs.class === 'suggestion usual-payment')),
+    source: () => nodes.findLast((n) => n.attrs['data-field-source'])?.attrs['data-field-source'],
+    choose(value) { choice().value = value; choice().attrs.oninput(); },
+    button: (label) => nodes.findLast((n) => n.tag === 'button' && n.children.includes(label)),
+    saved: () => requests.findLast(({ url }) => url === '/api/documents/debit').body };
+}
+const usual = (method, state, more) => ({ usual_payment: { method, state, document: null, words: '', ...more } });
+
+test('a new invoice starts with the usual way of its vendor and says so', async () => {
+  const app = paidBy({ usual_payment: 'direct_debit' }, { ...usual('direct_debit', 'used'),
+    invoice_detail_suggestions: { details: { fields: { payment_method: { value: 'direct_debit', vendor: true } } } } });
+  assert.equal(app.choice().value, 'direct_debit');
+  assert.equal(app.source(), 'vendor');
+  assert.equal(app.note(), '');
+  await app.button('Save').attrs.onclick();
+  assert.equal(app.saved().invoice_details.fields.payment_method, 'direct_debit');
+  assert.deepEqual({ ...app.saved().invoice_field_sources['fields.payment_method'] }, { kind: 'vendor' });
+});
+
+test('an invoice that says something else stays open and names both', async () => {
+  const app = paidBy({ usual_payment: 'direct_debit' }, usual('direct_debit', 'differs', { document: 'transfer', words: 'Bitte überweisen' }));
+  assert.equal(app.choice().value, '');
+  assert.match(app.note(), /Stadtwerke: Direct debit.*Transfer.*“Bitte überweisen”/);
+  // Saved like this, a later default does not change it.
+  await app.button('Save').attrs.onclick();
+  assert.equal(app.saved().invoice_details.fields.payment_method, null);
+  for (const [state, document, words] of [['differs', 'open', /still expects money/], ['differs', 'other', /another way/], ['unread', null, /could not read/]]) {
+    assert.match(paidBy({ usual_payment: 'paid' }, usual('paid', state, { document })).note(), words);
+  }
+  // Nobody pays a credit note.
+  assert.equal(paidBy({ usual_payment: 'paid' }, usual('paid', 'unread'), { type: 'refund' }).note(), '');
+});
+
+test('an empty choice is only saved if the person could see what the document says', async () => {
+  for (const [data, doc] of [[{ invoice_text_pending: true }, {}], [{ text_pending: true }, {}], [{}, { vendor_id: null }], [{}, { type: 'refund' }]]) {
+    const app = paidBy({}, data, doc);
+    await app.button('Save').attrs.onclick();
+    assert.equal(app.saved().invoice_details.fields, undefined);
+  }
+});
+
+test('a corrected invoice offers to remember the choice, and never does it alone', async () => {
+  const app = paidBy({ usual_payment: 'transfer' }, {});
+  app.ctx.reload = async () => { app.ctx.S.vendors = [{ id: 'v1', name: 'Stadtwerke', usual_payment: 'direct_debit' }]; };
+  app.choose('direct_debit');
+  assert.match(app.note(), /Stadtwerke.*“Direct debit” instead of “Transfer”/);
+  assert.equal(app.requests.length, 0);
+  await app.button('Remember').attrs.onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.requests)), [{ method: 'PATCH', url: '/api/vendors/v1',
+    body: { usual_payment: 'direct_debit', expected: { usual_payment: 'transfer' } } }]);
+  assert.equal(app.note(), '');
+  assert.equal(app.choice().value, 'direct_debit');
+  app.choose('paid');
+  assert.match(app.note(), /“Already paid” instead of “Direct debit”/);
+  app.choose('');
+  assert.equal(app.note(), '');
+  // The reason from before the vendor got another default is out of date.
+  const stale = paidBy({ usual_payment: 'transfer' }, usual('transfer', 'differs', { document: 'other' }));
+  stale.ctx.reload = async () => { stale.ctx.S.vendors = app.ctx.S.vendors; };
+  stale.choose('direct_debit');
+  await stale.button('Remember').attrs.onclick();
+  stale.choose('');
+  assert.equal(stale.note(), '');
+});

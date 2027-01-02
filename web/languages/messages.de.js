@@ -987,6 +987,12 @@ MESSAGES.de = {
   "Download failed or was cancelled.": "Der Download ist fehlgeschlagen oder wurde abgebrochen.",
   "Saved server address is invalid: {0}": "Die gespeicherte Adresse des Servers ist ungültig: {+0}",
   "Unknown server": "Unbekannter Server",
+  "Move BillCraft to the Applications folder and open it there first.": "Bewegen Sie BillCraft zuerst in den Ordner „Programme“ und öffnen Sie es dort.",
+  "BillCraft was updated or moved. Close it and open it again first.": "BillCraft wurde aktualisiert oder verschoben. Schließen Sie es und öffnen Sie es wieder.",
+  "There is another program at {0}.": "Unter {0} gibt es schon ein anderes Programm.",
+  "{0} could not be changed: {1}": "{0} konnte nicht geändert werden: {1}",
+  "BillCraft adds the command billcraft for the terminal.": "BillCraft fügt den Befehl billcraft für das Terminal hinzu.",
+  "BillCraft removes the command billcraft from the terminal.": "BillCraft entfernt den Befehl billcraft aus dem Terminal.",
   "Enter a server name": "Geben Sie einen Namen für den Server ein",
   "Switch away from this server before removing it": "Wechseln Sie zu einem anderen Server, bevor Sie diesen entfernen",
   // Included plugins, in exporters/ and ocr-plugins/

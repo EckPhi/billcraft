@@ -2457,3 +2457,145 @@ async fn inbox_values_are_picked_from_the_page_by_click_and_drag() -> anyhow::Re
     .await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_invoice_starts_with_the_usual_way_of_its_vendor() -> anyhow::Result<()> {
+    let (_dir, store, router, org) = setup().await?;
+    let hash = store.read(|s| s.documents[0].pdf_sha256.clone());
+    let ask = |method: &'static str, path: &str, value: Value| {
+        let request = router.clone().oneshot(req(method, path, &org, value));
+        async move {
+            let response = request.await.unwrap();
+            let status = response.status();
+            (status, body(response).await)
+        }
+    };
+    let (_, vendor) = ask(
+        "POST",
+        "/api/vendors",
+        json!({"name": "Stadtwerke", "usual_payment": "direct_debit"}),
+    )
+    .await;
+    assert_eq!(vendor["usual_payment"], "direct_debit");
+    let id = vendor["id"].as_str().unwrap().to_owned();
+    store.update(|s| {
+        s.documents[0].status = crate::model::DocStatus::Pending;
+        s.documents[0].vendor_id = Some(id.clone());
+    });
+    let (mine, payment) = ("/api/documents/mine", "/api/documents/mine/payment");
+    // Nobody knows yet what the document says.
+    let (_, data) = ask("GET", payment, Value::Null).await;
+    assert_eq!(data["usual_payment"], Value::Null);
+    assert_eq!(data["text_pending"], true);
+    let save = |text: &str| {
+        let text = crate::pdf_text::Extraction {
+            status: crate::pdf_text::TextStatus::Extracted,
+            text: text.into(),
+            pages: 1,
+            ocr_pages: 0,
+            ocr_text_pages: Vec::new(),
+            e_invoice: None,
+            unread_pages: 0,
+            missing_tool: false,
+            error: None,
+        };
+        store.save_text(&org, &hash, &text)
+    };
+    let suggested = |data: &Value| {
+        data["invoice_detail_suggestions"]["details"]["fields"]["payment_method"].clone()
+    };
+
+    save("Invoice number: A\nIBAN: AT61 1904 3002 3457 3201\nBitte überweisen Sie den Betrag.")?;
+    let (_, data) = ask("GET", payment, Value::Null).await;
+    assert_eq!(suggested(&data), Value::Null);
+    assert_eq!(
+        data["usual_payment"],
+        json!({"method": "direct_debit", "state": "differs", "document": "transfer", "words": "Bitte überweisen"})
+    );
+
+    save("Invoice number: A\nIBAN: AT61 1904 3002 3457 3201")?;
+    let (_, data) = ask("GET", payment, Value::Null).await;
+    assert_eq!(
+        suggested(&data),
+        json!({"value": "direct_debit", "vendor": true})
+    );
+    assert_eq!(data["usual_payment"]["state"], "used");
+
+    let change = |value: &str| {
+        json!({"invoice_details": {"fields": {"payment_method": value}},
+            "invoice_field_sources": {"fields.payment_method": {"kind": "vendor"}}})
+    };
+    let kind = || {
+        store.read(|s| {
+            s.documents[0].metadata["invoice_field_sources"]["fields.payment_method"]["kind"]
+                .clone()
+        })
+    };
+    assert_eq!(
+        ask("PATCH", mine, change("direct_debit")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(kind(), "vendor");
+
+    // The usual way of another vendor does not stay with the invoice, but a choice does.
+    let (_, other) = ask(
+        "POST",
+        "/api/vendors",
+        json!({"name": "Hosting", "usual_payment": "paid"}),
+    )
+    .await;
+    let move_to = |from: &str, to: &str| json!({"action": "select", "previous_vendor_id": from, "vendor_id": to});
+    let assign = "/api/documents/mine/vendor";
+    let other = other["id"].as_str().unwrap();
+    assert_eq!(
+        ask("PATCH", assign, move_to(&id, other)).await.0,
+        StatusCode::OK
+    );
+    let (_, data) = ask("GET", payment, Value::Null).await;
+    assert_eq!(suggested(&data)["value"], "paid");
+    let chosen = json!({"invoice_details": {"fields": {"payment_method": "direct_debit"}}});
+    assert_eq!(ask("PATCH", mine, chosen).await.0, StatusCode::OK);
+    assert_eq!(
+        ask("PATCH", assign, move_to(other, &id)).await.0,
+        StatusCode::OK
+    );
+
+    // A saved invoice keeps its choice, whatever the vendor gets later.
+    let vendor_path = format!("/api/vendors/{id}");
+    let edit = json!({"usual_payment": "paid", "expected": {"usual_payment": "direct_debit"}});
+    assert_eq!(
+        ask("PATCH", &vendor_path, edit.clone()).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        ask("PATCH", &vendor_path, edit).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, data) = ask("GET", payment, Value::Null).await;
+    assert_eq!(data["usual_payment"], Value::Null);
+    assert_eq!(
+        data["invoice_details"]["fields"]["payment_method"],
+        "direct_debit"
+    );
+    // A value that is not the vendor's counts as chosen by the person.
+    assert_eq!(
+        ask("PATCH", mine, change("transfer")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(kind(), "manual");
+    // So does an empty choice that a person saved.
+    let open = json!({"invoice_details": {"fields": {"payment_method": null}}});
+    assert_eq!(ask("PATCH", mine, open).await.0, StatusCode::OK);
+    let (_, data) = ask("GET", payment, Value::Null).await;
+    assert_eq!(data["usual_payment"], Value::Null);
+
+    let wrong = json!({"usual_payment": "cash"});
+    assert_eq!(
+        ask("PATCH", &vendor_path, wrong).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let none = json!({"usual_payment": "", "expected": {"usual_payment": "paid"}});
+    assert_eq!(ask("PATCH", &vendor_path, none).await.0, StatusCode::OK);
+    assert_eq!(store.read(|s| s.vendors[0].usual_payment), None);
+    Ok(())
+}

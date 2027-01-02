@@ -15,6 +15,9 @@ pub struct Profiles {
     pub message: String,
     /// A newer version of this app. The server in the window can have another version.
     pub newer_release: Option<crate::releases::Release>,
+    /// The command for the terminal. Known once its panel was opened.
+    #[cfg(feature = "desktop")]
+    pub terminal_command: Option<crate::terminal_command::Status>,
     /// The language of the system, for the message.
     #[serde(skip)]
     pub language: &'static str,
@@ -37,6 +40,8 @@ impl Profiles {
             active: None,
             message: String::new(),
             newer_release: None,
+            #[cfg(feature = "desktop")]
+            terminal_command: None,
             language: "en",
             store,
         };
@@ -58,6 +63,11 @@ impl Profiles {
     pub fn state(&self) -> Result<serde_json::Value> {
         let mut state = serde_json::to_value(self)?;
         state["message"] = translate(self.language, &self.message).into();
+        if let Some(problem) = state.pointer_mut("/terminal_command/problem") {
+            if let Some(text) = problem.as_str() {
+                *problem = translate(self.language, text).into();
+            }
+        }
         Ok(state)
     }
 
