@@ -1530,6 +1530,7 @@ fn ensure_unchanged(current: &PluginEntry, installed: &PluginEntry) -> Result<()
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn check(
     store: &Store,
     org: &str,
