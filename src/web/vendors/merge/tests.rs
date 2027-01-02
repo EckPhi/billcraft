@@ -434,3 +434,22 @@ async fn a_chosen_rhythm_survives_the_merge() {
     let rhythm = world.store.read(|state| state.vendors[0].rhythm);
     assert_eq!(rhythm, Rhythm::Quarterly);
 }
+
+#[tokio::test]
+async fn different_usual_ways_of_payment_need_a_decision() {
+    use crate::invoice_details::PaymentMethod::{DirectDebit, Transfer};
+    let world = Merge::new(|a, b| {
+        a.usual_payment = Some(Transfer);
+        b.usual_payment = Some(DirectDebit);
+    });
+    let review = world.review().await;
+    let differences = review["differences"].as_array().unwrap();
+    let usual = differences.iter().find(|d| d["field"] == "usual_payment");
+    assert_eq!(usual.unwrap()["fuller"], Value::Null);
+    let (status, _) = world.merge(json!({"name": "keep"}), json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let choices = json!({"name": "keep", "usual_payment": "duplicate"});
+    let (status, merged) = world.merge(choices, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    assert_eq!(merged["vendor"]["usual_payment"], "direct_debit");
+}

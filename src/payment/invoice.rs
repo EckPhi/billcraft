@@ -13,7 +13,9 @@ pub(super) use details::scalar_from_quote;
 pub(crate) use details::{
     details_from_layout, is_detail_label, is_table_header, DetailedSuggestions,
 };
-pub(crate) use method::{suggest as suggest_method, Data as PaymentData};
+pub(crate) use method::{
+    suggest as suggest_method, weigh_usual, Data as PaymentData, State as UsualState,
+};
 /// Whether the text is the heading of a credit note.
 pub(crate) fn credit_note_heading(text: &str) -> bool {
     credit::heading(text)
@@ -1154,9 +1156,17 @@ pub(crate) const FIELD_SOURCES: &str = "invoice_field_sources";
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum FieldSource {
     Manual,
-    Ocr { page: u32 },
-    PdfText { page: u32 },
-    EInvoice { page: u32 },
+    Ocr {
+        page: u32,
+    },
+    PdfText {
+        page: u32,
+    },
+    EInvoice {
+        page: u32,
+    },
+    /// What a person saved for the vendor, such as how it is usually paid.
+    Vendor,
 }
 
 impl FieldSource {
@@ -1167,13 +1177,14 @@ impl FieldSource {
             Self::Ocr { .. } => "ocr",
             Self::PdfText { .. } => "pdf_text",
             Self::EInvoice { .. } => "e_invoice",
+            Self::Vendor => "vendor",
         }
     }
 
     pub(crate) fn page(&self) -> Option<u32> {
         match self {
             Self::Ocr { page } | Self::PdfText { page } | Self::EInvoice { page } => Some(*page),
-            Self::Manual => None,
+            Self::Manual | Self::Vendor => None,
         }
     }
 }
@@ -1236,6 +1247,28 @@ pub(crate) fn field_values(doc: &crate::model::Document) -> BTreeMap<String, Str
         values.insert(field.into(), value.unwrap_or_default().into());
     }
     values
+}
+
+/// Takes back the usual way of payment of the previous vendor, so that the one of the new vendor
+/// counts. A choice of a person or from the document stays.
+pub(crate) fn forget_usual_payment(doc: &mut crate::model::Document) {
+    use crate::invoice_details::Field;
+    const PATH: &str = "fields.payment_method";
+    if doc.status != crate::model::DocStatus::Pending {
+        return;
+    }
+    let sources = doc.metadata.get_mut(FIELD_SOURCES);
+    let mut sources = sources.and_then(serde_json::Value::as_object_mut);
+    let usual = sources
+        .as_ref()
+        .is_some_and(|sources| sources.get(PATH).is_some_and(|s| s["kind"] == "vendor"));
+    let fields = &mut doc.invoice_details.fields;
+    if usual || fields.get(&Field::PaymentMethod) == Some(&None) {
+        fields.remove(&Field::PaymentMethod);
+        if let Some(sources) = &mut sources {
+            sources.remove(PATH);
+        }
+    }
 }
 
 /// Row candidates can be adopted in any order. Keep the group and column when checking evidence.
@@ -1318,6 +1351,22 @@ pub(crate) fn record_field_sources(
     });
     for (path, source) in requested {
         match source {
+            // The person confirmed what the form showed, even if the vendor has something else now.
+            Some(FieldSource::Vendor) if current.contains_key(&path) => {
+                let candidate = path
+                    .strip_prefix("fields.")
+                    .map(|field| &details["fields"][field]);
+                let same = candidate.is_some_and(|candidate| {
+                    candidate["vendor"] == true
+                        && candidate["value"].as_str() == current.get(&path).map(String::as_str)
+                });
+                let source = if same {
+                    FieldSource::Vendor
+                } else {
+                    FieldSource::Manual
+                };
+                next.insert(path, source);
+            }
             Some(FieldSource::Manual) if current.contains_key(&path) => {
                 next.insert(path, FieldSource::Manual);
             }

@@ -35,6 +35,9 @@ enum DesktopEvent {
     /// Where the file is, if the download worked.
     Download(Option<std::path::PathBuf>),
     NewerRelease,
+    /// The command for the terminal was added or removed, or why not.
+    #[cfg(unix)]
+    TerminalCommand(std::result::Result<(), String>),
     Stop,
 }
 
@@ -62,7 +65,15 @@ enum Command {
     Reload,
     DownloadRelease,
     OpenRelease,
+    /// Adds or removes the command for the terminal. Windows opens its own window instead.
+    ChangePath {
+        add: bool,
+    },
+    TerminalHelp,
 }
+
+const TERMINAL_HELP: &str =
+    "https://github.com/EckPhi/billcraft/blob/main/docs/setup.md#billcraft-in-the-terminal";
 
 const TOOLBAR_HEIGHT: f64 = 48.0;
 
@@ -155,6 +166,16 @@ fn update_toolbar(toolbar: &WebView, profiles: &Profiles) {
         if let Err(error) = toolbar.evaluate_script(&format!("window.updateState({state})")) {
             eprintln!("Could not update instance toolbar: {error}");
         }
+    }
+}
+
+/// Looks again whether the terminal has the command.
+fn show_terminal_command(profiles: &mut Profiles, problem: Option<String>) {
+    match crate::terminal_command::status() {
+        Ok(status) => {
+            profiles.terminal_command = Some(crate::terminal_command::Status { problem, ..status });
+        }
+        Err(error) => profiles.message = error.to_string(),
     }
 }
 
@@ -396,6 +417,8 @@ pub fn run(
         let _ = release_proxy.send_event(DesktopEvent::NewerRelease);
     }));
     let mut expanded = false;
+    #[cfg(unix)]
+    let mut changing_command = false;
     let mut generation = 0;
     if let Some(id) = startup {
         let profile = profiles.find(&id)?.clone();
@@ -439,6 +462,7 @@ pub fn run(
                         Command::Default { id } => profiles.set_default(id)?,
                         Command::Manage { open } => {
                             expanded = open;
+                            if open { show_terminal_command(&mut profiles, None); }
                             #[cfg(target_os = "linux")]
                             { use gtk::prelude::*; toolbar_box.set_size_request(-1, if open { 360 } else { TOOLBAR_HEIGHT as i32 }); }
                             resize(&window, &toolbar, &content, expanded)?;
@@ -450,6 +474,22 @@ pub fn run(
                         Command::OpenRelease => {
                             if let Some(release) = &profiles.newer_release { open_external(&release.page); }
                         }
+                        // The password question of macOS can stay open for long, so the window goes on.
+                        #[cfg(unix)]
+                        Command::ChangePath { add } if !changing_command => {
+                            changing_command = true;
+                            let proxy = proxy.clone();
+                            // A task of the runtime would keep a closed app running until the answer.
+                            std::thread::spawn(move || {
+                                let result = crate::terminal_command::change(add, language).map_err(|error| error.to_string());
+                                let _ = proxy.send_event(DesktopEvent::TerminalCommand(result));
+                            });
+                        }
+                        #[cfg(unix)]
+                        Command::ChangePath { .. } => {}
+                        #[cfg(windows)]
+                        Command::ChangePath { .. } => crate::terminal_command::open_environment_variables()?,
+                        Command::TerminalHelp => open_external(TERMINAL_HELP),
                         Command::Reload => {
                             if let Some(id) = profiles.active.clone() {
                                 let profile = profiles.find(&id)?.clone();
@@ -498,6 +538,11 @@ pub fn run(
                     return Ok(());
                 }
                 Event::UserEvent(DesktopEvent::NewerRelease) => { profiles.newer_release = store.newer_release.get(&store); }
+                #[cfg(unix)]
+                Event::UserEvent(DesktopEvent::TerminalCommand(result)) => {
+                    changing_command = false;
+                    show_terminal_command(&mut profiles, result.err());
+                }
                 Event::LoopDestroyed => {},
                 _ => return Ok(()),
             }

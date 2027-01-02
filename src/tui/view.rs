@@ -657,15 +657,34 @@ impl Painter<'_, '_> {
             let style = Style::new().fg(color).add_modifier(Modifier::BOLD);
             Line::styled(cut(&text, usize::from(width)), style)
         };
-        if form.fields.iter().any(|field| field.found) {
-            let text = cut("◇ read in the PDF, e to check and save", width.into());
+        let mut note = |text| {
+            let text = cut(text, width.into());
             lines.push(Line::styled(text, Style::new().fg(t.blue)));
+        };
+        if form.fields.iter().any(|field| field.found && !field.usual) {
+            note("◇ read in the PDF, e to check and save");
+        }
+        if form.fields.iter().any(|field| field.usual) {
+            note("◇ payment usual for the vendor");
         }
         if doc["other_iban"] == true {
             lines.push(warn("▲ Other IBAN than saved for the vendor".into(), t.red));
         }
         if doc["not_invoice"] == true {
             lines.push(warn("▲ Probably not an invoice".into(), t.amber));
+        }
+        let usual = &shown["usual_payment"];
+        if doc["type"] != "refund" && ["differs", "unread"].iter().any(|s| usual["state"] == *s) {
+            let name = |value: &Value| text_of(value).replace('_', " ");
+            let method = name(&usual["method"]);
+            lines.push(warn(
+                match usual["document"].as_str() {
+                    None => format!("▲ Usually {method}, PDF not read"),
+                    Some("open") => format!("▲ Usually {method}, here still open"),
+                    Some(_) => format!("▲ Usually {method}, here {}", name(&usual["document"])),
+                },
+                t.amber,
+            ));
         }
         if doc["type_question"] == true {
             lines.push(warn("? Invoice or credit note? Press ?".into(), t.blue));
@@ -1200,7 +1219,7 @@ impl Painter<'_, '_> {
             (error.clone(), color)
         } else if form.fields.iter().any(|field| field.found) {
             (
-                "Blue values come from the PDF. Check them, then ⏎ saves".into(),
+                "Blue values are suggestions. Check them, then ⏎ saves".into(),
                 t.blue,
             )
         } else {

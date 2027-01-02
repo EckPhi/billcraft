@@ -80,9 +80,10 @@ static ASKS: LazyLock<Regex> = LazyLock::new(|| {
         r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlung)\W+(?:\w+-?)?überweisung\b",
         r"\b(?:by|via)\s+(?:bank|wire)\s+transfer\b",
         r"\bpayment\s+method\W+(?:bank|wire)\s+transfer\b",
-        r"\balternativ\w*\b",
+        r"\balternativ\w*\b.{0,60}\b(?:\w*überweis\w*|\w*zahl\w*|\w*lastschrift\w*|\w*einzug\w*|\w*pay\w*|\w*transfer\w*|\w*debit)\b",
         r"\bnicht\s+(?:abgebucht|eingezogen)\b",
-        r"\bplease\s+(?:pay|transfer|remit|send)\b",
+        r"\bplease\s+(?:pay|transfer|remit)\b",
+        r"\bplease\s+send\b.{0,60}\b(?:payments?|amount|total|balance|money|funds)\b",
     ])
 });
 
@@ -132,6 +133,31 @@ static OWNERSHIP: LazyLock<Regex> = LazyLock::new(|| {
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&[
         r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlungsmittel|payment\s+(?:method|type))\b(.{0,40})",
+    ])
+});
+static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"\b(?:zahlungsart|zahlungsweise|zahlungsmethode|zahlungsmittel|payment\s+(?:method|type))\b",
+    ])
+});
+static TRANSFER_NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[r"\b(?:\w*überweisung|rechnung|vorkasse|vorauskasse|transfer|invoice)\b"])
+});
+static ON_INVOICE: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&[r"rechnung|invoice|vorkasse|vorauskasse"]));
+/// "Zahlungsweise: monatlich" says when, not how.
+static INTERVAL: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"^(?:\w*monatlich|\w*jährlich|quartalsweise|einmalig|monthly|quarterly|yearly|annual\w*)\W*$",
+    ])
+});
+/// What a label calls a direct debit.
+static DEBIT_NAMES: LazyLock<Regex> =
+    LazyLock::new(|| pattern(&[r"lastschrift|einzug|einzieh|abbuch|sepa.?mandat|direct\s+debit"]));
+/// Ways that usually are paid before the invoice arrives.
+static PAID_NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&[
+        r"karte|paypal|visa|mastercard|american\s+express|klarna|stripe|sofort|(?:amazon|apple|google)\s+pay|\bbar\b|barzahlung|bezahlt|paid|cash|card",
     ])
 });
 static BY_TRANSFER: LazyLock<Regex> =
@@ -210,11 +236,14 @@ fn whole(sentence: &str, total: Option<&str>) -> bool {
     })
 }
 
-/// Direct debit or an earlier payment, if all clear sentences agree.
-fn printed(text: &str, found: &DetailedSuggestions) -> Option<Suggestion> {
+/// The clear sentences about a direct debit or an earlier payment.
+fn clear<'a>(
+    text: &'a str,
+    found: &'a DetailedSuggestions,
+) -> impl Iterator<Item = (PaymentMethod, &'a super::Evidence)> {
     let total = found.details.fields.get(&Field::Total);
     let total = total.and_then(|total| Some(total.as_ref()?.value.as_str()));
-    let mut clear = found.collection_notices.iter().flat_map(|notice| {
+    found.collection_notices.iter().flat_map(move |notice| {
         let around = around(text, &notice.quote).unwrap_or_default();
         let methods = sentences(&around).into_iter();
         methods.filter_map(move |sentence| {
@@ -222,7 +251,12 @@ fn printed(text: &str, found: &DetailedSuggestions) -> Option<Suggestion> {
             let counts = method != PaymentMethod::Paid || whole(&sentence, total);
             counts.then_some((method, notice))
         })
-    });
+    })
+}
+
+/// Direct debit or an earlier payment, if all clear sentences agree.
+fn printed(text: &str, found: &DetailedSuggestions) -> Option<Suggestion> {
+    let mut clear = clear(text, found);
     let (method, notice) = clear.next()?;
     clear.all(|(other, _)| other == method).then(|| Suggestion {
         ocr: false,
@@ -232,29 +266,114 @@ fn printed(text: &str, found: &DetailedSuggestions) -> Option<Suggestion> {
     })
 }
 
-/// Whether something in the document speaks against the method.
-fn contradicted(method: &str, text: &str, found: &DetailedSuggestions) -> bool {
-    let text = words(text);
-    if method == PaymentMethod::Transfer.key() {
-        let named = |named: regex::Captures| !BY_TRANSFER.is_match(&named[1]);
-        return !found.collection_notices.is_empty()
-            || OTHER.is_match(&OWNERSHIP.replace_all(&text, " "))
-            || NAMED.captures_iter(&text).any(named);
-    }
-    let asks = ASKS.is_match(&NO_TRANSFER.replace_all(&text, " "));
-    let balance = found.details.fields.get(&Field::OutstandingBalance);
-    let balance = balance.and_then(|balance| balance.as_ref()?.value.parse::<f64>().ok());
-    let open = || REST.is_match(&text) || balance.is_some_and(|balance| balance > 0.0);
-    asks || method == PaymentMethod::Paid.key() && open()
+/// What the document says instead of an expected way to pay.
+struct Against {
+    document: &'static str,
+    /// The words in the document.
+    words: String,
 }
 
+/// What in the document speaks against the method.
+fn against(method: PaymentMethod, text: &str, found: &DetailedSuggestions) -> Option<Against> {
+    let text = words(text);
+    let because = |document, words: &str| {
+        let words = words.trim().chars().take(80).collect();
+        Some(Against { document, words })
+    };
+    if method == PaymentMethod::Transfer {
+        if let Some(notice) = found.collection_notices.first() {
+            return because(OTHER_WAY, &notice.quote);
+        }
+        let mut named = NAMED.captures_iter(&text);
+        if let Some(named) = named.find(|named| !BY_TRANSFER.is_match(&named[1])) {
+            return because(OTHER_WAY, &named[0]);
+        }
+        let other = OWNERSHIP.replace_all(&text, " ");
+        return OTHER
+            .find(&other)
+            .and_then(|other| because(OTHER_WAY, other.as_str()));
+    }
+    let asks = NO_TRANSFER.replace_all(&text, " ");
+    if let Some(asks) = ASKS.find(&asks) {
+        let several = asks.as_str().to_lowercase().starts_with("alternativ");
+        let transfer = PaymentMethod::Transfer.key();
+        return because(if several { OTHER_WAY } else { transfer }, asks.as_str());
+    }
+    if method != PaymentMethod::Paid {
+        return None;
+    }
+    if let Some(rest) = REST.find(&text) {
+        return because(STILL_OPEN, rest.as_str());
+    }
+    let balance = found.details.fields.get(&Field::OutstandingBalance)?;
+    let balance = balance.as_ref()?;
+    let open = balance.value.parse::<f64>().is_ok_and(|open| open > 0.0);
+    open.then(|| because(STILL_OPEN, &balance.evidence.quote))
+        .flatten()
+}
+
+/// A way to pay with a label, such as "Zahlungsart: Rechnung", that is not the usual one. `against`
+/// already covers a transfer.
+fn named_otherwise(usual: PaymentMethod, text: &str) -> Option<Against> {
+    let fitting = match usual {
+        PaymentMethod::Transfer => return None,
+        PaymentMethod::DirectDebit => &DEBIT_NAMES,
+        PaymentMethod::Paid => &PAID_NAMES,
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let labels = lines.iter().enumerate().flat_map(|(at, line)| {
+        let labels = LABEL.find_iter(line);
+        labels.map(move |label| (at, *line, label))
+    });
+    // "Klarna Rechnung" is not paid yet.
+    let fits = |value: &str| fitting.is_match(value) && !ON_INVOICE.is_match(value);
+    let mut labels = labels.map(|(at, line, label)| {
+        // The value is beside the label or below it. What comes after it is about something else.
+        let has_text = |text: &&str| text.chars().any(char::is_alphanumeric);
+        let rest = &line[label.end()..];
+        let below = lines[at + 1..].iter().copied().find(has_text);
+        let value = Some(rest).filter(has_text).or(below)?;
+        let value = value.trim_matches(|c: char| !c.is_alphanumeric());
+        let value = value.split("  ").next()?;
+        if fits(value) || INTERVAL.is_match(value) {
+            return None;
+        }
+        let transfer = TRANSFER_NAMES.is_match(value);
+        // Below the heads of a table, the value is somewhere in the row.
+        let head = !rest.trim_start().starts_with(':');
+        let row = below.filter(|below| head && !below.contains(':'));
+        if !transfer && row.is_some_and(fits) {
+            return None;
+        }
+        Some(Against {
+            document: if transfer {
+                PaymentMethod::Transfer.key()
+            } else {
+                OTHER_WAY
+            },
+            words: format!("{}: {value}", label.as_str())
+                .chars()
+                .take(80)
+                .collect(),
+        })
+    });
+    labels.find_map(|against| against)
+}
+
+/// The document names a way to pay that is none of `PaymentMethod`, or not clearly one.
+const OTHER_WAY: &str = "other";
+/// The document still expects money.
+const STILL_OPEN: &str = "open";
+
 /// What the e-invoice data says about the payment.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) enum Data {
     #[default]
     Nothing,
-    /// It has a card, several ways or a code that says nothing.
+    /// It has a code that says nothing.
     Unclear,
+    /// It has a card, another way or several ways.
+    Several,
     Says(Suggestion),
 }
 
@@ -290,14 +409,85 @@ pub(crate) fn suggest(
         // Programs often write the code of a transfer, whatever the page says.
         (Data::Says(data), None) => Some(data),
         (_, Some(printed)) => Some(printed),
-        (Data::Unclear, None) => None,
+        (Data::Unclear | Data::Several, None) => None,
         (Data::Nothing, None) => account(),
     };
-    let method = method.filter(|method| !contradicted(&method.value, text, found));
+    let method = method.filter(|method| {
+        let known = PaymentMethod::of(&method.value);
+        known.is_some_and(|known| against(known, text, found).is_none())
+    });
     if let Some(method) = method {
         let fields = &mut found.details.fields;
         fields.insert(Field::PaymentMethod, Some(method));
     }
+}
+
+/// What happens with the way that a vendor is usually paid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum State {
+    /// The document says nothing clear, so the invoice starts with it.
+    Used,
+    /// The document says something else, so a person has to choose.
+    Differs,
+    /// BillCraft could not read all of the document.
+    Unread,
+}
+
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub(crate) struct Usual {
+    pub method: PaymentMethod,
+    pub state: State,
+    /// What the document says instead: a method, `open` if it still expects money, or `other`.
+    pub document: Option<&'static str>,
+    /// The words that say so, if a page has them.
+    pub words: String,
+}
+
+/// Compares how the vendor is usually paid with the document, after `suggest`. `None` if the
+/// document says the same. Otherwise the suggestion of the document is removed: it was only a
+/// guess, or a person has to choose.
+pub(crate) fn weigh_usual(
+    found: &mut DetailedSuggestions,
+    text: &str,
+    complete: bool,
+    data: &Data,
+    usual: PaymentMethod,
+) -> Option<Usual> {
+    let suggested = found.details.fields.get(&Field::PaymentMethod);
+    let suggested = suggested.and_then(Option::as_ref);
+    if suggested.is_some_and(|suggested| suggested.value == usual.key()) {
+        return None;
+    }
+    let differs = |document, words: &str| (State::Differs, Some(document), words.to_owned());
+    let same_on_page = printed(text, found).is_some_and(|printed| printed.value == usual.key());
+    let other = clear(text, found).find(|(method, _)| *method != usual);
+    let (state, document, words) = if let Some((method, notice)) = other {
+        differs(method.key(), &notice.quote)
+    } else if let Some(against) =
+        against(usual, text, found).or_else(|| named_otherwise(usual, text))
+    {
+        differs(against.document, &against.words)
+    } else {
+        match data {
+            // Programs often write the code of a transfer, whatever the page says.
+            Data::Says(data) if data.value != usual.key() => match PaymentMethod::of(&data.value) {
+                Some(PaymentMethod::Transfer) if same_on_page => (State::Used, None, String::new()),
+                Some(method) => differs(method.key(), ""),
+                None => differs(OTHER_WAY, ""),
+            },
+            Data::Several if !same_on_page => differs(OTHER_WAY, ""),
+            _ if !complete || text.trim().is_empty() => (State::Unread, None, String::new()),
+            _ => (State::Used, None, String::new()),
+        }
+    };
+    found.details.fields.remove(&Field::PaymentMethod);
+    Some(Usual {
+        method: usual,
+        state,
+        document,
+        words,
+    })
 }
 
 #[cfg(test)]
@@ -489,5 +679,228 @@ mod tests {
             let method = found.details.fields.contains_key(&Field::PaymentMethod);
             assert_eq!(method, clear, "{quote}");
         }
+    }
+
+    /// What happens with the usual way of the vendor, and what is suggested in the end.
+    fn usual(lines: &str, data: Data, method: PaymentMethod) -> (Option<Usual>, Option<String>) {
+        let text = format!("Rechnung\nRechnungsnummer: 1\n\n{lines}");
+        let text = if lines.is_empty() { "" } else { &text };
+        let lines = text.lines().map(|text| layout::Line {
+            text: text.into(),
+            region: None,
+        });
+        let page = layout::Page {
+            number: 1,
+            lines: lines.collect(),
+        };
+        let mut found = invoice::details_from_layout(&[page]);
+        suggest(&mut found, text, |_| false, data.clone());
+        let usual = weigh_usual(&mut found, text, true, &data, method);
+        let method = found.details.fields.remove(&Field::PaymentMethod);
+        (usual, method.flatten().map(|method| method.value))
+    }
+
+    const IBAN: &str = "IBAN: AT61 1904 3002 3457 3201";
+
+    fn says(value: PaymentMethod) -> Data {
+        let evidence = serde_json::from_str(r#"{"page": 1, "quote": "", "region": null}"#);
+        Data::Says(Suggestion {
+            ocr: false,
+            e_invoice: true,
+            value: value.key().into(),
+            evidence: evidence.unwrap(),
+        })
+    }
+
+    #[test]
+    fn the_usual_way_counts_if_the_document_says_nothing_clear() {
+        use PaymentMethod::{DirectDebit, Paid, Transfer};
+        for (lines, method) in [
+            // Only an account is no clear sign of a transfer.
+            (IBAN, DirectDebit),
+            (IBAN, Paid),
+            ("Vielen Dank für Ihren Auftrag.", Transfer),
+            ("Mandatsreferenz: M-123", DirectDebit),
+            ("Zahlbar bis 15.01.2027.", DirectDebit),
+            ("Die Abbuchung erfolgt am 05.01.2027.", DirectDebit),
+            ("Zahlungsart: Kreditkarte", Paid),
+            ("Zahlungsart: Einzug", DirectDebit),
+            (
+                "Zahlungsart\nEinzug\nRechnungsdatum: 01.12.2026",
+                DirectDebit,
+            ),
+            ("Zahlungsweise: monatlich", DirectDebit),
+            ("Zahlungsart   Fällig am\nEinzug   05.01.2027", DirectDebit),
+            ("Kundennummer   Zahlungsart\n12345   Einzug", DirectDebit),
+            (
+                "Informationen zur alternativen Streitbeilegung",
+                DirectDebit,
+            ),
+            ("Please send questions to info@example.com", DirectDebit),
+        ] {
+            let (usual, suggested) = usual(lines, Data::Nothing, method);
+            assert_eq!(usual.unwrap().state, State::Used, "{lines}");
+            assert_eq!(suggested, None, "{lines}");
+        }
+        assert_eq!(
+            usual(IBAN, Data::Unclear, Transfer).0.unwrap().state,
+            State::Used
+        );
+    }
+
+    #[test]
+    fn a_document_that_says_the_same_needs_no_usual_way() {
+        use PaymentMethod::{DirectDebit, Transfer};
+        let debit = "Der Betrag wird von Ihrem Konto abgebucht.";
+        for (lines, data, method) in [
+            (debit, Data::Nothing, DirectDebit),
+            (IBAN, Data::Nothing, Transfer),
+            (IBAN, says(DirectDebit), DirectDebit),
+        ] {
+            let (usual, suggested) = usual(lines, data, method);
+            assert_eq!(usual, None, "{lines}");
+            assert_eq!(suggested.as_deref(), Some(method.key()), "{lines}");
+        }
+        // Programs often write the code of a transfer, so the page and the vendor count.
+        let (usual, _) = usual(debit, says(Transfer), DirectDebit);
+        assert_eq!(usual.unwrap().state, State::Used);
+    }
+
+    #[test]
+    fn the_usual_way_never_wins_against_the_document() {
+        use PaymentMethod::{DirectDebit, Paid, Transfer};
+        let paid = "Der Betrag wurde bereits bezahlt.";
+        for (lines, data, method, document) in [
+            (
+                "Zahlungsweise: jährlich per Rechnung",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            (
+                "Zahlungsweise: monatlich   Zahlungsart: Rechnung",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            (
+                "Zahlungsart: PayPal Rechnungskauf",
+                Data::Nothing,
+                Paid,
+                "other",
+            ),
+            (
+                "Zahlungsart: Lastschrift",
+                Data::Nothing,
+                Transfer,
+                "direct_debit",
+            ),
+            (paid, Data::Nothing, DirectDebit, "paid"),
+            (paid, Data::Nothing, Transfer, "paid"),
+            (
+                "Bitte überweisen Sie den Betrag.",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            ("Zahlungsart: Überweisung", Data::Nothing, Paid, "transfer"),
+            (IBAN, says(Transfer), DirectDebit, "transfer"),
+            (IBAN, says(DirectDebit), Transfer, "direct_debit"),
+            (IBAN, Data::Several, Transfer, "other"),
+            ("Zahlungsart: Kreditkarte", Data::Nothing, Transfer, "other"),
+            (
+                "Die Abbuchung erfolgt am 05.01.2027.",
+                Data::Nothing,
+                Transfer,
+                "other",
+            ),
+            (
+                "Zahlungsart: Lastschrift\n\nBezahlt am 03.12.2026",
+                Data::Nothing,
+                DirectDebit,
+                "paid",
+            ),
+            ("Offener Betrag: 700,00 EUR", Data::Nothing, Paid, "open"),
+            (
+                "Zahlungsart: Rechnung",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            ("Zahlungsart: Vorkasse", Data::Nothing, Paid, "transfer"),
+            (
+                "Zahlungsart: Kreditkarte",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            ("Zahlungsart: Bar", Data::Nothing, DirectDebit, "other"),
+            (
+                "Zahlungsart: Kreditkarte\nRechnungsdatum: 01.12.2026",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            (
+                "Payment method: Visa 1234\nInvoice date: 1 Dec 2026",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            (
+                "Zahlungsart: SEPA   Rechnung 12",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            (
+                "Zahlungsart: Rechnung\nKundenkarte: 12",
+                Data::Nothing,
+                Paid,
+                "transfer",
+            ),
+            (
+                "Zahlungsart: Rechnung\nEinzugsermächtigung: nein",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            (
+                "Zahlungsart:\n\nVorkasse",
+                Data::Nothing,
+                DirectDebit,
+                "transfer",
+            ),
+            (
+                "Payment method: Credit card",
+                Data::Nothing,
+                DirectDebit,
+                "other",
+            ),
+            ("Alternativ per Überweisung.", Data::Nothing, Paid, "other"),
+        ] {
+            let (usual, suggested) = usual(lines, data, method);
+            let usual = usual.unwrap();
+            assert_eq!(usual.state, State::Differs, "{lines}");
+            assert_eq!(usual.document, Some(document), "{lines}");
+            assert_eq!(suggested, None, "{lines}");
+        }
+        let (usual, _) = usual(
+            "Bitte überweisen Sie den Betrag.",
+            Data::Nothing,
+            DirectDebit,
+        );
+        assert_eq!(usual.unwrap().words, "Bitte überweisen");
+    }
+
+    #[test]
+    fn a_document_without_text_stays_open() {
+        let (usual, suggested) = usual("", Data::Nothing, PaymentMethod::DirectDebit);
+        assert_eq!((usual.unwrap().state, suggested), (State::Unread, None));
+        // A page that nobody read can ask for a transfer.
+        let mut found = DetailedSuggestions::default();
+        let debit = PaymentMethod::DirectDebit;
+        let usual = weigh_usual(&mut found, "Rechnung", false, &Data::Nothing, debit);
+        assert_eq!(usual.unwrap().state, State::Unread);
     }
 }

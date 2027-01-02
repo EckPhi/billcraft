@@ -24,6 +24,7 @@ function open(review = REVIEW) {
     replaceChildren(...items) { this.children = items; }, dispatchEvent() {},
   });
   const ctx = vm.createContext({ ...require('./language.cjs'),
+    PAYMENT_METHODS: { transfer: 'Transfer', direct_debit: 'Direct debit', paid: 'Already paid' },
     h, Event: class {}, currentOrg: 'o', S: { vendors: [REVIEW.keep, REVIEW.duplicate] }, toast() {}, render() {}, async reload() {},
     field: (label, input) => h('div', {}, label, input), registerSummary: () => null, disabledRulesNote: () => '',
     checkbox: (label) => Object.assign(h('label', {}, label), { input: h('input') }),
@@ -93,6 +94,20 @@ test('auto accept against ignore has no default', async () => {
   all().filter((node) => node.attrs.type === 'radio')[1].attrs.onchange();
   await ctx.dialog.action.onclick();
   assert.equal(requests.at(-1)[2].choices.acceptance, 'duplicate');
+});
+
+test('two different usual ways of payment have no default', async () => {
+  const differences = [{ field: 'usual_payment', keep: ['transfer'], duplicate: ['direct_debit'], fuller: null }];
+  const { ctx, requests, all, text } = open({ ...REVIEW, differences, erp: [] });
+  ctx.mergeVendors(REVIEW.keep);
+  const picker = all().find((node) => node.tag === 'select');
+  picker.value = 'b';
+  await picker.attrs.onchange();
+  assert.match(text(), /Usually paid by.*Transfer.*Direct debit/);
+  await assert.rejects(ctx.dialog.action.onclick(), /usually paid/);
+  all().filter((node) => node.attrs.type === 'radio')[1].attrs.onchange();
+  await ctx.dialog.action.onclick();
+  assert.equal(requests.at(-1)[2].choices.usual_payment, 'duplicate');
 });
 
 test('the vendors page lists vendors of every channel, also in German', () => {
