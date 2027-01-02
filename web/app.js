@@ -7711,6 +7711,8 @@ function pluginsSettings(type = "", focus = "") {
         await refreshPlugins([message, blocked].filter(Boolean).join(" · "));
       }] : null,
       p.is_modified ? [tr("Reset"), () => previewPlugin(p, "reset")] : null,
+      // Other plugins have a source that every organization can install them from.
+      S.orgs.length > 1 && !p.definition?.wasmAbiVersion && (p.is_modified || !(p.source_file || (p.source_url && p.source_url !== "demo"))) ? [tr("Copy to another organization"), () => copyPlugin(p)] : null,
       [tr("Delete"), () => deletePlugin(p), "danger"],
     ].filter(Boolean);
     return h("button", { class: "icon-btn", title: tr("More actions"), "aria-label": tr`More actions for ${p.name}`, onclick: (event) => {
@@ -7862,20 +7864,34 @@ function pluginsSettings(type = "", focus = "") {
   return wrap;
 }
 
+function copyPlugin(plugin) {
+  const org = currentOrg, others = S.orgs.filter((other) => other.id !== org);
+  const target = sel(others[0].id, others.map((other) => [other.id, other.name]), { "aria-label": tr("Organization") });
+  const copy = (to, token) => api("POST", pluginPath(plugin) + "/copy", { organization: to.id, token }, org);
+  const done = async (to) => { await loadPendingPlugins({ changed: true }).catch(fail); toast(tr`${plugin.name} copied to ${to.name}`); };
+  modal(tr`Copy ${plugin.name}`, [field(tr("Organization"), target), h("p", { class: "muted small" }, tr("Integrations, keys and approvals are not copied."))], [{ label: tr("Copy"), class: "primary", onclick: async () => {
+    const to = others.find((other) => other.id === target.value);
+    const { replace } = await copy(to);
+    if (!replace) return done(to);
+    modal(tr`Replace ${plugin.name} in ${to.name}?`, [
+      h("p", { class: "muted" }, replace.edited ? tr("This organization already has the plugin and edited it. The copy replaces it with these changes.") : tr("This organization already has the plugin. The copy replaces it with these changes.")),
+      pluginDiff(replace.diff),
+    ], [{ label: tr("Replace"), class: "primary", onclick: async () => { await copy(to, replace.token); await done(to); } }], true);
+  } }]);
+}
+
 async function previewPlugin(plugin, operation, selected, group = []) {
   const path = pluginPath(plugin), org = selected?.organization?.id ?? currentOrg;
   const selection = selected?.sha256 ? `&version=${encodeURIComponent(selected.version)}&sha256=${encodeURIComponent(selected.sha256)}` : "";
   const preview = await api("GET", path + "/preview?operation=" + operation + selection, undefined, org);
   const updating = operation === "update";
   const title = updating ? tr`Update ${plugin.name} to ${displayVersion(preview.version)}` : tr`Reset ${plugin.name}`;
-  const diff = h("pre", { class: "log mono plugin-diff" }, preview.diff.split("\n").map((line) =>
-    h("span", { class: line.startsWith("+ ") ? "plugin-added" : line.startsWith("- ") ? "plugin-removed" : "" }, line + "\n")));
   modal(title, [
     h("p", { class: "muted" }, updating && !plugin.is_modified
       ? tr("Review the changes to the installed definition.")
       : tr("Applying this change replaces your local edits.")),
     updating && group.length && S.orgs.length > 1 ? h("p", {}, tr`Updates it in: ${organizationNames(group)}`) : null,
-    diff,
+    pluginDiff(preview.diff),
   ].filter(Boolean), [{ label: updating ? tr("Update") : tr("Reset"), class: "primary", onclick: async () => {
     if (group.length > 1) return updatePlugins(group, preview.diff);
     if (updating) {
@@ -7884,6 +7900,9 @@ async function previewPlugin(plugin, operation, selected, group = []) {
     await refreshPlugins(updating ? tr("Plugin updated") : tr("Plugin reset"));
   } }], true);
 }
+
+const pluginDiff = (diff) => h("pre", { class: "log mono plugin-diff" }, diff.split("\n").map((line) =>
+  h("span", { class: line.startsWith("+ ") ? "plugin-added" : line.startsWith("- ") ? "plugin-removed" : "" }, line + "\n")));
 
 async function managePluginSources() {
   // Sources may have changed in another tab or since the settings page loaded.

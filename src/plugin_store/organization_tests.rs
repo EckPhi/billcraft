@@ -379,3 +379,68 @@ fn a_failed_move_leaves_the_data_to_the_older_version() -> Result<()> {
     assert_eq!(owners(&store)["shared"], [A, B, "org-c"]);
     Ok(())
 }
+
+#[test]
+fn a_copy_replaces_a_plugin_only_after_a_person_saw_the_differences() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = store(dir.path());
+    let mut written = collector("portal");
+    written.org_id = A.into();
+    let mut sourced = collector("sourced");
+    (sourced.org_id, sourced.source_file) = (A.into(), "sourced.json".into());
+    let mut exporter = archived(
+        "paperless",
+        crate::export::package::fixture("billcraft-paperless"),
+    );
+    exporter.org_id = A.into();
+    let exporter_id = exporter.id.clone();
+    install_for_the_server(&store, [written, sourced, exporter]);
+
+    for id in ["sourced", &exporter_id, "missing"] {
+        assert!(copy(&store, A, id, B, None).is_err(), "{id}");
+    }
+    assert!(copy(&store, A, "portal", A, None).is_err());
+    assert!(copy(&store, A, "portal", "unknown", None).is_err());
+    let name = |org| store.read(|state| state.plugins.get(org, "portal").unwrap().name.clone());
+    let Copied::Plugin(copied) = copy(&store, A, "portal", B, None)? else {
+        panic!("There was nothing to replace");
+    };
+    assert_eq!((&*copied.org_id, &*copied.id), (B, "portal"));
+    let same = copy(&store, A, "portal", B, None).err().unwrap();
+    assert!(same.to_string().contains("already has this version"));
+
+    let change = |org: &str, name: &str| {
+        let mut definition = crate::plugin::example_plugin();
+        (definition["id"], definition["name"]) = (json!("portal"), json!(name));
+        save(&store, org, Some("portal"), definition).unwrap();
+    };
+    change(A, "New");
+    let Copied::Replace(preview) = copy(&store, A, "portal", B, None)? else {
+        panic!("It did not ask");
+    };
+    assert!(preview.diff.contains("New"), "{}", preview.diff);
+    assert_ne!(name(B), "New");
+    // Somebody changes it in the meantime.
+    change(B, "Other");
+    assert!(copy(&store, A, "portal", B, Some(&preview.token)).is_err());
+    assert_eq!(name(B), "Other");
+    let Copied::Replace(preview) = copy(&store, A, "portal", B, None)? else {
+        panic!("It did not ask");
+    };
+    assert!(preview.edited);
+    copy(&store, A, "portal", B, Some(&preview.token))?;
+    assert_eq!((name(A), name(B)), ("New".into(), "New".into()));
+    assert!(store.read(|state| state.plugins.get("org-c", "portal").is_none()));
+
+    // An edited plugin keeps its source, so the other organization gets its updates.
+    let mut definition = crate::plugin::example_plugin();
+    (definition["id"], definition["name"]) = (json!("sourced"), json!("Edited"));
+    save(&store, A, Some("sourced"), definition)?;
+    copy(&store, A, "sourced", B, None)?;
+    store.read(|state| {
+        let copied = state.plugins.get(B, "sourced").unwrap();
+        assert!(copied.is_modified && copied.original_definition.is_some());
+        assert_eq!(copied.source_file, "sourced.json");
+    });
+    Ok(())
+}

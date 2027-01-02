@@ -36,7 +36,7 @@ function harness(tab = 'all', responses = catalogs, check = async () => ({ lates
     },
   });
   const source = fs.readFileSync('web/app.js', 'utf8');
-  vm.runInContext(source.slice(source.indexOf('const pluginCatalogs ='), source.indexOf('async function previewPlugin(')), context);
+  vm.runInContext(source.slice(source.indexOf('const pluginCatalogs ='), source.indexOf('async function managePluginSources(')), context);
   const popups = [];
   context.popup = (anchor, items) => { popups.push(h('div', {}, items)); return () => {}; };
   // The page with its header actions, as the settings show it.
@@ -858,4 +858,33 @@ test('an update is installed elsewhere only with the changes that the person rev
   };
   await app.context.updatePlugins([update('installed'), update('installed', { organization: { id: 'second', name: 'Second Company' } })], 'seen');
   assert.deepEqual(posts, ['org']);
+});
+
+test('a collector that somebody wrote can be copied, and replaces another one only after a look', async () => {
+  const app = harness('all', catalogs);
+  app.context.S.orgs.push({ id: 'second', name: 'Second Company' });
+  app.context.S.plugins.push({ id: 'mine', name: 'Mine', version: '1', source_category: 'local', definition: {} });
+  const names = async (name) => text(await menu(app, app.context.pluginsPage(), name));
+  assert.doesNotMatch(await names('Installed plugin'), /Copy to another/, 'its source has it');
+  const calls = [], dialogs = [];
+  app.context.sel = (value) => ({ value, children: [] });
+  app.context.modal = (title, body, [action]) => dialogs.push({ title, text: text({ children: body.flat() }), run: action.onclick });
+  app.context.api = async (method, path, body, org) => {
+    if (path.endsWith('/pending')) return { updates: [], steps: [], blocked: [] };
+    calls.push([path, { ...body }, org]);
+    return body.token ? { plugin: {} } : { replace: { token: 't', diff: '+ new', edited: true } };
+  };
+  app.context.copyPlugin(app.context.S.plugins.at(-1));
+  app.context.currentOrg = 'second';
+  await dialogs[0].run();
+  assert.equal(dialogs[1].title, 'Replace Mine in Second Company?');
+  assert.match(dialogs[1].text, /edited it/);
+  await dialogs[1].run();
+  assert.deepEqual(calls, [
+    ['/api/plugins/mine/copy', { organization: 'second', token: undefined }, 'org'],
+    ['/api/plugins/mine/copy', { organization: 'second', token: 't' }, 'org'],
+  ]);
+  assert.deepEqual(app.messages, ['Mine copied to Second Company']);
+  app.context.currentOrg = 'org';
+  assert.match(await names('Mine'), /Copy to another organization/);
 });

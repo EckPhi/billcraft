@@ -334,6 +334,10 @@ Plugins belong to an organization. Installing, updating, editing and deleting on
 another organization, even if both have the same plugin. A new organization has only the plugins that
 are included with BillCraft.
 
+A collector that you wrote or edited has no source that another organization could install it from.
+Use **Copy to another organization** in its menu. If that organization already has the plugin,
+BillCraft shows the differences before it replaces it. Integrations, keys and approvals are not copied.
+
 Open **Settings → Plugins** for every kind of plugin: collectors, data providers, ERP plugins and
 exporters. Choose a kind at the top. Each installed plugin shows its status for the selected
 organization, and its menu has the edit and delete actions. Data providers and ERP plugins
