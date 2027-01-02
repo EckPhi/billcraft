@@ -686,6 +686,7 @@ mod tests {
         let store = Store::open(&dir.path().join("source"))?;
         let org = store.org("").id;
         let mut vendor = crate::model::Vendor::new(&org, "Example Austria GmbH");
+        vendor.usual_payment = Some(crate::invoice_details::PaymentMethod::DirectDebit);
         vendor.register_source = Some(serde_json::from_value(json!({
             "source": "Example register", "jurisdiction": "AT", "namespace": "register",
             "id": "17a", "retrieved_at": "2026-12-30T10:00:00Z", "name": "Example GmbH"

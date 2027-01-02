@@ -67,6 +67,8 @@ pub struct Field {
     saved: String,
     /// BillCraft read the value in the PDF, and nobody saved it yet.
     pub found: bool,
+    /// The value is how the vendor is usually paid. The PDF does not say it.
+    pub usual: bool,
     /// The only possible values, as (value, text).
     pub choices: &'static [(&'static str, &'static str)],
     pub hint: &'static str,
@@ -144,6 +146,9 @@ impl Form {
                 input: Input::new(if use_found { found } else { saved.clone() }),
                 saved,
                 found: use_found,
+                usual: use_found
+                    && name == "payment"
+                    && more["fields"]["payment_method"]["vendor"] == true,
                 choices: match name {
                     "payment" => PAYMENTS,
                     "type" => TYPES,
@@ -210,7 +215,12 @@ impl Form {
                 "payment",
                 "Payment",
                 detail("payment_method"),
-                suggested("payment_method"),
+                // Nobody pays a credit note.
+                if doc["type"] == "refund" {
+                    none()
+                } else {
+                    suggested("payment_method")
+                },
                 "",
             ),
             field("type", "Type", text_of(&doc["type"]), none(), ""),
@@ -379,5 +389,20 @@ mod tests {
         assert_eq!(form.field().choice(), Some("Other document"));
         form.field().step(true);
         assert!(!form.field().changed());
+    }
+
+    #[test]
+    fn the_usual_payment_is_marked_and_no_credit_note_gets_one() {
+        let shown = |doc_type: &str| {
+            json!({"invoice": {"id": "a", "type": doc_type},
+                "detail_suggestions": {"details": {"fields": {"payment_method": {"value": "paid", "vendor": true}}}}})
+        };
+        let payment = |doc_type: &str| {
+            let form = Form::new("a", &shown(doc_type));
+            let mut fields = form.fields.into_iter();
+            fields.find(|field| field.name == "payment").unwrap()
+        };
+        assert!(payment("invoice").usual);
+        assert!(!payment("refund").changed());
     }
 }
