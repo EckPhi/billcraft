@@ -26,10 +26,16 @@ mod cli_work;
 mod database;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(feature = "desktop")]
+mod desktop_cookie;
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod desktop_keys;
+#[cfg(feature = "desktop")]
+mod desktop_lock;
 #[cfg(any(feature = "desktop", test))]
 mod desktop_shell;
+#[cfg(any(feature = "desktop", test))]
+mod desktop_sign_in;
 mod einvoice;
 mod email;
 mod export;
