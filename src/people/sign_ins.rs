@@ -1,5 +1,6 @@
 //! Where people are signed in. Kept in the database, so that they stay signed in after a restart.
 //! Like the people, backups leave them out.
+use super::devices::SECURED;
 use crate::store::Store;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -215,10 +216,13 @@ impl Store {
     pub fn sign_ins(&self, person: &str, token: &str) -> Result<Vec<Place>> {
         let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
         clean(&db)?;
-        let mut found = db.prepare(
+        // An administrator with a second step is no longer signed in where they only used the password.
+        let mut found = db.prepare(&format!(
             "SELECT id, digest = ?2, stay, browser, system, created_at, used_at FROM sign_ins
-             WHERE person = ?1 ORDER BY digest = ?2 DESC, used_at DESC, created_at DESC",
-        )?;
+             WHERE person = ?1 AND (second_step OR NOT EXISTS
+                (SELECT 1 FROM people WHERE id = ?1 AND {SECURED}))
+             ORDER BY digest = ?2 DESC, used_at DESC, created_at DESC"
+        ))?;
         let found = found.query_map([person, &digest(token)], |row| {
             Ok(Place {
                 id: row.get(0)?,

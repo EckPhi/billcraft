@@ -862,3 +862,19 @@ async fn people_see_and_end_their_own_sign_ins() {
     assert!(server.app.store.remove_person(&other, true).unwrap());
     assert_eq!(status(&stranger).await, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn the_list_leaves_out_devices_without_the_second_step() {
+    let server = Server::new(Some("server"));
+    server.add("Admin", "admin", &[]);
+    let own = server.sign_in("Admin").await;
+    let id = server.app.store.people().unwrap()[0].id.clone();
+    // Both only used the password so far.
+    server.sign_in("Admin").await;
+    let token = own.strip_prefix("ir_session=").unwrap();
+    let list = || server.app.store.sign_ins(&id, token).unwrap();
+    assert_eq!(list().len(), 2);
+    server.add_passkey(&own).await;
+    assert_eq!(list().len(), 1);
+    assert!(list()[0].current);
+}

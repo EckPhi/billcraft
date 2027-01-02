@@ -6901,6 +6901,7 @@ function accountPage() {
       await api("PUT", "/api/account/password", { current: current.value, new: next.value });
       for (const input of [current, next, again]) input.value = "";
       toast(tr("Password changed. Your other devices have to sign in again."));
+      $(".sign-in-places")?.refresh().catch(fail);
     } catch (error) { fail(error); } finally { change.disabled = false; }
   } }, tr("Change password"));
   body.append(h("div", { class: "rows" }, rowItem(tr("Name"), tr("An administrator can change it."), h("span", {}, person.name)), rowItem(tr("Role"), ROLE_HINTS[S.state.role], h("span", {}, ROLE_LABELS[S.state.role])), languageRow()),
@@ -7046,6 +7047,8 @@ async function codesDialog(saved) {
 function signInWays() {
   const passkeys = h("div", { class: "rows" }), codes = h("div", { class: "rows" });
   const load = async () => {
+    // A change here can end sign-ins. Only the account page lists them.
+    $(".sign-in-places")?.refresh().catch(fail);
     const found = await api("GET", "/api/account/devices");
     const post = async (path, password) => { const reply = await api("POST", path, { password }); load().catch((error) => { if (!error.data?.needsSecondStep) fail(error); }); return reply; };
     // What is left after one of them is gone. Administrators never get by with the password alone.
@@ -7083,8 +7086,10 @@ function signInPlaces() {
     }));
   };
   const end = async (path) => { try { await api("DELETE", path); toast(tr("Signed out")); } finally { await load(); } };
-  queueMicrotask(() => load().catch(fail));
-  return h("section", { class: "settings-section sign-in-places", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Signed-in devices"), h("span", { class: "spacer" }), others), list);
+  const section = h("section", { class: "settings-section sign-in-places", style: "margin-top:24px" }, h("div", { class: "section-title" }, icon("key"), tr("Signed-in devices"), h("span", { class: "spacer" }), others), list);
+  // `signInWays` on the same page loads it, and again after each change.
+  section.refresh = load;
+  return section;
 }
 
 /** The settings that an editor can get a right to. The first level is what every editor has. */
