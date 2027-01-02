@@ -268,7 +268,11 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(settings: Settings, plugins: &[crate::model::PluginEntry]) -> Self {
+    /// `plugins` are those of the organization with these settings.
+    pub fn new<'a>(
+        settings: Settings,
+        plugins: impl IntoIterator<Item = &'a crate::model::PluginEntry>,
+    ) -> Self {
         Self {
             plugin: plugin::installed(plugins, &settings.plugin).map(Arc::new),
             settings,

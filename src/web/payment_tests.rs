@@ -1674,16 +1674,17 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
         ocr.enabled = true;
     });
     // Deleting the plugin removes its keys, like those of other plugins.
-    crate::plugin_store::delete(&store, "billcraft-mistral-ocr")?;
+    crate::plugin_store::delete(&store, &store.org("").id, "billcraft-mistral-ocr")?;
     let (_, deleted) = call("GET", path, Value::Null).await;
     assert_eq!(deleted["saved_keys"], json!({}));
     assert_eq!(deleted["enabled"], true);
 
     // After a new installation, the PDFs also wait for the new key.
     store.update(|state| {
-        state.plugins = vec![crate::payment::plugin::testing::entry(
+        state.plugins = Default::default();
+        state.install_everywhere(crate::payment::plugin::testing::entry(
             crate::payment::plugin::testing::MISTRAL,
-        )]
+        ))
     });
     assert!(store.pending_payments()?.is_empty());
     let (_, waiting) = call("GET", "/api/documents/new/payment", Value::Null).await;
@@ -1811,7 +1812,9 @@ async fn pdfs_wait_while_the_ocr_plugin_is_not_installed() -> anyhow::Result<()>
     store.db.lock().unwrap().execute_batch(
         "CREATE TEMP TRIGGER keep BEFORE DELETE ON ocr_keys BEGIN SELECT RAISE(ABORT, 'test'); END",
     )?;
-    assert!(crate::plugin_store::delete(&store, "billcraft-mistral-ocr").is_err());
+    assert!(
+        crate::plugin_store::delete(&store, &store.org("").id, "billcraft-mistral-ocr").is_err()
+    );
     let setup = store.ocr_setup(&org)?.unwrap();
     assert_eq!(setup.key().as_deref(), Some("another"));
     assert!(!setup.settings.key_removed);

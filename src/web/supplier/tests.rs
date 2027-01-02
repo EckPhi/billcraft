@@ -102,6 +102,7 @@ impl Fixture {
             assert_eq!(status, StatusCode::OK, "{plugin}");
             installed.push(plugin["id"].as_str().unwrap().to_owned());
         }
+        store.update(|state| state.copy_plugins(&org, "other"));
         for (id, owner) in [
             ("invoice", org.as_str()),
             ("other-invoice", "other"),
@@ -884,10 +885,10 @@ async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyh
         "id": "legacy-company", "kind": "supplier-data-provider", "name": "Legacy company",
         "version": "1.0.0", "schemaVersion": 1, "contractVersion": 1, "adapter": "synthetic-company"
     });
-    let plugin = plugin_store::save(&f.store, None, definition.clone())?;
+    let plugin = plugin_store::save(&f.store, &f.store.org("").id, None, definition.clone())?;
     let mut edited = definition.clone();
     edited["name"] = json!("Edited company");
-    plugin_store::save(&f.store, Some(&plugin.id), edited)?;
+    plugin_store::save(&f.store, &f.store.org("").id, Some(&plugin.id), edited)?;
     assert_eq!(f.activate(&plugin.id, Some(4)).await, StatusCode::OK);
     let revision = f.revision(&plugin.id).await;
 
@@ -896,9 +897,15 @@ async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyh
     }))).await;
     assert_eq!(reply["reason"], "charge_pending");
 
-    let edit_error =
-        plugin_store::save(&f.store, Some(&plugin.id), definition.clone()).unwrap_err();
-    let reset_error = plugin_store::reset(&f.store, &plugin.id, None).unwrap_err();
+    let edit_error = plugin_store::save(
+        &f.store,
+        &f.store.org("").id,
+        Some(&plugin.id),
+        definition.clone(),
+    )
+    .unwrap_err();
+    let reset_error =
+        plugin_store::reset(&f.store, &f.store.org("").id, &plugin.id, None).unwrap_err();
     for error in [edit_error, reset_error] {
         assert!(error
             .to_string()
@@ -916,7 +923,7 @@ async fn supplier_legacy_charge_blocks_edit_and_reset_until_reconciled() -> anyh
     .await;
     assert_eq!(reply["settled"], true);
     assert_eq!(
-        plugin_store::reset(&f.store, &plugin.id, None)?.definition,
+        plugin_store::reset(&f.store, &f.store.org("").id, &plugin.id, None)?.definition,
         definition
     );
     Ok(())

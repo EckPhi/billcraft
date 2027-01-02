@@ -355,12 +355,16 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     };
     let (store, router) = open()?;
     let destination = serde_json::from_value(json!({
-        "id": "keep-paperless", "org_id": "org-one", "type": "paperless",
+        "id": "keep-paperless", "org_id": store.org("").id, "type": "paperless",
         "name": "Paperless", "enabled": true, "created_at": "2026-01-01T00:00:00Z",
         "fields": {"url": "https://paperless.example.com", "apiToken": "keep-secret"},
     }))?;
     store.try_update(|state| {
-        crate::export::package::install_test_fixture(state, lexware_id);
+        crate::export::package::install_test_fixture(
+            state,
+            &state.organizations[0].id.clone(),
+            lexware_id,
+        );
         state.destinations.push(destination);
         crate::export::package::migrate_legacy_destinations(state);
         assert!(crate::export::package::resolve(state, &state.destinations[0]).is_err());
@@ -387,7 +391,12 @@ async fn indexed_exporters_download_only_on_install_and_preview_and_keep_a_verif
     assert_eq!(status, StatusCode::OK);
     assert_eq!(pending["updates"][0]["id"], lexware_id, "{pending}");
     assert_eq!(pending["updates"][0]["sha256"], lexware_release["sha256"]);
-    assert_eq!(pending["updates"][0]["affects"], json!([]));
+    let organization = store.org("");
+    assert_eq!(
+        pending["updates"][0]["organization"],
+        json!({"id": organization.id, "name": organization.name})
+    );
+    assert_eq!(pending["updates"].as_array().unwrap().len(), 1);
     assert_eq!(pending["steps"], json!([]));
     assert_eq!(checked["latest_version"], lexware_update_version);
     let unknown = &available["plugins"][2];

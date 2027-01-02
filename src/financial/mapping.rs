@@ -253,7 +253,7 @@ fn listing(
         revision: connection.as_ref().map(|record| record.revision.clone()),
         erp: connection
             .as_ref()
-            .map(|record| super::service::plugin_name(state, &record.package)),
+            .map(|record| super::service::plugin_name(state, org, &record.package)),
         company: connection.map(|record| record.company),
     })
 }

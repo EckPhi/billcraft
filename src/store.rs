@@ -69,6 +69,7 @@ impl Store {
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
         let (mut db, mut state) = database::open(dir, keys)?;
+        let assigned = crate::plugin_store::assign::assign(&mut state, &db)?;
         let migrated = crate::export::package::migrate_legacy_destinations(&mut state);
         let cleaned = crate::export::package::remove_saved_copies(&mut state);
         state.included_plugins = crate::plugin_store::included::entries()?;
@@ -77,7 +78,7 @@ impl Store {
         for org in &mut state.organizations {
             approved |= org.payment_ocr.approve_existing();
         }
-        if migrated || cleaned || approved {
+        if assigned || migrated || cleaned || approved {
             database::save_state(&db, &mut state)?;
         }
         crate::secrets::secure(&mut db, dir, &mut state)?;

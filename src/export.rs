@@ -304,7 +304,7 @@ pub async fn dispatch(
                 );
             }
             let id = package::legacy_id(&dest.kind);
-            let current = package::find(state, id)?;
+            let current = package::find(state, &dest.org_id, id)?;
             ensure!(
                 current.definition["version"] == manifest.version
                     && current.definition["wasm"]["sha256"] == manifest.wasm.sha256,
@@ -334,7 +334,9 @@ async fn export_one(
     dest: &Destination,
     context: &ExportContext,
 ) -> Result<String> {
-    store.update(|state| package::install_test_fixture(state, package::legacy_id(&dest.kind)));
+    store.update(|state| {
+        package::install_test_fixture(state, &dest.org_id, package::legacy_id(&dest.kind))
+    });
     let (_, manifest) = plan(store, dest)?;
     let mut dest = dest.clone();
     dest.exporter_grant = Some(manifest.grant(&dest));

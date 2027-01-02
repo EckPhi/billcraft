@@ -280,7 +280,8 @@ pub(in crate::web) async fn review(
             .map(|(place, keep, duplicate)| {
                 let mut all = connections.iter();
                 let record = all.find(|record| record.id == place.0);
-                let name = record.map(|record| service::plugin_name(state, &record.package));
+                let name =
+                    record.map(|record| service::plugin_name(state, &org.id, &record.package));
                 json!({"key": place_key(place), "erp": name, "company": place.1,
                        "keep": keep, "duplicate": duplicate})
             })

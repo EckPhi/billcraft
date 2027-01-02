@@ -116,7 +116,7 @@ fn due(
     let mut found = Vec::new();
     let ready = |dest: &&Destination| {
         // Without its exporter, the months wait instead of failing again and again.
-        dest.enabled && crate::plugin_store::missing::exporter_missing(state, &dest.kind).is_none()
+        dest.enabled && crate::plugin_store::missing::exporter_missing(state, dest).is_none()
     };
     for dest in state.destinations.iter().filter(ready) {
         let schedule = dest.booking.as_ref().and_then(|b| b.schedule.as_ref());

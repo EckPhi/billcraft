@@ -549,27 +549,27 @@ pub fn move_vendor(
     Ok(())
 }
 
-/// Disables every connection of an uninstalled adapter and deletes the credentials. The
+/// Disables every connection of an adapter that an organization uninstalled and deletes the credentials. The
 /// connection ID and mappings stay, because the ERP is still the same one if the adapter returns.
 /// Call it in a transaction.
-pub fn forget_package(db: &Connection, package: &str) -> rusqlite::Result<()> {
+pub fn forget_package(db: &Connection, org: &str, package: &str) -> rusqlite::Result<()> {
     for table in TABLES {
         for saved in ["erp_credentials", "erp_credential_expiry"] {
             db.execute(
                 &format!(
                     "DELETE FROM {saved} WHERE connection_id IN
-                     (SELECT id FROM {table} WHERE package = ?1)"
+                     (SELECT id FROM {table} WHERE org_id = ?1 AND package = ?2)"
                 ),
-                [package],
+                [org, package],
             )?;
         }
         db.execute(
             &format!(
                 "UPDATE {table} SET approval = NULL, last_test = NULL,
                      revision = lower(hex(randomblob(16)))
-                 WHERE package = ?1"
+                 WHERE org_id = ?1 AND package = ?2"
             ),
-            [package],
+            [org, package],
         )?;
     }
     Ok(())

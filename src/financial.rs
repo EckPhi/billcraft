@@ -138,11 +138,9 @@ impl Connection {
             )?;
             state
                 .plugins
-                .iter()
-                .find(|entry| {
-                    entry.id == settings.package
-                        && entry.definition["kind"]
-                            == crate::plugin_store::package::FINANCIAL_INTEGRATION
+                .get(&scope.organization, &settings.package)
+                .filter(|entry| {
+                    entry.definition["kind"] == crate::plugin_store::package::FINANCIAL_INTEGRATION
                 })
                 .cloned()
                 .ok_or(HostError::PackageUnavailable)
@@ -249,14 +247,16 @@ impl Connection {
             HostError::OutOfScope,
         )?;
         require(
-            state.plugins.iter().any(|entry| {
-                entry.id == self.release.package
-                    && entry.version == self.release.version
-                    && definition_digest(&entry.definition) == self.release.definition
-                    && entry.definition["kind"]
-                        == crate::plugin_store::package::FINANCIAL_INTEGRATION
-                    && !entry.wasm_module.is_empty()
-            }),
+            state
+                .plugins
+                .get(&self.settings.scope.organization, &self.release.package)
+                .is_some_and(|entry| {
+                    entry.version == self.release.version
+                        && definition_digest(&entry.definition) == self.release.definition
+                        && entry.definition["kind"]
+                            == crate::plugin_store::package::FINANCIAL_INTEGRATION
+                        && !entry.wasm_module.is_empty()
+                }),
             HostError::PackageUnavailable,
         )
     }

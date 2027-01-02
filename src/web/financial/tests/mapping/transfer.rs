@@ -521,6 +521,11 @@ async fn a_slow_transfer_serializes_its_connection_and_leaves_another_connection
 
     let fixture = &world.fixture;
     let other = "other-org";
+    let package = json!({"source": fixture.source, "file": "erp.zip"});
+    let (status_code, reply) = fixture
+        .call_as(other, "POST", "/api/plugins/install", package)
+        .await;
+    assert_eq!(status_code, StatusCode::OK, "{reply}");
     let origin = address(&world.service);
     let definition =
         json!({"revision": null, "origin": origin, "company": "Other", "package": "mock-erp"});

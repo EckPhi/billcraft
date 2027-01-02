@@ -75,7 +75,7 @@ pub(super) async fn get_settings(State(web): S, headers: HeaderMap) -> ApiResult
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let keys = key::overview(&db, &state.secrets.vault, &org.id);
-        (plugin::all(&state.plugins), keys)
+        (plugin::all(state.plugins.of(&org.id)), keys)
     });
     let local_problem = crate::payment::local::problem(&crate::pdf_text::Tools::from_env()).await;
     let mut result = json!(&setup.settings);
@@ -173,7 +173,10 @@ pub(super) async fn put_settings(
         .map_err(|_| err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid OCR settings"))?;
     settings.approved_address.clear();
     settings.key_removed = false;
-    let mut setup = web.app.store.read(|s| Setup::new(settings, &s.plugins));
+    let mut setup = web
+        .app
+        .store
+        .read(|s| Setup::new(settings, s.plugins.of(&org.id)));
     // Turning text recognition off must work without the plugin or with settings that it does not
     // accept any more, and changes nothing else.
     let only_off =
@@ -200,7 +203,7 @@ pub(super) async fn put_settings(
         .store
         .try_update_with(
             |s| {
-                let current = plugin::installed(&s.plugins, &plugin);
+                let current = plugin::installed(s.plugins.of(&org.id), &plugin);
                 if current.as_ref() != setup.plugin.as_deref() {
                     return Err(Refused(
                         StatusCode::CONFLICT,
@@ -330,7 +333,7 @@ pub(super) async fn test_settings(
         .clone_from(&org.payment_ocr.approved_address);
     let limit = settings.monthly_page_limit;
     let store = &web.app.store;
-    let mut setup = store.read(|s| Setup::new(settings, &s.plugins));
+    let mut setup = store.read(|s| Setup::new(settings, s.plugins.of(&org.id)));
     setup.check().map_err(bad)?;
     let address = setup
         .address()
@@ -386,7 +389,7 @@ pub(super) async fn template_schema(
         values: BTreeMap<String, String>,
         template: Option<Vec<String>>,
     }
-    org_for_write(&web, &headers)?;
+    let org = org_for_write(&web, &headers)?;
     let input: Input = serde_json::from_value(payload).map_err(bad)?;
     if let Some(fields) = input.template.as_deref() {
         crate::payment::mistral_template::validate(fields).map_err(bad)?;
@@ -394,7 +397,7 @@ pub(super) async fn template_schema(
     let plugin = web
         .app
         .store
-        .read(|state| plugin::installed(&state.plugins, &input.plugin));
+        .read(|state| plugin::installed(state.plugins.of(&org.id), &input.plugin));
     let plugin = plugin.ok_or_else(|| bad("The plugin is not installed"))?;
     let schema = tokio::task::spawn_blocking(move || {
         let settings = json!(input.values);

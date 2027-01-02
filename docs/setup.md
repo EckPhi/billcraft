@@ -327,6 +327,13 @@ organization. Upload a ZIP on the same page to restore it to a separate folder u
 `restores/` on the BillCraft server. The page shows the new path to use with `--data`
 or `BC_DATA_DIR`.
 
+### Plugins after an update to 2.18.0
+
+Since version 2.18.0, each organization has its own plugins. When this version first opens the data of an older one, or
+restores its backup, each organization gets a copy of the plugins that it uses. Every organization gets those that none
+uses. Settings, keys and approvals stay valid. An older version cannot open the data afterwards or restore a new
+backup, so save a copy of the data folder before the update.
+
 ### Scheduled backups
 
 Under **Settings → Backup & Restore → Scheduled backups**, BillCraft can write the same ZIP to a folder by itself, every

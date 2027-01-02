@@ -400,6 +400,32 @@ async fn mcp_plugin_edits_are_validated_and_persisted() -> anyhow::Result<()> {
         "Fixed portal"
     );
     app.current.lock().unwrap().take();
+    // With several organizations, a plugin needs the one that it belongs to.
+    store.update(|s| {
+        let mut other = s.organizations[0].clone();
+        other.id = "other".into();
+        s.organizations.push(other);
+    });
+    definition["name"] = json!("Other portal");
+    let mut ask = json!({"definition":definition});
+    let unclear = rpc(&client, &config, "plugin_save", ask.clone()).await;
+    let message = unclear["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        message.contains("Add org_id") && message.contains("other ("),
+        "{message}"
+    );
+    ask["org_id"] = json!("other");
+    let other = tool_value(&rpc(&client, &config, "plugin_save", ask).await);
+    assert_eq!(
+        (&other["id"], &other["org_id"]),
+        (&json!(id), &json!("other"))
+    );
+    let ask = json!({"plugin_id":id,"org_id":store.org("").id});
+    let first = tool_value(&rpc(&client, &config, "plugin_get", ask).await);
+    assert_eq!(first["name"], "Fixed portal");
+    let listed = tool_value(&rpc(&client, &config, "plugin_list", json!({})).await);
+    let listed = listed.as_array().unwrap().iter();
+    assert_eq!(listed.filter(|p| p["id"] == id).count(), 2);
     let unknown = rpc(&client, &config, "not_a_tool", json!({})).await;
     assert_eq!(unknown["error"]["code"], -32602);
     let invalid_args = rpc(
@@ -599,5 +625,69 @@ async fn a_page_saves_only_the_settings_that_changed() -> anyhow::Result<()> {
     }
     let after = store.read(|state| json!(state.settings));
     assert_eq!(after, json!(before));
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_plugin_api_stays_in_the_selected_organization() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Arc::new(crate::store::Store::open(dir.path())?);
+    let org = store.org("").id;
+    let (app, _) = App::new(store.clone(), true);
+    let router = router_with_credentials(app, None, None);
+    let call = |org: &str, method: &str, path: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-org", org)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let router = router.clone();
+        async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await;
+            let body = serde_json::from_slice(&body.unwrap()).unwrap_or(Value::Null);
+            (status, body)
+        }
+    };
+    let (status, other) = call(&org, "POST", "/api/orgs", json!({"name":"Other"})).await;
+    assert_eq!(status, StatusCode::OK);
+    let other = other["id"].as_str().unwrap();
+    let own = |plugins: &Value| {
+        let plugins = plugins.as_array().unwrap().iter();
+        plugins.filter(|p| p["included"] == false).count()
+    };
+    let definition = json!({"definition": crate::plugin::example_plugin()});
+    let (status, plugin) = call(&org, "POST", "/api/plugins", definition.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{plugin}");
+    let path = format!("/api/plugins/{}", plugin["id"].as_str().unwrap());
+    let counts = || async {
+        let first = call(&org, "GET", "/api/plugins", Value::Null).await.1;
+        let second = call(other, "GET", "/api/plugins", Value::Null).await.1;
+        (own(&first), own(&second))
+    };
+    assert_eq!(counts().await, (1, 0), "A new organization has no plugins");
+    let integration = json!({"plugin_id": plugin["id"]});
+    let refused = call(other, "POST", "/api/integrations", integration.clone()).await;
+    assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+    for (method, body) in [("DELETE", Value::Null), ("PUT", definition.clone())] {
+        let refused = call(other, method, &path, body.clone()).await;
+        assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+        let unknown = call("gone", method, &path, body).await;
+        assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    }
+    let same = call(other, "POST", "/api/plugins", definition).await;
+    assert_eq!((same.0, &same.1["id"]), (StatusCode::OK, &plugin["id"]));
+    assert_eq!(counts().await, (1, 1));
+    let used = call(other, "POST", "/api/integrations", integration).await;
+    assert_eq!(used.0, StatusCode::OK);
+    let deleted = call(&org, "DELETE", &path, Value::Null).await;
+    assert_eq!(deleted.0, StatusCode::OK, "Another organization uses it");
+    assert_eq!(counts().await, (0, 1));
+    let gone = call(&org, "DELETE", &format!("/api/orgs/{other}"), Value::Null).await;
+    assert_eq!(gone.0, StatusCode::OK);
+    assert!(store.read(|state| state.plugins.every().is_empty()));
     Ok(())
 }

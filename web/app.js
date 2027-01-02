@@ -7286,6 +7286,8 @@ async function checkAllPluginUpdates() {
   if (pluginUpdateCheck?.running || pluginUpdating?.running) return;
   const plugins = S.plugins.filter(pluginCheckable);
   if (!plugins.length) return;
+  // Another organization can be selected meanwhile, and its plugins can have the same IDs.
+  const org = currentOrg;
   const status = pluginUpdateCheck = { running: true, completed: 0, total: plugins.length, updates: 0, current: 0, unchecked: 0, blocked: [], errors: [] };
   renderInPlace();
   const count = (plugin, update, blocked) => {
@@ -7296,7 +7298,7 @@ async function checkAllPluginUpdates() {
   try {
     const indexedSource = S.pluginSources.find((source) => source.source_type === "index");
     const indexedResult = indexedSource && plugins.some((p) => p.source_category === indexedSource.id)
-      ? await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}&refresh=true`)
+      ? await api("GET", `/api/plugins/catalog?source=${encodeURIComponent(indexedSource.id)}&refresh=true`, undefined, org)
         .then((catalog) => { pluginCatalogs.set(indexedSource.id, catalog); return catalog; }, (error) => ({ error }))
       : null;
     status.catalogWarning = indexedResult?.warning;
@@ -7308,7 +7310,7 @@ async function checkAllPluginUpdates() {
           else count(plugin, indexedResult.updates[plugin.id], indexedResult.blocked_updates?.[plugin.id]);
           continue;
         }
-        const result = await api("POST", pluginPath(plugin) + "/check");
+        const result = await api("POST", pluginPath(plugin) + "/check", undefined, org);
         count(plugin, result.latest_version, result.blocked_update);
       } catch (error) {
         status.errors.push(`${plugin.name}: ${error.message || String(error)}`);
@@ -7351,9 +7353,10 @@ function pluginBadge() {
   drawPluginBadge();
   return pluginBadgeNode;
 }
+const ofCurrentOrg = (entry) => entry.organization.id === currentOrg;
 function drawPluginBadge() {
   if (!pluginBadgeNode) return;
-  const count = (pendingPlugins?.updates.length ?? 0) + (pendingPlugins?.steps.length ?? 0);
+  const count = (pendingPlugins?.updates.filter(ofCurrentOrg).length ?? 0) + (pendingPlugins?.steps.length ?? 0);
   pluginBadgeNode.textContent = count || "";
   pluginBadgeNode.hidden = !count;
   pluginBadgeNode.title = count ? tr("Plugin updates, and approvals that updates wait for") : "";
@@ -7387,12 +7390,12 @@ async function updatePlugins(updates) {
     try {
       const selection = update.sha256 ? `&version=${encodeURIComponent(update.version)}&sha256=${encodeURIComponent(update.sha256)}` : "";
       const path = `/api/plugins/${encodeURIComponent(update.id)}`;
-      const preview = await api("GET", `${path}/preview?operation=update${selection}`);
+      const preview = await api("GET", `${path}/preview?operation=update${selection}`, undefined, update.organization.id);
       if (preview.edited) throw new Error(tr("Somebody edited this plugin. Review the update first."));
       if (preview.version !== update.version) throw new Error(tr("The available version changed. Check for updates again."));
-      await api("POST", `${path}/update`, { version: preview.version, token: preview.token });
+      await api("POST", `${path}/update`, { version: preview.version, token: preview.token }, update.organization.id);
       run.updated.push(name);
-    } catch (error) { run.errors.push({ id: update.id, message: `${name}: ${error.message || String(error)}` }); }
+    } catch (error) { run.errors.push({ id: update.id, organization: update.organization.id, message: `${name}: ${error.message || String(error)}` }); }
     run.completed++;
     drawPendingPlugins?.();
   }
@@ -7408,15 +7411,10 @@ async function updatePlugins(updates) {
   if (run.updated.length) toast(run.updated.length === 1 ? tr`${run.updated[0]} updated` : tr`${run.updated.length} plugins updated`);
 }
 
-const nameList = (names) => names.length > 3 ? tr`${names.length} organizations` : names.join(", ");
 function updateEffect(update) {
-  if (!update.affects.length) return null;
-  const organizations = nameList(update.affects.map((affected) => affected.organization.name));
-  if (update.kind === "exporter") {
-    const count = update.affects.reduce((sum, affected) => sum + affected.destinations.length, 0);
-    return trn(count, "If it needs new access, confirm {0} destination again in {1}", "If it needs new access, confirm {0} destinations again in {1}", count, organizations);
-  }
-  return tr`Pauses until you approve it again in ${organizations}`;
+  if (!update.kind) return null;
+  if (update.kind === "exporter") return trn(update.destinations.length, "If it needs new access, confirm {0} destination again", "If it needs new access, confirm {0} destinations again", update.destinations.length);
+  return tr("Pauses until you approve it again");
 }
 
 // Opens something that belongs to one organization, which may not be the selected one.
@@ -7480,9 +7478,9 @@ function stepActions(step) {
 function pendingSections(shows) {
   if (!pendingPlugins) return [];
   const installed = (id) => S.plugins.find((p) => p.id === id);
-  const steps = pendingPlugins.steps.filter((step) => shows(installed(step.id) ?? step));
-  const updates = pendingPlugins.updates.filter((update) => installed(update.id) && shows(installed(update.id)));
-  const blocked = pendingPlugins.blocked.filter((entry) => installed(entry.id) && shows(installed(entry.id)));
+  const steps = pendingPlugins.steps.filter((step) => shows((ofCurrentOrg(step) && installed(step.id)) || step));
+  const updates = pendingPlugins.updates.filter((update) => ofCurrentOrg(update) && installed(update.id) && shows(installed(update.id)));
+  const blocked = pendingPlugins.blocked.filter((entry) => ofCurrentOrg(entry) && installed(entry.id) && shows(installed(entry.id)));
   const running = !!pluginUpdating?.running;
   const busy = running || !!pluginUpdateCheck?.running;
   const heading = (title, count, note, action) => h("div", { class: "row plugin-pending-head" }, h("h2", {}, title), h("span", { class: "badge" }, String(count)), h("span", { class: "muted small" }, note), h("span", { class: "spacer" }), action);
@@ -7512,7 +7510,7 @@ function pendingSections(shows) {
       })) : null,
       blocked.map((entry) => h("p", { class: "muted small" }, `${installed(entry.id).name}: ${blockedUpdate(entry)}`))));
   }
-  const errors = running ? [] : (pluginUpdating?.errors ?? []).filter(({ id }) => pendingPlugins.updates.some((update) => update.id === id));
+  const errors = running ? [] : (pluginUpdating?.errors ?? []).filter(({ id, organization }) => organization === currentOrg && pendingPlugins.updates.some((update) => update.id === id && ofCurrentOrg(update)));
   if (errors.length) sections.push(h("div", { class: "notice", role: "alert" },
     h("p", {}, tr("Some plugins were not updated.")), h("ul", {}, errors.map(({ message }) => h("li", {}, message)))));
   return sections;
@@ -7580,7 +7578,7 @@ const SETUP_SECTIONS = {
   enable: [tr("Turn on"), tr("This allows the requests listed above for this organization.")],
   localRequests: [tr("Data it sends"), tr("This plugin works without the internet.")],
   localEnable: [tr("Turn on"), tr("This applies to this organization.")],
-  remove: [tr("Remove"), tr("Deleting the plugin affects every organization.")],
+  remove: [tr("Remove"), tr("Other organizations keep their own copy of the plugin.")],
 };
 function setupSection(id, ...content) {
   const [title, hint] = SETUP_SECTIONS[id];
@@ -7835,9 +7833,9 @@ function pluginsSettings(type = "", focus = "") {
 }
 
 async function previewPlugin(plugin, operation, selected) {
-  const path = pluginPath(plugin);
+  const path = pluginPath(plugin), org = currentOrg;
   const selection = selected ? `&version=${encodeURIComponent(selected.version)}&sha256=${encodeURIComponent(selected.sha256)}` : "";
-  const preview = await api("GET", path + "/preview?operation=" + operation + selection);
+  const preview = await api("GET", path + "/preview?operation=" + operation + selection, undefined, org);
   const updating = operation === "update";
   const title = updating ? tr`Update ${plugin.name} to ${displayVersion(preview.version)}` : tr`Reset ${plugin.name}`;
   const diff = h("pre", { class: "log mono plugin-diff" }, preview.diff.split("\n").map((line) =>
@@ -7849,8 +7847,8 @@ async function previewPlugin(plugin, operation, selected) {
     diff,
   ], [{ label: updating ? tr("Update") : tr("Reset"), class: "primary", onclick: async () => {
     if (updating) {
-      await api("POST", path + "/update", { version: preview.version, token: preview.token });
-    } else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token));
+      await api("POST", path + "/update", { version: preview.version, token: preview.token }, org);
+    } else await api("POST", path + "/reset?token=" + encodeURIComponent(preview.token), undefined, org);
     await refreshPlugins(updating ? tr("Plugin updated") : tr("Plugin reset"));
   } }], true);
 }

@@ -728,7 +728,11 @@ mod module_base64 {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PluginEntry {
+    /// Unique within the organization. Entries of other organizations can have the same ID.
     pub id: String,
+    /// Empty only in data from before plugins belonged to organizations, until it is opened.
+    #[serde(default)]
+    pub org_id: String,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -1051,7 +1055,7 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missed_mails: Vec<crate::missed_mail::MissedMail>,
     #[serde(default)]
-    pub plugins: Vec<PluginEntry>,
+    pub plugins: crate::plugin_store::installed::Plugins,
     #[serde(default)]
     pub destinations: Vec<Destination>,
     /// The plugins in this binary. They are read on every start and never saved.

@@ -99,6 +99,17 @@ pub fn activation(
     .optional()
 }
 
+/// Whether the organization ever set the plugin up.
+pub fn known(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM supplier_activations WHERE org_id = ?1 AND plugin_id = ?2)
+             OR EXISTS(SELECT 1 FROM supplier_credentials WHERE org_id = ?1 AND plugin_id = ?2)
+             OR EXISTS(SELECT 1 FROM supplier_terms_acceptances WHERE org_id = ?1 AND plugin_id = ?2)",
+        [org, plugin],
+        |row| row.get(0),
+    )
+}
+
 /// The plugins that the organization turned on.
 pub fn activated(db: &Connection, org: &str) -> rusqlite::Result<Vec<String>> {
     let mut query = db.prepare(
@@ -108,11 +119,11 @@ pub fn activated(db: &Connection, org: &str) -> rusqlite::Result<Vec<String>> {
     rows.collect()
 }
 
-/// Turns a deleted plugin off for every organization. The monthly limits stay.
-pub fn turn_off(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+/// Turns a deleted plugin off for its organization. The monthly limits stay.
+pub fn turn_off(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE supplier_activations SET fingerprint = '' WHERE plugin_id = ?1",
-        [plugin],
+        "UPDATE supplier_activations SET fingerprint = '' WHERE org_id = ?1 AND plugin_id = ?2",
+        [org, plugin],
     )?;
     Ok(())
 }
@@ -221,10 +232,10 @@ pub fn remove_credential(db: &Connection, org: &str, plugin: &str) -> rusqlite::
 }
 
 /// Remove the credentials of every organization with the plugin.
-pub fn remove_credentials(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+pub fn remove_credentials(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM supplier_credentials WHERE plugin_id = ?1",
-        [plugin],
+        "DELETE FROM supplier_credentials WHERE org_id = ?1 AND plugin_id = ?2",
+        [org, plugin],
     )?;
     Ok(())
 }
@@ -262,20 +273,20 @@ pub fn accept_terms(
     Ok(())
 }
 
-/// Remove the acceptances of every organization with the plugin.
-pub fn remove_terms_acceptances(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+/// Remove the acceptances of the organization with its plugin.
+pub fn remove_terms_acceptances(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM supplier_terms_acceptances WHERE plugin_id = ?1",
-        [plugin],
+        "DELETE FROM supplier_terms_acceptances WHERE org_id = ?1 AND plugin_id = ?2",
+        [org, plugin],
     )?;
     Ok(())
 }
 
-/// Remove the field approvals of every organization with the plugin.
-pub fn remove_field_approvals(db: &Connection, plugin: &str) -> rusqlite::Result<()> {
+/// Remove the field approvals of the organization with its plugin.
+pub fn remove_field_approvals(db: &Connection, org: &str, plugin: &str) -> rusqlite::Result<()> {
     db.execute(
-        "DELETE FROM supplier_field_approvals WHERE plugin_id = ?1",
-        [plugin],
+        "DELETE FROM supplier_field_approvals WHERE org_id = ?1 AND plugin_id = ?2",
+        [org, plugin],
     )?;
     Ok(())
 }
@@ -574,11 +585,11 @@ pub fn set_operation_revision(
     Ok(())
 }
 
-pub fn has_pending_charge(db: &Connection, scope: &str) -> rusqlite::Result<bool> {
+pub fn has_pending_charge(db: &Connection, org: &str, scope: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM supplier_operations
-        WHERE adapter=?1 AND currency IS NOT NULL AND state!='settled')",
-        [scope],
+        WHERE org_id=?1 AND adapter=?2 AND currency IS NOT NULL AND state!='settled')",
+        [org, scope],
         |row| row.get(0),
     )
 }

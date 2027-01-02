@@ -607,9 +607,8 @@ async fn a_package_update_needs_a_new_approval() {
     let (_, waiting) = fixture.call("GET", pending, Value::Null).await;
     assert_eq!(waiting["updates"][0]["id"], "mock-erp", "{waiting}");
     assert_eq!(waiting["updates"][0]["version"], "1.1.0");
-    let affects = &waiting["updates"][0]["affects"];
-    assert_eq!(affects.as_array().unwrap().len(), 1);
-    assert_eq!(affects[0]["organization"]["id"], fixture.org);
+    assert_eq!(waiting["updates"][0]["kind"], "erp", "It is used");
+    assert_eq!(waiting["updates"][0]["organization"]["id"], fixture.org);
     assert_eq!(waiting["steps"], json!([]));
     let (_, preview) = fixture
         .call(

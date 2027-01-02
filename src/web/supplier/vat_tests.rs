@@ -73,6 +73,8 @@ impl Fixture {
             .ok(&org, "POST", "/api/plugins/install", install)
             .await;
         fixture.plugin = plugin["id"].as_str().unwrap().into();
+        let copy = |state: &mut crate::model::State| state.copy_plugins(&org, "other");
+        fixture.store.update(copy);
         Ok(fixture)
     }
 
